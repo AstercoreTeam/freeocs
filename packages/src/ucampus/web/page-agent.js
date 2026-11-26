@@ -3,6 +3,10 @@
  * Copyright 2026 qincnd <qincnd@qq.com>
  * Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Question-type DOM contracts for banked cloze / paragraph matching /
+ * letter matching are ported from UnipusAI-Helper
+ * (https://github.com/YSJohnson/UnipusAI-Helper, AGPL-3.0-only).
  */
 
 (function () {
@@ -939,9 +943,299 @@
     }
     return "";
   }
+  const CJK_PATTERN = /[\u4e00-\u9fff]/;
+
+  function vocabularyQuestion(group) {
+    const title = String(group.stem || "")
+      .replace(/^\s*\d+\s*[.、)\]]\s*/, "")
+      .trim();
+    if (!title || title.length > 40) return false;
+    const optionText = (group.options || []).map((option) => option.text).join(" ");
+    const titleIsWord = /^[A-Za-z][A-Za-z'-]{1,19}$/.test(title);
+    // English word -> Chinese glosses, or Chinese gloss -> English words.
+    if (titleIsWord && CJK_PATTERN.test(optionText)) return true;
+    if (CJK_PATTERN.test(title) && /[A-Za-z]{3,}/.test(optionText)) return true;
+    return false;
+  }
+
+  function wordBankItems(doc) {
+    const values = [];
+    const selectors = [
+      ".banked-options .option",
+      ".option-wrapper .option-placeholder",
+      ".option-wrapper .option",
+      "[data-rbd-draggable-id^='options-']",
+    ].join(", ");
+    for (const element of doc.querySelectorAll(selectors)) {
+      if (element.closest("#uca-panel, #freeocs-ucampus-panel")) continue;
+      if (!visible(element) && !visible(element.parentElement)) continue;
+      const text = (element.innerText || element.textContent || "")
+        .trim()
+        .replace(/\s+/g, " ");
+      if (text && text.length <= 200 && !values.includes(text)) values.push(text);
+    }
+    return values;
+  }
+
+  function scoopFields(doc) {
+    return [...doc.querySelectorAll(".fe-scoop input")]
+      .filter((element) => !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+  }
+
+  function paragraphMatchControls(doc) {
+    const wrappers = [...doc.querySelectorAll(".question-common-abs-textmatch .input-wrapper")]
+      .filter((element) => visible(element));
+    if (wrappers.length < 2) return null;
+    const fields = wrappers
+      .map((wrapper) => wrapper.querySelector("input.textbox"))
+      .filter(Boolean);
+    if (fields.length < 2) return null;
+    const material = doc.querySelector(".layout-material-container") || doc;
+    const items = [...material.querySelectorAll("ol > li")].filter((item) => (item.innerText || "").trim());
+    const letters = items.length
+      ? items.map((_, index) => String.fromCharCode(65 + index))
+      : "ABCDEFGHIJKLMNO".split("").slice(0, Math.max(2, fields.length));
+    const statements = wrappers
+      .map((wrapper) => (wrapper.querySelector(".component-htmlview")?.innerText || "")
+        .trim()
+        .replace(/\s+/g, " "))
+      .filter(Boolean);
+    const text = (items.length
+      ? items.map((item, index) => `${letters[index]}. ${(item.innerText || "").trim()}`).join("\n")
+      : (material.innerText || "")).slice(0, 9000);
+    return { type: "paragraph", fields, letters, statements, material: text, doc };
+  }
+
+  function letterMatchingControls(doc) {
+    const fields = scoopFields(doc);
+    if (fields.length < 2) return null;
+    const directions = [
+      doc.querySelector(".layout-direction-container")?.innerText || "",
+      doc.querySelector(".abs-direction")?.innerText || "",
+    ].join(" ").slice(0, 2000);
+    const matches = /match\s+the\s+(?:people|persons?|speakers?|statements?|answers?)|fill(?:ing)?\s+(?:in\s+)?the\s+blanks?\s+with\s+(?:the\s+)?(?:letters?\s+)?(?:[A-Z]\s*[-–—~]\s*[A-Z])|choose\s+the\s+correct\s+letter/i
+      .test(directions);
+    if (!matches) return null;
+    const letters = wordBankItems(doc)
+      .filter((text) => /^[A-Z]$/.test(text))
+      .slice(0, 10);
+    if (!letters.length) {
+      const count = Math.min(8, Math.max(2, fields.length));
+      for (let index = 0; index < count; index += 1) letters.push(String.fromCharCode(65 + index));
+    }
+    const statements = fields.map((field) => {
+      const host = field.closest(".fe-scoop")?.parentElement || field.parentElement;
+      return ((host?.innerText || "").trim().replace(/\s+/g, " ")).slice(0, 300);
+    });
+    return { type: "matching-letters", fields, letters, statements, doc };
+  }
+
+  function bankedClozeControls(doc) {
+    const fields = scoopFields(doc);
+    if (fields.length < 2) return null;
+    const bank = wordBankItems(doc);
+    if (bank.length < 2) return null;
+    const material = (doc.body?.innerText || "").trim().slice(0, 9000);
+    return { type: "banked", fields, bank, material, doc };
+  }
+
+  const SELF_CHECK_ROW = "tbody tr.ant-table-row:not(.category-name)";
+
+  function selfCheckRows(doc) {
+    return [...doc.querySelectorAll(SELF_CHECK_ROW)].filter((row) =>
+      (row.querySelector(".content-text")?.innerText || "").trim() &&
+      row.querySelector("td:nth-child(2) .anticon")
+    );
+  }
+
+  function selfCheckControls(doc) {
+    const rows = selfCheckRows(doc);
+    if (!rows.length) return null;
+    const directions = doc.querySelector(".layout-direction-container, .abs-direction")?.innerText || "";
+    const hint = `${doc.body?.innerText || ""} ${directions}`.toLowerCase();
+    if (!/got it|self[- ]?assessment|checklist|check in the box|you've learned|you have learned/.test(hint)) {
+      return null;
+    }
+    const items = rows.map((row) => {
+      const word = (row.querySelector(".content-text")?.innerText || "").trim();
+      const icon = row.querySelector("td:nth-child(2) .anticon");
+      const unchecked = icon.classList.contains("anticon-border") ||
+        icon.getAttribute("aria-label") === "border";
+      return { word, icon, unchecked };
+    });
+    return { type: "selfcheck", items, doc };
+  }
+
+  async function applySelfCheck(controls) {
+    let clicked = 0;
+    const total = selfCheckRows(controls.doc).length;
+    for (let index = 0; index < total; index += 1) {
+      // Re-query every iteration: React replaces the row after a click.
+      const icon = selfCheckRows(controls.doc)[index]?.querySelector("td:nth-child(2) .anticon");
+      if (!icon) continue;
+      const unchecked = icon.classList.contains("anticon-border") ||
+        icon.getAttribute("aria-label") === "border";
+      if (!unchecked) continue;
+      icon.scrollIntoView({ block: "center" });
+      await wait(150);
+      try {
+        icon.click();
+      } catch (_) {
+        icon.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      }
+      clicked += 1;
+      await wait(200);
+      const after = selfCheckRows(controls.doc)[index]?.querySelector("td:nth-child(2) .anticon");
+      if (after && after.classList.contains("anticon-border")) {
+        after.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      }
+    }
+    return clicked;
+  }
+
+  const FLASHCARD_HOSTS = ".vocContainer, .vocabulary-flashcard, .flashcard-container, .vocActions, .vocabulary-actions";
+
+  function flashcardControls(doc) {
+    const host = doc.querySelector(FLASHCARD_HOSTS);
+    if (!host || !visible(host)) return null;
+    if (doc.querySelector(".option-wrap, .question-common-abs-choice")) return null;
+    return { type: "flashcard", host, doc };
+  }
+
+  function flashcardNextButton(doc) {
+    const selectors = [
+      ".vocActions .next",
+      ".action.next",
+      ".next-btn",
+      ".vocabulary-actions .next",
+      "button.next",
+      ".flashcard-next",
+      "[class*='next']:not([class*='disabled'])",
+    ];
+    for (const selector of selectors) {
+      const button = [...doc.querySelectorAll(selector)].find((element) =>
+        visible(element) && !element.disabled && !element.classList.contains("disabled")
+      );
+      if (button) return button;
+    }
+    return null;
+  }
+
+  async function applyFlashcards(controls) {
+    let clicks = 0;
+    for (let index = 0; index < 100 && automationRunning; index += 1) {
+      if (!flashcardControls(controls.doc)) break;
+      const button = flashcardNextButton(controls.doc);
+      if (!button) break;
+      button.scrollIntoView({ block: "center" });
+      await wait(400);
+      try {
+        button.click();
+      } catch (_) {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      }
+      clicks += 1;
+      await wait(450);
+    }
+    return clicks;
+  }
+
+  function vocabCardState(doc) {
+    const wrapper = doc.querySelector(".vocabulary-wrapper");
+    if (!wrapper || !visible(wrapper)) return null;
+    const ratioText = (wrapper.querySelector(".progressBar .ratio span")?.innerText || "").trim();
+    const ratio = ratioText.match(/(\d+)\s*\/\s*(\d+)/);
+    const slide = wrapper.querySelector(".swiper-slide-active, .swiper-vocabulary-slide") || wrapper;
+    const word = (slide.querySelector(".vocWord .component-htmlview")?.innerText || "").trim();
+    const button = [...slide.querySelectorAll(".button-record, .record-icon")].find(visible);
+    return {
+      wrapper,
+      slide,
+      index: ratio ? Number(ratio[1]) : 1,
+      total: ratio ? Number(ratio[2]) : 0,
+      word,
+      button,
+    };
+  }
+
+  function vocabCardsControls(doc) {
+    if (!doc.querySelector(".vocabulary-wrapper, .vocContainer .vocWord")) return null;
+    const state = vocabCardState(doc);
+    if (!state || !state.word) return null;
+    return { type: "vocab-cards", doc };
+  }
+
+  async function advanceVocabCard(doc) {
+    const wrapper = doc.querySelector(".vocabulary-wrapper");
+    if (!wrapper) return false;
+    const button = [...wrapper.querySelectorAll(
+      ".swiper-button-next, [class*='vocNext'], [class*='next-btn'], [class*='nextBtn']"
+    )].find(visible);
+    if (!button) return false;
+    button.scrollIntoView({ block: "center" });
+    button.click();
+    await wait(700);
+    return true;
+  }
+
+  async function answerVocabCards(controls) {
+    const doc = controls.doc;
+    const first = vocabCardState(doc);
+    if (!first) return false;
+    const total = first.total || 1;
+    let failed = 0;
+    let lastKey = "";
+    for (let index = first.index; index <= total && automationRunning; index += 1) {
+      const state = vocabCardState(doc);
+      if (!state) break;
+      if (!state.word) break;
+      const key = `${state.index}|${state.word}`;
+      if (key === lastKey) {
+        updateRunLog("词汇跟读卡片未前进，已停止以免重复录音", "warn");
+        break;
+      }
+      lastKey = key;
+      if (state.button) {
+        updateRunLog(`词汇跟读 ${state.index}/${total}：${state.word}`, "info");
+        let score = 0;
+        try {
+          score = await recordDubbingItem({
+            button: state.button,
+            item: state.slide,
+            text: state.word,
+            index: state.index - 1,
+          });
+        } catch (error) {
+          updateRunLog(`词汇跟读 ${state.index}/${total} 失败：${error.message}`, "warn");
+        }
+        if (!score) failed += 1;
+      }
+      if (index >= total) break;
+      if (!await advanceVocabCard(doc)) break;
+      // Wait for the swiper/progress to move to the next card.
+      for (let retry = 0; retry < 12; retry += 1) {
+        const next = vocabCardState(doc);
+        if (next && next.index !== state.index) break;
+        await wait(400);
+      }
+    }
+    if (failed) {
+      await waitingForManual(`词汇跟读有 ${failed} 项未录上，请手动重录后提交`, false);
+      return false;
+    }
+    await clickPageAction();
+    return true;
+  }
+
   function answerControls() {
     const docs = pageDocuments();
     for (const doc of docs) {
+      const selfCheck = selfCheckControls(doc);
+      if (selfCheck) return selfCheck;
+      const vocabCards = vocabCardsControls(doc);
+      if (vocabCards) return vocabCards;
+      const flashcard = flashcardControls(doc);
+      if (flashcard) return flashcard;
       const dictations = dictationItems(doc);
       if (dictations.length) {
         return { type: "dictation", items: dictations, doc };
@@ -1035,8 +1329,9 @@
         if (!group) {
           return { type: "unsupported", reason: "本页选择题已全部作答。" };
         }
+        const vocabulary = !group.multi && vocabularyQuestion(group);
         return {
-          type: group.multi ? "multi-choice" : "choice",
+          type: vocabulary ? "vocabulary" : (group.multi ? "multi-choice" : "choice"),
           options: group.options,
           group,
           groups: choiceGroups,
@@ -1107,7 +1402,13 @@
         if (words.length >= 2 && meanings.length === words.length) {
           return { type: "matching", words, meanings, wrapper: sortable, doc };
         }
-      }      const scoopInputs = [...doc.querySelectorAll(".comp-abs-input")]
+      }      const paragraphMatch = paragraphMatchControls(doc);
+      if (paragraphMatch) return paragraphMatch;
+      const letterMatching = letterMatchingControls(doc);
+      if (letterMatching) return letterMatching;
+      const banked = bankedClozeControls(doc);
+      if (banked) return banked;
+      const scoopInputs = [...doc.querySelectorAll(".comp-abs-input")]
         .filter((element) =>
           !element.closest("#uca-panel, #freeocs-ucampus-panel") &&
           !element.closest("#mark-edit-in, [class*='notes'], [class*='search']") &&
@@ -1167,6 +1468,66 @@
       return { error: "当前页面检测到多个可见视频，无法确定应播放哪一个。" };
     }
     return { video: videos[0] || null };
+  }
+
+  function audioForAutomation() {
+    const audios = pageDocuments().flatMap((doc) =>
+      [...doc.querySelectorAll("audio")]
+        .filter((audio) =>
+          !audio.closest("#freeocs-ucampus-panel, #uca-panel") &&
+          visible(audio) && (
+            audio.currentSrc || audio.src || audio.querySelector("source[src]")
+          )
+        )
+    );
+    // Prefer the main content player over decorative mini players.
+    return audios.find((audio) =>
+      audio.controls ||
+      audio.closest(
+        ".insert-custom-audio-player, [islistener], [class*='audio-player'], [class*='audioPlayer']"
+      )
+    ) || null;
+  }
+
+  async function playAudioToEnd(audio) {
+    if (audio.ended || (Number.isFinite(audio.duration) &&
+      audio.duration > 0 && audio.currentTime >= audio.duration - 0.5)) {
+      return true;
+    }
+    updateRunLog("检测到无题音频，等待播放完成", "info");
+    setStatus("正在播放课程音频；播放完成后继续下一步…");
+    try {
+      const playback = audio.play();
+      if (playback && typeof playback.then === "function") await playback;
+    } catch (error) {
+      try {
+        audio.muted = true;
+        const playback = audio.play();
+        if (playback && typeof playback.then === "function") await playback;
+        updateRunLog("音频已静音播放；播放完成后继续", "info");
+      } catch (mutedError) {
+        throw new Error(`音频无法自动播放（可能被浏览器拦截）：${mutedError.message}`);
+      }
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setInterval(() => {
+        if (!automationRunning) {
+          clearInterval(timer);
+          resolve(false);
+          return;
+        }
+        if (audio.error) {
+          clearInterval(timer);
+          reject(new Error("音频播放失败或媒体加载出错。"));
+          return;
+        }
+        if (audio.ended || (Number.isFinite(audio.duration) &&
+          audio.duration > 0 && audio.currentTime >= audio.duration - 0.5)) {
+          clearInterval(timer);
+          resolve(true);
+        }
+      }, 500);
+    });
   }
 
   async function waitForVisibleVideo(timeoutMs = 10000) {
@@ -1364,7 +1725,7 @@
       if (controls.group) answeredChoiceKeys.add(choiceGroupKey(controls.group));
       return;
     }
-    if (controls.type === "choice") {
+    if (controls.type === "choice" || controls.type === "vocabulary") {
       const letters = extractChoiceLetters(answer, controls.options.length);
       const normalized = normalizeOptionText(answer);
       let matched = controls.options.find((option, index) =>
@@ -1398,6 +1759,22 @@
     if (controls.type === "blank") {
       if (!answer.trim()) throw new Error("模型未返回可填入的答案。");
       writeText(controls.fields[0], answer.trim());
+      return;
+    }
+    if (["banked", "paragraph", "matching-letters"].includes(controls.type)) {
+      const values = normalizeBlankValues(answer, controls.fields.length);
+      if (values.length !== controls.fields.length) {
+        throw new Error(`模型返回 ${values.length} 个答案，页面有 ${controls.fields.length} 个空。`);
+      }
+      controls.fields.forEach((field, index) => {
+        let value = String(values[index]).trim();
+        if (controls.type !== "banked") {
+          const single = value.match(/^\(?([A-Za-z])\)?[.)、:：]?$/);
+          const letters = value.match(/\b([A-Z])\b/g) || [];
+          value = single ? single[1].toUpperCase() : (letters[0] || value).replace(/[^A-Z]/g, "");
+        }
+        writeText(field, value);
+      });
       return;
     }
     if (controls.type === "blanks") {
@@ -2244,6 +2621,26 @@
     return false;
   }
 
+  function isPublishPage() {
+    // course-v3 ipublish shell: ucontent.unipus.cn/_ipublishpc_default/pc.html
+    if (/ucontent\.unipus\.cn$/.test(location.hostname) &&
+      /publishpc_default/i.test(location.pathname)) {
+      return true;
+    }
+    for (const doc of pageDocuments()) {
+      try {
+        if (doc.querySelector(
+          "[data-ipublish-question-group-type], [data-ipublish-event-type='question-submit']"
+        )) {
+          return true;
+        }
+      } catch (_) {
+        // Cross-origin ipublish iframe; the shell URL check above handles it.
+      }
+    }
+    return false;
+  }
+
   function looksLikeFillPage() {
     for (const doc of pageDocuments()) {
       const text = (doc.body?.innerText || "").slice(0, 4000);
@@ -2264,7 +2661,7 @@
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline && automationRunning) {
       const controls = answerControls();
-      if (["blank", "blanks", "essays", "essay"].includes(controls.type)) {
+      if (["blank", "blanks", "essays", "essay", "banked", "paragraph", "matching-letters"].includes(controls.type)) {
         updateRunLog(`填空控件已加载：${controls.type}`, "info");
         return true;
       }
@@ -2282,7 +2679,7 @@
       const controls = answerControls();
       const video = videoForAutomation();
       if (looksLikeFillPage() &&
-        !["blank", "blanks", "essays"].includes(controls.type)) {
+        !["blank", "blanks", "essays", "banked", "paragraph", "matching-letters"].includes(controls.type)) {
         if (attempt < attempts) {
           updateRunLog("填空页控件尚未加载，等待…", "info");
           await wait(delay);
@@ -3250,10 +3647,591 @@
     return true;
   }
 
+  function isPublishFrame() {
+    if (/ipub\.unipus\.cn$/i.test(location.hostname)) return true;
+    return Boolean(document.querySelector(
+      "[data-ipublish-question-group-type], [data-ipublish-event-type='question-submit']"
+    ));
+  }
+
+  const publishFilledGroups = new Set();
+
+  function dismissPublishRules() {
+    for (const dialog of document.querySelectorAll(
+      ".ipublish-modal, [role='dialog'], [class*='modal'], [class*='dialog']"
+    )) {
+      const text = dialog.innerText || "";
+      if (!/单元学习规则/.test(text)) continue;
+      const button = [...dialog.querySelectorAll("button, [role='button'], a")]
+        .find((element) =>
+          /^(我知道了|知道了|确定)$/.test((element.innerText || "").trim())
+        );
+      if (button) {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function publishGroupKey(group, kind) {
+    const ids = [...group.querySelectorAll("[data-question-id]")]
+      .map((node) => node.getAttribute("data-question-id") || "")
+      .filter(Boolean)
+      .join(",");
+    return `${kind}|${ids}|${(group.innerText || "").replace(/\s+/g, " ").slice(0, 80)}`;
+  }
+
+  function publishGroupText(group) {
+    const clone = group.cloneNode(true);
+    let index = 0;
+    for (const input of clone.querySelectorAll(
+      "span[data-dig-empty-id] input, input[class*='answer_answerInput']"
+    )) {
+      index += 1;
+      input.replaceWith(document.createTextNode(` (${index}) `));
+    }
+    return (clone.innerText || "").trim().slice(0, 6000);
+  }
+
+  function publishOptionRows(node, trueFalse) {
+    if (trueFalse) {
+      const rows = [...node.querySelectorAll("div[class*='answer_option'], [class*='answer_option']")]
+        .filter((element) => visible(element));
+      if (rows.length >= 2) return rows;
+    }
+    return [...node.querySelectorAll("[class*='strongItem']")]
+      .filter((element) => visible(element));
+  }
+
+  async function answerPublishChoices(group, { multi = false, trueFalse = false } = {}) {
+    const nodes = [...group.querySelectorAll("[data-question-id]")];
+    const targets = nodes.length ? nodes : [group];
+    let all = true;
+    for (const node of targets) {
+      const rows = publishOptionRows(node, trueFalse);
+      if (rows.length < 2) {
+        all = false;
+        continue;
+      }
+      const options = rows.map((row, index) => ({
+        row,
+        letter: String.fromCharCode(65 + index),
+        text: (row.innerText || row.textContent || "").trim().replace(/\s+/g, " ").slice(0, 200),
+      }));
+      const result = await request("/api/answer", {
+        question: (node.innerText || "").slice(0, 5000),
+        options: options.map((option) => `${option.letter}. ${option.text}`),
+        question_type: multi ? "multi-choice" : "choice",
+      });
+      const letters = (String(result.answer || "").toUpperCase().match(/[A-Z]/g) || []);
+      const chosen = options.filter((option) => letters.includes(option.letter));
+      const take = multi ? chosen : chosen.slice(0, 1);
+      if (!take.length) {
+        all = false;
+        continue;
+      }
+      for (const option of take) {
+        option.row.scrollIntoView({ block: "center" });
+        await wait(150);
+        const target = option.row.closest("[role='radio'], [role='checkbox'], [class*='strongItem']") ||
+          option.row;
+        target.click();
+        await wait(200);
+      }
+    }
+    return all;
+  }
+
+  async function answerPublishFill(group) {
+    const inputs = [...group.querySelectorAll(
+      "span[data-dig-empty-id] input, input[class*='answer_answerInput']"
+    )].filter((input) => !input.disabled);
+    if (!inputs.length) return false;
+    const result = await request("/api/answer", {
+      question: publishGroupText(group),
+      question_type: "blanks",
+      blank_count: inputs.length,
+    });
+    const values = String(result.answer || "")
+      .split(/\r?\n/)
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (values.length !== inputs.length) return false;
+    inputs.forEach((input, index) => {
+      input.scrollIntoView({ block: "center" });
+      writeText(input, values[index]);
+      input.dispatchEvent(new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: values[index],
+      }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait(400);
+    return true;
+  }
+
+  function publishLinkNodes(group) {
+    return [...group.querySelectorAll(".react-flow__node")].map((node, index) => {
+      const handle = node.querySelector(".react-flow__handle");
+      return {
+        index,
+        id: node.getAttribute("data-id") || "",
+        side: handle ? (handle.getAttribute("data-handlepos") || "") : "",
+        text: (node.innerText || "").replace(/\s+/g, " ").trim(),
+      };
+    });
+  }
+
+  function publishLinkLabel(text) {
+    return String(text || "")
+      .replace(/^\s*(?:\d+|[A-Z])\s*[.、:：)]\s*/i, "")
+      .trim();
+  }
+
+  function dragPublishLink(group, sourceId, targetId) {
+    const nodeOf = (id) => group.querySelector(`.react-flow__node[data-id="${id}"]`);
+    const sourceNode = nodeOf(sourceId);
+    const targetNode = nodeOf(targetId);
+    if (!sourceNode || !targetNode) return false;
+    const sourceHandle = sourceNode.querySelector(".react-flow__handle");
+    const targetHandle = targetNode.querySelector(".react-flow__handle");
+    if (!sourceHandle || !targetHandle) return false;
+    const centerOf = (element) => {
+      const box = element.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const from = centerOf(sourceHandle);
+    const to = centerOf(targetHandle);
+    const fire = (element, type, point, buttons) => element.dispatchEvent(new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: point.x,
+      clientY: point.y,
+      button: 0,
+      buttons,
+      view: window,
+    }));
+    fire(sourceHandle, "mousedown", from, 1);
+    for (let step = 1; step <= 12; step += 1) {
+      fire(sourceHandle, "mousemove", {
+        x: from.x + (to.x - from.x) * (step / 12),
+        y: from.y + (to.y - from.y) * (step / 12),
+      }, 1);
+    }
+    fire(targetHandle, "mousemove", to, 1);
+    fire(targetHandle, "mouseup", to, 0);
+    return true;
+  }
+
+  async function answerPublishLink(group) {
+    if (!window.__freeocsLinkStub) {
+      window.__freeocsLinkStub = true;
+      const noop = () => false;
+      for (const name of ["setPointerCapture", "releasePointerCapture"]) {
+        try {
+          Element.prototype[name] = noop;
+        } catch (_) {
+          // Ignore read-only prototypes.
+        }
+      }
+      try {
+        Element.prototype.hasPointerCapture = () => true;
+      } catch (_) {
+        // Ignore.
+      }
+    }
+    const nodes = publishLinkNodes(group);
+    const prompts = nodes.filter((node) => node.side === "right");
+    const options = nodes.filter((node) => node.side === "left");
+    if (!prompts.length || !options.length) return false;
+    const optionsText = options.map((item, index) =>
+      `${String.fromCharCode(65 + index)}. ${publishLinkLabel(item.text)}`
+    );
+    const question = [
+      "【提示】",
+      ...prompts.map((item, index) => `${index + 1}. ${publishLinkLabel(item.text)}`),
+      "【选项】",
+      ...optionsText,
+    ].join("\n");
+    const result = await request("/api/answer", {
+      question,
+      options: optionsText,
+      question_type: "link-match",
+    });
+    const pairs = [...String(result.answer || "")
+      .matchAll(/(\d{1,2})\s*[.\-:：)）]?\s*([A-Za-z])/g)]
+      .map((match) => ({
+        index: Number(match[1]) - 1,
+        letter: match[2].toUpperCase(),
+      }))
+      .filter((pair) =>
+        pair.index >= 0 && pair.index < prompts.length &&
+        pair.letter.charCodeAt(0) - 65 < options.length
+      );
+    if (pairs.length !== prompts.length) return false;
+    const before = group.querySelectorAll(".react-flow__edge").length;
+    for (const pair of pairs) {
+      const target = options[pair.letter.charCodeAt(0) - 65];
+      if (!dragPublishLink(group, prompts[pair.index].id, target.id)) return false;
+      await wait(250);
+    }
+    const after = group.querySelectorAll(".react-flow__edge").length;
+    return after > before && after >= prompts.length;
+  }
+
+  function publishSortRows(group) {
+    return [...group.querySelectorAll("[data-optionid][data-index]")];
+  }
+
+  function publishSortDrag(row, targetRow) {
+    return new Promise((resolve) => {
+      const handle = row.querySelector("[class*='q-drag_dragBox']") || row;
+      const box = handle.getBoundingClientRect();
+      const targetBox = targetRow.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const end = targetBox.top + targetBox.height / 2;
+      const fire = (node, type, clientY, buttons = 1) => node.dispatchEvent(new MouseEvent(type, {
+        view: window,
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY,
+        button: 0,
+        buttons,
+      }));
+      fire(handle, "mousedown", y);
+      window.setTimeout(() => {
+        fire(document, "mousemove", y - 12);
+        window.setTimeout(() => {
+          fire(document, "mousemove", end);
+          window.setTimeout(() => {
+            fire(document, "mouseup", end, 0);
+            resolve(true);
+          }, 250);
+        }, 150);
+      }, 150);
+    });
+  }
+
+  async function answerPublishSort(group) {
+    const rows = publishSortRows(group);
+    if (rows.length < 2) return false;
+    const options = rows.map((row, index) => ({
+      id: row.getAttribute("data-optionid") || "",
+      text: (row.innerText || "").replace(/\s+/g, " ").trim().slice(0, 200),
+    }));
+    const optionsText = options.map((option, index) =>
+      `${String.fromCharCode(65 + index)}. ${option.text}`
+    );
+    const result = await request("/api/answer", {
+      question: optionsText.join("\n"),
+      options: optionsText,
+      question_type: "drag",
+    });
+    const letters = String(result.answer || "").toUpperCase().match(/[A-Z]/g) || [];
+    const ordered = letters
+      .map((letter) => options[letter.charCodeAt(0) - 65])
+      .filter(Boolean);
+    if (ordered.length !== options.length) return false;
+    const expected = ordered.map((option) => option.id);
+    for (let target = 0; target < expected.length; target += 1) {
+      const current = publishSortRows(group).map((row) => row.getAttribute("data-optionid"));
+      if (current.join("|") === expected.join("|")) return true;
+      const position = current.indexOf(expected[target]);
+      if (position < 0) return false;
+      if (position === target) continue;
+      const currentRows = publishSortRows(group);
+      await publishSortDrag(currentRows[position], currentRows[target]);
+      await wait(300);
+    }
+    const finalOrder = publishSortRows(group).map((row) => row.getAttribute("data-optionid"));
+    return finalOrder.join("|") === expected.join("|");
+  }
+
+  function publishRecordText(node) {
+    const explicit = node.querySelector(
+      "[class*='word-text'], [class*='sentence'] .component-htmlview, " +
+      "[class*='question'] .component-htmlview"
+    );
+    let text = (explicit?.innerText || "").replace(/\s+/g, " ").trim();
+    if (!text) {
+      text = (node.innerText || "")
+        .split(/\n+/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 3 &&
+          !/^(播放|录音|重录|评分|朗读|开始录音|准备|点击)/.test(line))
+        .join(" ");
+    }
+    return text.slice(0, 300);
+  }
+
+  function publishRecordButton(node) {
+    return [...node.querySelectorAll(
+      "[class*='i-record_record-wave-wrapper'], [class*='record-wave'], " +
+      "[class*='result_re-record-wrapper'], [class*='re-record-wrapper']"
+    )].find(visible) || null;
+  }
+
+  async function recordPublishItem(node, text) {
+    const blob = await request("/api/speech", { text }, "blob");
+    const pageWindow = installDubbingMic();
+    if (!pageWindow) throw new Error("页面没有可用的麦克风接口");
+    const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
+    if (!AudioContextClass) throw new Error("页面不支持 Web Audio");
+    const context = new AudioContextClass();
+    await resumeAudioContext(context);
+    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    const destination = context.createMediaStreamDestination();
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(destination);
+    source.connect(context.destination);
+    pageWindow.__ucaDubbingStream = destination.stream;
+
+    let button = publishRecordButton(node);
+    if (!button) throw new Error("未找到录音按钮");
+    button.scrollIntoView({ block: "center" });
+    button.click();
+    await wait(700);
+    // Some publish recorders show a preparation countdown before recording.
+    for (let waited = 0; waited < 30000; waited += 300) {
+      if (!node.querySelector("[class*='count-down'], [class*='countdown']")) break;
+      await wait(300);
+    }
+    if (!node.querySelector("[class*='count-down'], [class*='countdown']")) {
+      await wait(1800);
+    }
+    source.start();
+    await wait(buffer.duration * 1000 + 700);
+    button = publishRecordButton(node);
+    if (button) button.click();
+    await wait(2500);
+    try { source.stop(); } catch (_) {}
+    await context.close();
+    pageWindow.__ucaDubbingStream = null;
+  }
+
+  async function answerPublishRecords(group) {
+    const nodes = [...group.querySelectorAll("[data-question-id]")];
+    const targets = nodes.length ? nodes : [group];
+    let all = true;
+    for (const node of targets) {
+      const text = publishRecordText(node);
+      if (!text || !publishRecordButton(node)) {
+        all = false;
+        continue;
+      }
+      const before = node.querySelectorAll("audio[src]").length;
+      try {
+        await recordPublishItem(node, text);
+      } catch (error) {
+        updateRunLog(`发布页录音失败：${error.message}`, "warn");
+        all = false;
+        continue;
+      }
+      let uploaded = false;
+      for (let retry = 0; retry < 40; retry += 1) {
+        const after = node.querySelectorAll("audio[src]").length;
+        const rerun = node.querySelector(
+          "[class*='result_re-record-wrapper'], [class*='re-record-wrapper']"
+        );
+        if (after > before || rerun) {
+          uploaded = true;
+          break;
+        }
+        await wait(500);
+      }
+      if (!uploaded) all = false;
+    }
+    return all;
+  }
+
+  async function answerPublishText(group) {
+    const nodes = [...group.querySelectorAll("[data-question-id]")];
+    const targets = nodes.length ? nodes : [group];
+    let all = true;
+    for (const node of targets) {
+      const fields = [...node.querySelectorAll("textarea")]
+        .filter((field) => !field.disabled && !/请输入/.test(field.placeholder || ""));
+      if (!fields.length) {
+        all = false;
+        continue;
+      }
+      const result = await request("/api/answer", {
+        question: (node.innerText || "").slice(0, 6000),
+        question_type: "essay",
+      });
+      const answer = String(result.answer || "").trim();
+      if (!answer) {
+        all = false;
+        continue;
+      }
+      for (const field of fields) {
+        field.scrollIntoView({ block: "center" });
+        writeText(field, answer);
+      }
+      await wait(300);
+    }
+    return all;
+  }
+
+  function publishDropdownTriggers(node) {
+    return [...node.querySelectorAll(
+      "[class*='selectTrigger'], [class*='digEmptySelectView'], [role='combobox']"
+    )].filter((element) => visible(element));
+  }
+
+  async function publishDropdownOptions(trigger) {
+    trigger.scrollIntoView({ block: "center" });
+    trigger.click();
+    await wait(400);
+    return [...document.querySelectorAll(
+      "[class*='digEmptySelectView_dropdownContent'] [class*='optionItem'], " +
+      "[class*='digEmptySelectView_dropdown'] [class*='optionItem'], " +
+      "[class*='optionItem'], [role='option']"
+    )].filter((element) => visible(element));
+  }
+
+  async function answerPublishDropdown(group) {
+    const nodes = [...group.querySelectorAll("[data-question-id]")];
+    const targets = nodes.length ? nodes : [group];
+    let all = true;
+    for (const node of targets) {
+      const triggers = publishDropdownTriggers(node);
+      if (!triggers.length) {
+        all = false;
+        continue;
+      }
+      const candidates = [];
+      for (const trigger of triggers) {
+        for (const option of await publishDropdownOptions(trigger)) {
+          const text = (option.innerText || "").trim();
+          if (text && !candidates.includes(text)) candidates.push(text);
+        }
+        document.body.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+        }));
+        await wait(250);
+      }
+      const result = await request("/api/answer", {
+        question: `${(node.innerText || "").slice(0, 6000)}\n候选：${candidates.join(" / ")}`,
+        options: candidates,
+        question_type: "blanks",
+        blank_count: triggers.length,
+      });
+      const values = String(result.answer || "")
+        .split(/\r?\n/)
+        .map((value) => value.trim())
+        .filter(Boolean);
+      if (values.length !== triggers.length) {
+        all = false;
+        continue;
+      }
+      for (const [index, trigger] of triggers.entries()) {
+        const options = await publishDropdownOptions(trigger);
+        const target = options.find((option) =>
+          (option.innerText || "").trim() === values[index]
+        ) || options.find((option) =>
+          (option.innerText || "").includes(values[index])
+        );
+        if (!target) {
+          all = false;
+          continue;
+        }
+        target.click();
+        await wait(300);
+      }
+    }
+    return all;
+  }
+
+  async function processPublishGroups() {
+    if (dismissPublishRules()) await wait(400);
+    const groups = [...document.querySelectorAll("[data-ipublish-question-group-type]")];
+    if (!groups.length) {
+      updateRunLog("发布页未找到题组，等待人工处理", "warn");
+      await waitingForManual("发布页未找到可处理题组，请手动完成", false);
+      return false;
+    }
+    let filled = 0;
+    let skipped = 0;
+    for (const group of groups) {
+      if (!automationRunning) break;
+      const kind = String(group.getAttribute("data-ipublish-question-group-type") || "").trim();
+      const key = publishGroupKey(group, kind);
+      if (publishFilledGroups.has(key)) continue;
+      if (group.textContent && /重新作答|已提交|查看答案|已批改/.test(group.textContent)) {
+        publishFilledGroups.add(key);
+        continue;
+      }
+      group.scrollIntoView({ block: "center" });
+      await wait(300);
+      try {
+        let ok = false;
+        if (/single_choice_group|multiple_choice_group|multi_choice_group/.test(kind)) {
+          ok = await answerPublishChoices(group, {
+            multi: /multiple_choice_group|multi_choice_group/.test(kind),
+          });
+        } else if (/true_false_group/.test(kind)) {
+          ok = await answerPublishChoices(group, { trueFalse: true });
+        } else if (/text_match_group/.test(kind)) {
+          ok = await answerPublishLink(group);
+        } else if (/sequence_group|sorting_group/.test(kind)) {
+          ok = await answerPublishSort(group);
+        } else if (/oral_personal_state_group|oral_sentence_scoop_group|vocabulary_group/.test(kind)) {
+          ok = await answerPublishRecords(group);
+        } else if (/fill_blanks_dropdown_group/.test(kind)) {
+          ok = await answerPublishDropdown(group);
+        } else if (/short_answer_group|translation_group|writing_group/.test(kind)) {
+          ok = await answerPublishText(group);
+        } else if (/fill_blanks_group/.test(kind)) {
+          ok = await answerPublishFill(group);
+        } else {
+          skipped += 1;
+          updateRunLog(`发布页题组 ${kind || "未知"} 暂不支持，请手动处理`, "warn");
+          continue;
+        }
+        if (ok) {
+          publishFilledGroups.add(key);
+          filled += 1;
+          await wait(250);
+        } else {
+          skipped += 1;
+          updateRunLog(`发布页题组 ${kind} 回填不完整，请手动检查`, "warn");
+        }
+      } catch (error) {
+        skipped += 1;
+        updateRunLog(`发布页题组处理失败：${error.message}`, "warn");
+      }
+    }
+    updateRunLog(
+      `发布页已回填 ${filled} 个题组${skipped ? `，${skipped} 个需手动处理` : ""}；未提交`,
+      filled ? "success" : "warn",
+      filled > 0
+    );
+    await waitingForManual("发布页题组已回填，请人工核对并提交", false);
+    return false;
+  }
+
   async function processQuestion() {
     if (dismissBlockingDialog()) await wait(500);
     if (isAuthPage()) {
       await waitingForManual("请先在浏览器中登录 U校园；登录后点击开始继续");
+      return false;
+    }
+    if (isPublishFrame()) {
+      return await processPublishGroups();
+    }
+    if (isPublishPage()) {
+      await waitingForManual(
+        "检测到 ipublish 发布/播放器任务页；FreeOCS 默认停在提交前，请手动处理",
+        false
+      );
       return false;
     }
     if (pendingNavigation) {
@@ -3383,9 +4361,24 @@
       }
     }
 
+    const detectedAudio = audioForAutomation();
+    if (!detectedVideo.video && detectedAudio &&
+      previewControls.type === "unsupported" && !looksLikeQuestion(previewQuestion)) {
+      try {
+        const completed = await playAudioToEnd(detectedAudio);
+        if (completed) {
+          updateRunLog("课程音频播放完成");
+          return { type: "content" };
+        }
+        return false;
+      } catch (error) {
+        updateRunLog(`音频无法播放：${error.message}`, "warn");
+        return { type: "content" };
+      }
+    }
+
     let videoTranscript = "";
-    if (videoWithQuestions) {
-      const videoKey = detectedVideo.video.currentSrc ||
+    if (videoWithQuestions) {      const videoKey = detectedVideo.video.currentSrc ||
         detectedVideo.video.src || location.href;
       videoTranscript = VIDEO_TRANSCRIPT_CACHE.get(videoKey) || "";
       if (videoTranscript) {
@@ -3422,6 +4415,30 @@
     if (!videoTranscript) await primePageAudio();
     const audioList = audioSources();
     const controls = answerControls();
+    if (controls.type === "selfcheck") {
+      setStatus("正在勾选 Self-check 项目…");
+      const clicked = await applySelfCheck(controls);
+      updateRunLog(
+        clicked ? `Self-check 已勾选 ${clicked} 项` : "Self-check 项目已全部勾选",
+        clicked ? "success" : "info",
+        clicked > 0
+      );
+      await clickPageAction();
+      return { type: "content" };
+    }
+    if (controls.type === "flashcard") {
+      setStatus("正在翻完单词闪卡…");
+      const clicks = await applyFlashcards(controls);
+      updateRunLog(`单词闪卡已翻 ${clicks} 页`, "success", clicks > 0);
+      await clickPageAction();
+      return { type: "content" };
+    }
+    if (controls.type === "vocab-cards") {
+      setStatus("正在完成词汇跟读…");
+      const done = await answerVocabCards(controls);
+      if (!done) return false;
+      return { type: "content" };
+    }
     const blankAudio = controls.type === "blanks" && audioList.length > 1;
     const listeningPage = /Directions\s*[:：]?\s*听|听录音|听单词|听句子|选出你所听到|listen\s+(?:to|and)|what\s+(?:did|do)\s+you\s+hear/i.test(
       document.body?.innerText || ""
@@ -3603,15 +4620,34 @@
     if (controls.type === "oral") {
       updateRunLog(`口语题：请求模型，题目长度 ${questionForModel.length}`, "info");
     }
+    if (controls.type === "banked") {
+      questionForModel += "\n\n[词库]\n" +
+        (controls.bank || []).map((text) => `- ${text}`).join("\n") +
+        (controls.material ? `\n\n[全文]\n${controls.material.slice(0, 6000)}` : "");
+    } else if (controls.type === "paragraph") {
+      questionForModel += "\n\n[可选段落字母]\n" +
+        (controls.letters || []).join(" ") +
+        `\n\n[段落材料]\n${(controls.material || "").slice(0, 8000)}` +
+        "\n\n[陈述]\n" +
+        (controls.statements || []).map((statement, index) => `${index + 1}. ${statement}`).join("\n");
+    } else if (controls.type === "matching-letters") {
+      questionForModel += "\n\n[可选字母]\n" +
+        (controls.letters || []).join(" ") +
+        "\n\n[陈述]\n" +
+        (controls.statements || []).map((statement, index) => `${index + 1}. ${statement}`).join("\n");
+    }
     const contextParts = [pageContextForModel()];
     if (videoTranscript) contextParts.push(`[视频内容转写]\n${videoTranscript}`);
+    const blankAnswerTypes = ["blanks", "banked", "paragraph", "matching-letters"];
     const result = await request("/api/answer", {
       question: questionForModel,
-      options: controls.options?.map((option, index) =>
-        `${String.fromCharCode(65 + index)}. ${option.text}`
-      ) || [],
+      options: controls.type === "banked"
+        ? (controls.bank || [])
+        : (controls.options?.map((option, index) =>
+          `${String.fromCharCode(65 + index)}. ${option.text}`
+        ) || []),
       question_type: controls.type,
-      blank_count: controls.type === "blanks" ? controls.fields.length : 0,
+      blank_count: blankAnswerTypes.includes(controls.type) ? controls.fields.length : 0,
       context: contextParts.filter(Boolean).join("\n\n"),
     });
     if (controls.type === "oral") {
@@ -3646,6 +4682,10 @@
     const questionType = controls.type === "oral" ? "口语题"
       : controls.type === "blank" ? "填空题"
       : controls.type === "blanks" ? "多空填空题"
+      : controls.type === "banked" ? "选词填空题"
+      : controls.type === "paragraph" ? "段落匹配题"
+      : controls.type === "matching-letters" ? "字母匹配题"
+      : controls.type === "vocabulary" ? "词汇题"
       : controls.type === "matching" ? "匹配题" : "选择题";
     updateRunLog(`${questionType}已完成`, "success", true);
     const remaining = answerControls();

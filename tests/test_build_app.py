@@ -8,12 +8,13 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-# Import before platform monkeypatching: PyInstaller initializes platform
-# helpers at import time, which the build tests intentionally override.
-import PyInstaller  # noqa: F401
 import pytest
 
-from scripts import build_app
+# Import before platform monkeypatching: PyInstaller initializes platform
+# helpers at import time, which the build tests intentionally override.
+pytest.importorskip("PyInstaller")
+
+from scripts import build_app  # noqa: E402
 
 
 def test_windows_build_does_not_collect_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -25,6 +26,7 @@ def test_windows_build_does_not_collect_gtk(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(build_app.sys, "platform", "win32")
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_app, "resolve_platform_tools", lambda _explicit=None: None)
 
     output = build_app.build(onefile=False, clean=False, name="FreeOCS")
 
@@ -43,6 +45,7 @@ def test_linux_build_collects_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(build_app.sys, "platform", "linux")
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_app, "resolve_platform_tools", lambda _explicit=None: None)
 
     build_app.build(onefile=False, clean=False, name="FreeOCS")
 
@@ -63,3 +66,99 @@ def test_cross_platform_target_is_rejected(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(SystemExit) as exc_info:
         build_app.main(["--windows"])
     assert exc_info.value.code == 2
+
+
+def test_stage_platform_tools_copies_windows_runtime(tmp_path: Path) -> None:
+    source = tmp_path / "platform-tools"
+    source.mkdir()
+    for name in ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"):
+        (source / name).write_bytes(b"binary")
+    (source / "NOTICE.txt").write_text("notice", encoding="utf-8")
+
+    target = build_app.stage_platform_tools(source, tmp_path / "stage", platform="win32")
+
+    assert target == tmp_path / "stage"
+    assert {path.name for path in target.iterdir()} == {
+        "adb.exe",
+        "AdbWinApi.dll",
+        "AdbWinUsbApi.dll",
+        "NOTICE.txt",
+    }
+
+
+def test_stage_platform_tools_is_idempotent_in_place(tmp_path: Path) -> None:
+    source = tmp_path / "tools"
+    source.mkdir()
+    for name in ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"):
+        (source / name).write_bytes(b"binary")
+
+    target = build_app.stage_platform_tools(source, source, platform="win32")
+
+    assert target == source
+    assert (source / "adb.exe").is_file()
+
+
+def test_stage_platform_tools_rejects_missing_adb(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        build_app.stage_platform_tools(tmp_path, tmp_path / "stage", platform="win32")
+
+
+def test_build_adds_bundled_platform_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+    source = tmp_path / "platform-tools"
+    source.mkdir()
+    (source / "adb.exe").write_bytes(b"binary")
+
+    def fake_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_app, "TOOLS_STAGE", tmp_path / "stage")
+
+    build_app.build(onefile=False, clean=False, name="FreeOCS", platform_tools=source)
+
+    add_data = [command for command in commands[0] if "stage" in command]
+    assert any(value.endswith(";tools") for value in add_data)
+    assert (tmp_path / "stage" / "adb.exe").is_file()
+
+
+def test_build_can_skip_platform_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+    source = tmp_path / "platform-tools"
+    source.mkdir()
+    (source / "adb.exe").write_bytes(b"binary")
+
+    def fake_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app.subprocess, "run", fake_run)
+
+    build_app.build(
+        onefile=False,
+        clean=False,
+        name="FreeOCS",
+        platform_tools=source,
+        bundle_platform_tools=False,
+    )
+
+    assert not any(value.endswith(";tools") for value in commands[0])
+
+
+def test_package_onedir_creates_zip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(build_app, "ROOT", tmp_path)
+    build = tmp_path / "dist" / "FreeOCS"
+    build.mkdir(parents=True)
+    (build / "FreeOCS.exe").write_bytes(b"exe")
+
+    archive = build_app.package_onedir("FreeOCS", "zip")
+
+    assert archive == tmp_path / "dist" / "FreeOCS.zip"
+    assert archive.is_file()

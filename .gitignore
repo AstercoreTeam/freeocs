@@ -8,6 +8,7 @@ build/
 dist/
 *.spec
 .pytest_cache/
+pytest-of-*/
 .ruff_cache/
 .mypy_cache/
 .coverage
@@ -26,11 +27,21 @@ test-results/
 data/
 logs/
 models/
+tools/
 !web/pages/models/
 !web/pages/models/**
 *.log
 *.tmp
 *.bak
+.tmp/
+.inspect/
+
+# Downloaded Chromium dev snapshot (portable, not synced with code)
+chromium/
+chrome-win/
+chrome-linux/
+chrome-mac/
+chromium-*.zip
 
 # Generated package/extension artifacts
 packages/dist/

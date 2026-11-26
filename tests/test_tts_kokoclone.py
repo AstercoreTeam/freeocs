@@ -62,6 +62,25 @@ def test_kokoclone_generates_wav(tmp_path: Path) -> None:
     assert len(result.data) > 44
 
 
+def test_models_root_uses_global_data_dir(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    package_data = data / "package-data" / "tts_kokoclone"
+    package_data.mkdir(parents=True)
+    models = data / "models"
+    for relative in (
+        "kokoclone/model/kokoro.onnx",
+        "kokoclone/voice/voices-v1.0.bin",
+        "kanade/config.yaml",
+        "kanade/model.safetensors",
+    ):
+        target = models / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"x")
+
+    api = SimpleNamespace(data_dir=package_data, settings=Settings({}))
+    assert KokoCloneTTS(api)._models_root() == models
+
+
 def test_kokoclone_uses_selected_models(tmp_path: Path) -> None:
     project = tmp_path / "kokoclone"
     (project / "core").mkdir(parents=True)

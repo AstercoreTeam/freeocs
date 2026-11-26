@@ -178,12 +178,51 @@ extension/dist/
 
 ### 5.3 构建应用
 
+终端交互打包工具用方向键选择组件，第一项「全部打包」可一次选中所有可用组件：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_tui.py
+# 或双击 build.bat
+```
+
+操作：**↑/↓** 移动，**←/→ 或空格** 切换，**Enter** 确认，**q** 退出。
+勾选「本地语音模型」后，会列出检测到的模型供逐个选择。
+
+`build_gui.bat` 作为旧快捷方式保留，但现在也会启动终端版；图形窗口代码 `build_gui.py` 仍可手动运行。
+
+命令行一键完整发布包（Windows 上会一并打包 Chromium、adb 和本地模型，并生成 zip）：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_release.py
+```
+
+默认合并 `models/` 与 `data/models/`；也可以只打包指定模型：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_release.py `
+  --model-id faster-whisper-base --model-id kokoro-en --model-id kokoro-zh --model-id kanade
+```
+
+不需要离线模型或 Chromium 时：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_release.py --no-models --no-chromium --no-platform-tools
+```
+
+分步构建：
+
 ```bash
 uv run python scripts/build_app.py --linux
 uv run python scripts/build_app.py --windows   # 在 Windows 上执行
+uv run python scripts/build_app.py --windows --platform-tools E:\platform-tools --zip
 ```
 
 目标参数必须与当前构建主机一致；PyInstaller 不做跨平台构建。
+
+`--platform-tools` 把 `adb`（Windows 为 `adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`）
+打进 `_internal/tools/`，运行期由 `freeocs/transports/adb.py` 自动找到。省略该参数时依次尝试
+`FREEOCS_PLATFORM_TOOLS`、仓库 `tools/`、`PATH` 中的 `adb` 所在目录、Android SDK 默认目录；
+都找不到则跳过并打印提示。
 
 **推荐 onedir**：
 
@@ -214,6 +253,7 @@ onefile 可选，但需验证：
 - `web/`（前端 + layui）。
 - `packages/dist/*.focpkg`（内置包）。
 - `extension/dist/`（扩展）。
+- `_internal/tools/`（可选：`adb.exe` 及 USB DLL，用于 Android 传输）。
 - 图标、License、README。
 - 不包含：`.git`、测试、模型、`~/.config`。
 
@@ -227,6 +267,7 @@ Windows 交付：
 
 - `FreeOCS-windows-x64.zip` 或 Inno Setup 安装器。
 - 处理 `_MEIPASS` 路径、中文路径、WebView2 检测。
+- 随包 `tools/adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`，无需用户另装 platform-tools。
 
 ### 5.4 版本号
 

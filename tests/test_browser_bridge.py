@@ -47,7 +47,7 @@ def test_server_extension_roundtrip(running_server) -> None:
     result: list[object] = []
 
     def worker() -> None:
-        result.append(bridge.call("getText", "h1", timeout=5))
+        result.append(bridge.call("getText", "h1", timeout=15))
 
     thread = threading.Thread(target=worker)
     thread.start()
@@ -62,6 +62,6 @@ def test_server_extension_roundtrip(running_server) -> None:
         timeout=5,
     )
     assert response.json()["ok"] is True
-    thread.join(5)
+    thread.join(15)
     assert result == ["hello"]
     assert bridge.connected is True

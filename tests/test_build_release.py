@@ -1,0 +1,145 @@
+# Copyright 2026 AstercoreTeam
+# Copyright 2026 qincnd <qincnd@qq.com>
+# Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from scripts import build_release
+
+
+def test_merge_models_overlays_sources_in_order(tmp_path: Path) -> None:
+    first = tmp_path / "models"
+    second = tmp_path / "data-models"
+    (first / "asr").mkdir(parents=True)
+    (first / "asr" / "model.bin").write_bytes(b"old")
+    (first / "tts" / "voice.bin").parent.mkdir(parents=True)
+    (first / "tts" / "voice.bin").write_bytes(b"voice")
+    (first / "partial.part").write_bytes(b"partial")
+
+    (second / "asr").mkdir(parents=True)
+    (second / "asr" / "model.bin").write_bytes(b"new")
+    (second / "kanade").mkdir()
+    (second / "kanade" / "config.yaml").write_text("cfg", encoding="utf-8")
+
+    target = tmp_path / "stage"
+    copied = build_release.merge_models([first, second], target)
+
+    assert copied == 4
+    assert (target / "asr" / "model.bin").read_bytes() == b"new"
+    assert (target / "tts" / "voice.bin").read_bytes() == b"voice"
+    assert (target / "kanade" / "config.yaml").read_text(encoding="utf-8") == "cfg"
+    assert not (target / "partial.part").exists()
+
+
+def test_discover_models_reports_installed_catalog_entries(tmp_path: Path) -> None:
+    root = tmp_path / "models"
+    (root / "faster-whisper-base").mkdir(parents=True)
+    for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
+        (root / "faster-whisper-base" / name).write_bytes(b"x")
+    (root / "kanade").mkdir()
+    (root / "kanade" / "config.yaml").write_text("cfg", encoding="utf-8")
+
+    entries = build_release.discover_models([root])
+    by_id = {entry["id"]: entry for entry in entries}
+
+    assert by_id["faster-whisper-base"]["complete"] is True
+    assert by_id["kanade"]["complete"] is False
+    assert "kokoro-en" not in by_id
+
+
+def test_stage_models_by_id_copies_only_selected_files(tmp_path: Path) -> None:
+    source = tmp_path / "models"
+    asr = source / "faster-whisper-base"
+    asr.mkdir(parents=True)
+    for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
+        (asr / name).write_bytes(b"asr")
+    (source / "kanade").mkdir()
+    (source / "kanade" / "config.yaml").write_text("cfg", encoding="utf-8")
+
+    target = tmp_path / "stage"
+    copied = build_release.stage_models_by_id(["faster-whisper-base"], [source], target)
+
+    assert copied == 4
+    assert (target / "faster-whisper-base" / "model.bin").is_file()
+    assert not (target / "kanade").exists()
+
+
+def test_stage_models_by_id_rejects_missing_files(tmp_path: Path) -> None:
+    source = tmp_path / "models"
+    (source / "kanade").mkdir(parents=True)
+    (source / "kanade" / "config.yaml").write_text("cfg", encoding="utf-8")
+
+    try:
+        build_release.stage_models_by_id(["kanade"], [source], tmp_path / "stage")
+    except SystemExit as exc:
+        assert "model.safetensors" in str(exc)
+    else:  # pragma: no cover - defensive
+        raise AssertionError("expected a missing-model error")
+
+
+def test_stage_linked_chromium_copies_tree(tmp_path: Path) -> None:
+    source = tmp_path / "data" / "chromium"
+    (source / "chrome-win").mkdir(parents=True)
+    (source / "chrome-win" / "chrome.exe").write_bytes(b"exe")
+    (source / ".revision").write_text("157", encoding="utf-8")
+
+    target = tmp_path / "build" / "chromium-stage"
+    build_release.stage_linked_chromium(source, target)
+
+    assert (target / "chrome-win" / "chrome.exe").read_bytes() == b"exe"
+    assert (target / ".revision").read_text(encoding="utf-8") == "157"
+
+
+def test_is_chromium_dir_accepts_windows_layout(tmp_path: Path) -> None:
+    chromium = tmp_path / "chromium"
+    (chromium / "chrome-win").mkdir(parents=True)
+    (chromium / "chrome-win" / "chrome.exe").write_bytes(b"exe")
+    assert build_release.is_chromium_dir(chromium)
+    assert not build_release.is_chromium_dir(tmp_path / "missing")
+
+
+def test_default_model_sources_merges_root_and_data(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(build_release, "ROOT", tmp_path)
+    (tmp_path / "data" / "models").mkdir(parents=True)
+    (tmp_path / "models").mkdir()
+    assert build_release.default_model_sources() == [
+        tmp_path / "models",
+        tmp_path / "data" / "models",
+    ]
+
+
+def test_release_wiring_can_disable_optional_assets(
+    monkeypatch, tmp_path: Path
+) -> None:
+    calls: dict[str, object] = {}
+
+    def fake_build(**kwargs: object) -> Path:
+        calls.update(kwargs)
+        output = tmp_path / "FreeOCS"
+        output.mkdir()
+        return output
+
+    monkeypatch.setattr(build_release, "ROOT", tmp_path)
+    monkeypatch.setattr("scripts.build_app.build", fake_build)
+    args = build_release.main(
+        [
+            "--skip-packages",
+            "--skip-extension",
+            "--no-models",
+            "--no-chromium",
+            "--no-platform-tools",
+            "--no-zip",
+            "--output-dir",
+            str(tmp_path / "out"),
+        ]
+    )
+
+    assert args == 0
+    assert calls["models"] is None
+    assert calls["chromium"] is None
+    assert calls["bundle_platform_tools"] is False

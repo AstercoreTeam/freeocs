@@ -11,9 +11,13 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from .chromium import find_chromium
+from .paths import app_root
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +40,7 @@ SUPPORTED_WEBSITES = (
         "ucampus",
         "U校园",
         "课程、听力与口语练习；会使用语音转写、语音合成和回填答案。",
-        "https://course.unipus.cn/",
+        "https://ucloud.unipus.cn/",
     ),
     SupportedWebsite(
         "zhihuishu",
@@ -69,6 +73,7 @@ def find_browsers(
     *,
     platform: str | None = None,
     environ: Mapping[str, str] | None = None,
+    extra_dirs: Sequence[Path] | None = None,
 ) -> list[BrowserInstall]:
     system = platform or sys.platform
     env = os.environ if environ is None else environ
@@ -83,17 +88,41 @@ def find_browsers(
             found.append(BrowserInstall(name, executable))
             seen.add(key)
 
+    # A bundled/downloaded Chromium is tried first: it is the most reliable
+    # backend for --load-extension and does not depend on the user installing
+    # Chrome/Edge.
+    candidates: list[Path] = []
+    configured = str(env.get("FREEOCS_CHROMIUM_DIR", "") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
+    candidates.extend(extra_dirs or [])
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "tools" / "chromium")
+    candidates.extend(
+        [
+            Path(sys.executable).resolve().parent / "tools" / "chromium",
+            app_root() / "tools" / "chromium",
+            Path.cwd() / "tools" / "chromium",
+        ]
+    )
+    for directory in candidates:
+        executable = find_chromium(directory)
+        if executable is not None:
+            add("Chromium (bundled)", str(executable))
+            break
+
     if system == "win32":
         specs = (
-            (
-                "Chrome",
-                "chrome.exe",
-                (("Google", "Chrome", "Application", "chrome.exe"),),
-            ),
             (
                 "Edge",
                 "msedge.exe",
                 (("Microsoft", "Edge", "Application", "msedge.exe"),),
+            ),
+            (
+                "Chrome",
+                "chrome.exe",
+                (("Google", "Chrome", "Application", "chrome.exe"),),
             ),
             (
                 "Brave",
@@ -138,11 +167,25 @@ def find_browsers(
     return found
 
 
+def _spawn(command: list[str]) -> subprocess.Popen:
+    return subprocess.Popen(command)
+
+
+def _launch_healthy(process: subprocess.Popen, wait_seconds: float = 1.0) -> bool:
+    """A browser that exits immediately crashed; a running window is healthy."""
+    time.sleep(wait_seconds)
+    poll = getattr(process, "poll", None)
+    if poll is None:
+        return True
+    return poll() in (None, 0)
+
+
 def launch_supported_website(
     site_id: str,
     *,
     extension_dir: Path,
     profile_dir: Path,
+    chromium_dir: Path | None = None,
 ) -> dict[str, str]:
     site = next((item for item in SUPPORTED_WEBSITES if item.id == site_id), None)
     if site is None:
@@ -152,30 +195,70 @@ def launch_supported_website(
     if not (extension / "manifest.json").is_file():
         raise BrowserLaunchError(f"浏览器扩展不存在或缺少 manifest：{extension}")
 
-    browsers = find_browsers()
+    # The downloader installs Chromium under <data>/chromium, which is not
+    # one of the source-tree default locations.  Pass it explicitly so the
+    # bundled browser wins over an installed Edge/Chrome.
+    extra_dirs = [chromium_dir] if chromium_dir is not None else None
+    browsers = find_browsers(extra_dirs=extra_dirs)
     if not browsers:
         raise BrowserLaunchError(
             "未找到支持自动加载扩展的 Chromium 浏览器，请安装 Chrome、Edge、Brave 或 Chromium。"
         )
-    browser = browsers[0]
     profile = profile_dir.expanduser().resolve()
     profile.mkdir(parents=True, exist_ok=True)
-    command = [
-        browser.executable,
-        f"--user-data-dir={profile}",
-        f"--load-extension={extension}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--new-window",
-        site.url,
-    ]
-    try:
-        process = subprocess.Popen(command)
-    except OSError as exc:
-        raise BrowserLaunchError(f"启动 {browser.name} 失败：{exc}") from exc
-    return {
-        "site": site.name,
-        "browser": browser.name,
-        "profile_dir": str(profile),
-        "pid": str(process.pid),
-    }
+    errors: list[str] = []
+    for index, browser in enumerate(browsers):
+        # Keep the bundled Chromium profile stable, but give fallback browsers
+        # their own profile.  Otherwise Edge can hold Chromium's profile lock
+        # and a later Chromium launch exits into the "already running" path.
+        browser_profile = (
+            profile
+            if index == 0 or "Chromium (bundled)" in browser.name
+            else profile / browser.name.replace(" ", "_")
+        )
+        browser_profile.mkdir(parents=True, exist_ok=True)
+        is_chromium = "Chromium" in browser.name or "chrome" in Path(
+            browser.executable
+        ).name.lower()
+        attempts: list[tuple[list[str], str]] = [([], "默认")]
+        if "Chromium (bundled)" in browser.name:
+            # Snapshot builds fail inside the Windows sandbox before the
+            # window appears, but often survive the first health check.  Use
+            # these flags on the first attempt instead of waiting for a crash.
+            attempts = [
+                (["--no-sandbox", "--disable-gpu"], "no-sandbox"),
+                ([], "默认"),
+            ]
+        elif is_chromium:
+            attempts.append((["--no-sandbox", "--disable-gpu"], "no-sandbox"))
+        for extra, label in attempts:
+            command = [
+                browser.executable,
+                *extra,
+                f"--user-data-dir={browser_profile}",
+                f"--load-extension={extension}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--new-window",
+                site.url,
+            ]
+            try:
+                process = _spawn(command)
+            except OSError as exc:
+                errors.append(f"{browser.name}（{label}）无法执行：{exc}")
+                continue
+            if _launch_healthy(process):
+                return {
+                    "site": site.name,
+                    "browser": browser.name,
+                    "profile_dir": str(browser_profile),
+                    "pid": str(process.pid),
+                }
+            errors.append(
+                f"{browser.name}（{label}）启动后立即退出，退出码 {process.returncode}"
+            )
+    raise BrowserLaunchError(
+        "浏览器无法启动，已尝试："
+        + "；".join(errors)
+        + "。可改用系统 Edge/Chrome，或查看 Chromium 的 chrome-win\\debug.log。"
+    )

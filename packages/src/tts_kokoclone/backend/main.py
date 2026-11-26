@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -63,8 +64,39 @@ class KokoCloneTTS:
                 return str(candidate)
         return sys.executable
 
+    @staticmethod
+    def _kokoro_files(root: Path, language: str | None = None) -> tuple[Path, Path, Path] | None:
+        """Support the downloaded layout and the KokoClone checkout layout."""
+        en = (
+            root / "kokoclone" / "model" / "kokoro.onnx",
+            root / "kokoclone" / "voice" / "voices-v1.0.bin",
+            root / "kokoclone" / "model" / "config.json",
+        )
+        zh = (
+            root / "kokoclone" / "model" / "kokoro-v1.1-zh.onnx",
+            root / "kokoclone" / "voice" / "voices-v1.1-zh.bin",
+            root / "kokoclone" / "model" / "config.json",
+        )
+        legacy = (
+            root / "kokoro" / "kokoro.onnx",
+            root / "kokoro" / "voices-v1.0.bin",
+            root / "kokoro" / "config.json",
+        )
+        if language in {"zh", "ja"}:
+            candidates = (zh, en, legacy)
+        else:
+            candidates = (en, zh, legacy)
+        for model, voices, vocab in candidates:
+            if model.is_file() and voices.is_file():
+                return model, voices, vocab if vocab.is_file() else Path()
+        return None
+
     def _models_root(self) -> Path | None:
-        candidates: list[Path] = []
+        # api.data_dir is the package data dir (<data>/package-data/<id>); the
+        # model downloader writes to the global <data>/models.
+        package_data = Path(self.api.data_dir)
+        global_data = package_data.parent.parent
+        candidates: list[Path] = [global_data / "models", package_data / "models"]
         here = Path(__file__).resolve()
         for parent in here.parents:
             candidates.append(parent / "models")
@@ -83,8 +115,7 @@ class KokoCloneTTS:
         candidates = [item for item in candidates if item is not None]
         for candidate in candidates:
             if (
-                (candidate / "kokoro" / "kokoro.onnx").is_file()
-                and (candidate / "kokoro" / "voices-v1.0.bin").is_file()
+                self._kokoro_files(candidate) is not None
                 and (candidate / "kanade" / "config.yaml").is_file()
                 and (candidate / "kanade" / "model.safetensors").is_file()
             ):
@@ -98,12 +129,16 @@ class KokoCloneTTS:
         root = self._models_root()
         if root is None:
             return
-        defaults = {
-            "kokoro_model": root / "kokoro" / "kokoro.onnx",
-            "voices_file": root / "kokoro" / "voices-v1.0.bin",
+        kokoro = self._kokoro_files(root, str(settings.get("language") or "en"))
+        defaults: dict[str, Path] = {
             "kanade_config": root / "kanade" / "config.yaml",
             "kanade_weights": root / "kanade" / "model.safetensors",
         }
+        if kokoro is not None:
+            defaults["kokoro_model"] = kokoro[0]
+            defaults["voices_file"] = kokoro[1]
+            if kokoro[2].is_file():
+                defaults["vocab_config"] = kokoro[2]
         for key, path in defaults.items():
             if not settings[key] and path.is_file():
                 settings[key] = str(path)
@@ -113,6 +148,43 @@ class KokoCloneTTS:
         torch_home = root / "torch"
         if (torch_home / "hub" / "checkpoints" / "wavlm_base_plus.pth").is_file():
             settings["torch_home"] = str(torch_home)
+
+    def _ensure_wav(self, reference: Path) -> Path:
+        """KokoClone's loaders only understand wav/flac; convert webm/m4a first."""
+        if reference.suffix.lower() in {".wav", ".flac"}:
+            return reference
+        cache_dir = self.api.data_dir / "tts"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached = cache_dir / f"reference-{reference.stem}.wav"
+        if cached.is_file() and cached.stat().st_mtime >= reference.stat().st_mtime:
+            return cached
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            try:
+                import imageio_ffmpeg
+
+                ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            except Exception as exc:  # noqa: BLE001
+                raise ProviderError(
+                    "参考音频不是 WAV，且找不到 ffmpeg 进行转换",
+                    provider="tts_kokoclone",
+                ) from exc
+        completed = subprocess.run(
+            [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(reference), "-vn", "-ac", "1", "-ar", "24000", str(cached),
+            ],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if not cached.is_file() or cached.stat().st_size <= 44:
+            detail = (completed.stderr or b"").decode("utf-8", "replace")[-300:]
+            raise ProviderError(
+                f"参考音频转换失败：{detail or reference}",
+                provider="tts_kokoclone",
+            )
+        return cached
 
     def synthesize(
         self,
@@ -127,6 +199,19 @@ class KokoCloneTTS:
             raise ProviderError("TTS 文本为空", provider="tts_kokoclone")
         settings = self._settings()
         self._apply_local_model_defaults(settings)
+        if settings["engine"] != "external":
+            model_path = Path(str(settings["kokoro_model"] or ""))
+            if not model_path.is_file():
+                raise ProviderError(
+                    "未找到 Kokoro 模型：请先在“模型下载”页下载 kokoro-en 或 kokoro-zh",
+                    provider="tts_kokoclone",
+                )
+            requested = str(language or settings["language"] or "en")
+            if requested not in {"zh", "ja"} and "zh" in model_path.name:
+                raise ProviderError(
+                    "当前只有中文 Kokoro 模型，英文语音请先下载 kokoro-en",
+                    provider="tts_kokoclone",
+                )
         max_chars = settings["max_chars"]
         if max_chars > 0 and len(text) > max_chars:
             raise ProviderError(
@@ -147,6 +232,7 @@ class KokoCloneTTS:
                 "未配置用于克隆的参考音频；请到设置 → 克隆语音选择一段 3-10 秒人声。",
                 provider="tts_kokoclone",
             )
+        reference = self._ensure_wav(reference)
         lang = (language or settings["language"] or "en").lower()
         if lang not in {"en", "zh", "ja", "fr", "hi", "it", "pt", "es"}:
             lang = "en"

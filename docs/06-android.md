@@ -66,8 +66,8 @@ R58M1234567            device product:beyond1q model:SM_G9730 device:beyond1 tra
 
 ### 2.3 adb 路径
 
-- 设置 `android.adb_path` 为空：使用 `PATH` 中的 `adb`。
-- Windows 发布包可携带 `tools/adb.exe` 及 DLL；框架优先使用设置路径，其次包内路径，最后 PATH。
+- 设置 `android.adb_path` 为空：先找包内 `tools/adb`（Windows 为 `tools/adb.exe`），再找 `PATH` 中的 `adb`。
+- 构建时用 `scripts/build_app.py --platform-tools <目录>` 打包 `adb` 及 Windows 的 `AdbWinApi.dll`/`AdbWinUsbApi.dll`；也可设置 `FREEOCS_PLATFORM_TOOLS` 或把目录放到仓库 `tools/`。
 - 启动时检测 `adb version`；失败在设置页/模块页提示。
 
 ## 3. ADB 封装

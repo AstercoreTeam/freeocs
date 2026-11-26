@@ -11,27 +11,35 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import APP_NAME, __version__
 from .ai_calls import AICallStore
 from .browser_launcher import supported_websites
 from .capabilities import CapabilityRegistry
+from .chromium import ChromiumDownloadManager
 from .config import SettingsStore
 from .events import EventBus
 from .logging_setup import setup_logging
 from .model_downloads import ModelDownloadManager
 from .modules import ModuleHost
+from .onboarding import OnboardingStore
 from .packages import PackageManager
-from .paths import AppPaths, build_paths
+from .paths import AppPaths, build_paths, ensure_writable
 from .server import LocalServer
 from .transports.adb import AdbManager
 from .transports.browser_bridge import BrowserBridge
 from .usage import UsageStore
 
 logger = logging.getLogger("freeocs.app")
+
+# .NET Framework may classify assemblies under some drives as "remote" and
+# refuse to load pythonnet's Python.Runtime.dll.  The switch makes LoadFile
+# behave like a normal local load; pywebview needs it on such machines.
+os.environ.setdefault("COMPLUS_LoadFromRemoteSources", "1")
 
 
 class Application:
@@ -44,8 +52,20 @@ class Application:
         log_level: str | None = None,
     ) -> None:
         self.dev = dev
-        self.paths: AppPaths = build_paths(portable=portable).ensure()
+        self.paths: AppPaths = self._select_paths(portable)
+        # Capture whether this is an existing profile before any settings save.
+        self._profile_existed = self.paths.settings_file.is_file()
+        # Let the browser launcher find a Chromium downloaded into the data dir.
+        os.environ.setdefault("FREEOCS_CHROMIUM_DIR", str(self.paths.data_dir / "chromium"))
         self.model_downloads = ModelDownloadManager(self.paths.default_model_download_dir)
+        self.onboarding = OnboardingStore(self.paths.data_dir / "onboarding.json")
+        if not self.onboarding.path.exists():
+            if self._profile_existed:
+                # Existing installs should not see the first-run wizard again.
+                self.onboarding.complete({"skipped": True})
+            else:
+                self.onboarding.begin()
+        self.chromium = ChromiumDownloadManager(self.paths.data_dir / "chromium")
         self.settings = SettingsStore(self.paths.settings_file)
         level = log_level or str(self.settings.core_get("ui", "log_level", "info"))
         setup_logging(self.paths.log_file, level)
@@ -84,6 +104,41 @@ class Application:
         self._window: Any = None
         self._prepare_extensions()
         logger.info("FreeOCS %s 启动，数据目录 %s", __version__, self.paths.data_dir)
+
+    @staticmethod
+    def _select_paths(portable: bool, *, announce: bool = True) -> AppPaths:
+        """Pick a writable data root without assuming any absolute machine path."""
+        if portable:
+            return build_paths(portable=True).ensure()
+        try:
+            paths = build_paths(portable=False).ensure()
+            writable = ensure_writable(paths)
+        except OSError:
+            writable = False
+        if writable:
+            return paths
+        try:
+            fallback = build_paths(portable=True).ensure()
+            fallback_ok = ensure_writable(fallback)
+        except OSError:
+            fallback_ok = False
+        if fallback_ok:
+            if announce:
+                print(
+                    f"[FreeOCS] 默认数据目录不可写，已改用 {fallback.data_dir}",
+                    file=sys.stderr,
+                )
+            return fallback
+        temp_paths = build_paths(
+            portable=True,
+            portable_root=Path(tempfile.gettempdir()) / APP_NAME,
+        ).ensure()
+        if announce:
+            print(
+                f"[FreeOCS] 数据目录不可写，已改用临时目录 {temp_paths.data_dir}",
+                file=sys.stderr,
+            )
+        return temp_paths
 
     def _prepare_extensions(self) -> None:
         """Copy built extension directories into the data dir for "load unpacked"."""

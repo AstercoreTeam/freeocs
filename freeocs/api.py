@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import platform
+import shutil
 import subprocess
 import sys
 import time
@@ -34,6 +37,60 @@ NAV = [
     {"id": "logs", "title": "日志"},
     {"id": "ai-calls", "title": "AI 调用"},
 ]
+
+
+def _ollama_executable() -> str:
+    found = shutil.which("ollama")
+    if found:
+        return found
+    if sys.platform == "win32":
+        for env in ("LOCALAPPDATA", "ProgramFiles"):
+            base = os.environ.get(env, "")
+            if not base:
+                continue
+            candidate = Path(base) / "Programs" / "Ollama" / "ollama.exe"
+            if candidate.is_file():
+                return str(candidate)
+            candidate = Path(base) / "Ollama" / "ollama.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return ""
+
+
+def _ollama_state() -> dict[str, Any]:
+    from .model_inventory import fetch_ollama_models, ollama_endpoint
+
+    executable = _ollama_executable()
+    try:
+        endpoint = ollama_endpoint()
+    except ValueError:
+        endpoint = "http://127.0.0.1:11434"
+    models, error = fetch_ollama_models(timeout=1.2)
+    return {
+        "installed": bool(executable),
+        "path": executable,
+        "running": not error,
+        "endpoint": endpoint,
+        "error": error,
+        "models": [str(item.get("name", "")) for item in models if item.get("name")],
+    }
+
+
+def _llm_onboarding(app: Any) -> dict[str, Any]:
+    ollama = _ollama_state()
+    return {
+        "provider_mode": str(app.settings.core_get("llm", "provider_mode", "cloud") or "cloud"),
+        "base_url": str(app.settings.core_get("llm", "base_url", "") or ""),
+        "model": str(app.settings.core_get("llm", "model", "") or ""),
+        "has_api_key": bool(app.settings.core_get("llm", "api_key", "")),
+        "ollama": ollama,
+        "deepseek": {
+            "base_url": "https://api.deepseek.com",
+            "model": "deepseek-flash",
+            "api_key_url": "https://platform.deepseek.com/api_keys",
+        },
+        "recommended": "ollama" if ollama["running"] else "cloud",
+    }
 
 
 class UiApi:
@@ -71,6 +128,7 @@ class UiApi:
                     "accepted": bool(settings.core_get("legal", "accepted", False)),
                     "spdx": "AGPL-3.0-only",
                 },
+                onboarding={"required": not app.onboarding.completed},
             )
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
@@ -101,6 +159,95 @@ class UiApi:
     def get_nav(self) -> dict[str, Any]:
         return self._ok(nav=NAV)
 
+    # -- first-run onboarding ---------------------------------------------
+    def get_onboarding(self) -> dict[str, Any]:
+        try:
+            from .chromium import platform_spec
+            from .model_inventory import describe_installations
+
+            app = self.app
+            report = describe_installations(
+                app.model_downloads.default_dir, include_ollama=False
+            )
+            installed = {item["id"]: item for item in report["models"]}
+            try:
+                chromium_path = app.chromium.installed()
+            except Exception:  # noqa: BLE001 - unsupported platform
+                chromium_path = None
+            try:
+                platform_spec()
+                chromium_supported = True
+            except Exception:  # noqa: BLE001 - unsupported platform
+                chromium_supported = False
+            asr = installed.get("faster-whisper-base", {})
+            tts_ids = ("kokoro-en", "kokoro-zh")
+            asr_done = bool(asr.get("complete"))
+            tts_done = all(
+                bool(installed.get(model_id, {}).get("complete")) for model_id in tts_ids
+            )
+            return self._ok(
+                required=not app.onboarding.completed,
+                completed=app.onboarding.completed,
+                platform=sys.platform,
+                system=platform.system() or sys.platform,
+                release=platform.release(),
+                is_windows=sys.platform == "win32",
+                data_dir=str(app.paths.data_dir),
+                default_model_dir=str(app.model_downloads.default_dir),
+                chromium={
+                    "installed": bool(chromium_path),
+                    "path": str(chromium_path) if chromium_path else "",
+                    "supported": chromium_supported,
+                    "status": app.chromium.status(),
+                },
+                models={
+                    "asr": {
+                        "id": "faster-whisper-base",
+                        "name": "语音转文字（faster-whisper base）",
+                        "installed": asr_done,
+                        "size": "约 140 MB",
+                    },
+                    "tts": {
+                        "ids": list(tts_ids),
+                        "name": "文字转语音（Kokoro 英文 + 中文）",
+                        "installed": tts_done,
+                        "size": "约 290 MB",
+                    },
+                },
+                defaults={
+                    "chromium": (
+                        chromium_supported
+                        and not chromium_path
+                        and sys.platform == "win32"
+                    ),
+                    "asr": not asr_done,
+                    "tts": not tts_done,
+                },
+                llm=_llm_onboarding(app),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def complete_onboarding(self, choices: Any = None) -> dict[str, Any]:
+        try:
+            values: Any = choices
+            if isinstance(values, str):
+                try:
+                    values = json.loads(values)
+                except json.JSONDecodeError:
+                    values = {}
+            data = self.app.onboarding.complete(values if isinstance(values, dict) else {})
+            return self._ok(onboarding=data)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def reset_onboarding(self) -> dict[str, Any]:
+        try:
+            self.app.onboarding.reset()
+            return self._ok(required=True)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
     def get_app_info(self) -> dict[str, Any]:
         return self._ok(app=self.app.app_info())
 
@@ -116,6 +263,7 @@ class UiApi:
                 str(site_id),
                 extension_dir=self.app.paths.extension_dir / "chromium",
                 profile_dir=self.app.paths.data_dir / "browser-profiles" / "chromium",
+                chromium_dir=self.app.chromium.target,
             )
             logger.info("已打开 %s（%s）", result["site"], result["browser"])
             return self._ok(**result)
@@ -190,17 +338,35 @@ class UiApi:
     def get_model_download_catalog(self) -> dict[str, Any]:
         try:
             manager = self.app.model_downloads
+            models = manager.catalog()
+            for item in models:
+                item["mirrors"] = manager.model_mirror_ids(item["id"])
             return self._ok(
-                models=manager.catalog(),
+                models=models,
                 default_dir=str(manager.default_dir),
                 download=manager.status(),
+                mirrors=manager.mirror_options(),
+                mirror=manager.mirror_preference,
             )
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 
-    def start_model_download(self, model_id: str, target_dir: str) -> dict[str, Any]:
+    def start_model_download(
+        self, model_id: str, target_dir: str, mirror: str = ""
+    ) -> dict[str, Any]:
         try:
-            return self._ok(download=self.app.model_downloads.start(str(model_id), str(target_dir)))
+            return self._ok(
+                download=self.app.model_downloads.start(
+                    str(model_id), str(target_dir), str(mirror or "")
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def set_model_mirror(self, mirror: str) -> dict[str, Any]:
+        try:
+            selected = self.app.model_downloads.set_mirror(str(mirror))
+            return self._ok(mirror=selected)
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 
@@ -213,6 +379,36 @@ class UiApi:
     def cancel_model_download(self) -> dict[str, Any]:
         try:
             return self._ok(download=self.app.model_downloads.cancel())
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def get_installed_models(self, target_dir: str = "") -> dict[str, Any]:
+        try:
+            from .model_inventory import describe_installations, resolve_model_dir
+
+            manager = self.app.model_downloads
+            root = resolve_model_dir(str(target_dir or ""), manager.default_dir)
+            report = describe_installations(root)
+            report["models_dir"] = str(root)
+            return self._ok(**report)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    # -- Chromium (dev snapshot for automatic extension loading) -----------
+    def start_chromium_download(self, revision: Any = None) -> dict[str, Any]:
+        try:
+            value: int | None = None
+            if str(revision or "").strip():
+                value = int(str(revision).strip())
+            return self._ok(download=self.app.chromium.start(value))
+        except (TypeError, ValueError) as exc:
+            return self._fail(exc, "BAD_REVISION")
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def get_chromium_download_status(self) -> dict[str, Any]:
+        try:
+            return self._ok(download=self.app.chromium.status())
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 
@@ -571,8 +767,10 @@ class UiApi:
     def get_guide_data(self) -> dict[str, Any]:
         app = self.app
         browsers = [
-            {"name": browser.name, "path": browser.executable} for browser in find_browsers()
+            {"name": browser.name, "path": browser.executable}
+            for browser in find_browsers(extra_dirs=[app.chromium.target])
         ]
+        installed = app.chromium.installed()
         return self._ok(
             extension_dir=str(app.paths.extension_dir),
             chromium_dir=str(app.paths.extension_dir / "chromium"),
@@ -582,6 +780,8 @@ class UiApi:
             log_file=str(app.paths.log_file),
             server_url=app.http_base_url,
             browsers=browsers,
+            chromium_path=str(installed) if installed else "",
+            chromium_download=app.chromium.status(),
             platform=sys.platform,
         )
 

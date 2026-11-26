@@ -49,11 +49,19 @@ uv venv .venv-linux
 uv pip install --python .venv-linux/bin/python -r requirements.txt
 ```
 
+Windows（PowerShell）：
+
+```powershell
+cd <KokoClone目录>
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
 然后在设置中选择：
 
 ```text
 KokoClone 目录 = <KokoClone目录>
-KokoClone Python = <KokoClone目录>/.venv-linux/bin/python
+KokoClone Python = <KokoClone目录>/.venv-linux/bin/python   # Windows: <KokoClone目录>\.venv\Scripts\python.exe
 参考音频 = 你选择的 3–10 秒人声.wav
 ```
 

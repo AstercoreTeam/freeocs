@@ -26,6 +26,50 @@ _SIZE_RE = re.compile(r"(?:Override|Physical) size:\s*(\d+)x(\d+)")
 _PACKAGE_RE = re.compile(r"mCurrentFocus=.*?\s([A-Za-z0-9_.]+)/")
 
 
+def adb_binary_name(platform: str | None = None) -> str:
+    """Return the platform-specific adb executable filename."""
+    return "adb.exe" if (platform or sys.platform) == "win32" else "adb"
+
+
+def _bundle_roots() -> list[Path]:
+    """Directories that may contain a ``tools/`` folder with a bundled adb."""
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    roots.append(Path(sys.executable).resolve().parent)
+    roots.append(Path(__file__).resolve().parents[2])
+    return roots
+
+
+def find_bundled_adb(
+    *,
+    platform: str | None = None,
+    roots: list[Path] | None = None,
+) -> Path | None:
+    """Locate adb shipped inside the app (``tools/`` next to the entry point)."""
+    name = adb_binary_name(platform)
+    for root in _bundle_roots() if roots is None else roots:
+        for relative in (
+            ("tools", name),
+            ("tools", "platform-tools", name),
+            ("platform-tools", name),
+        ):
+            candidate = Path(root).joinpath(*relative)
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _hidden_process_kwargs() -> dict[str, Any]:
+    """Run adb without flashing a console window in the Windows GUI build."""
+    if sys.platform != "win32":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    return {"startupinfo": startupinfo, "creationflags": subprocess.CREATE_NO_WINDOW}
+
+
 class AdbManager:
     def __init__(self, settings: Any, *, adb_path: str = "") -> None:
         self.settings = settings
@@ -36,13 +80,18 @@ class AdbManager:
         configured = self._configured_path or str(self.settings.core_get("android", "adb_path", "") or "")
         if configured.strip():
             return configured.strip()
+        # The bundled copy wins over PATH so a portable build keeps working on
+        # machines without platform-tools installed (docs/06-android.md).
+        bundled = find_bundled_adb()
+        if bundled is not None:
+            return str(bundled)
         found = shutil.which("adb")
         if found:
             return found
-        bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent.parent)) / "tools" / "adb"
-        if bundled.is_file():
-            return str(bundled)
-        raise AdbError("未找到 adb，请安装 Android platform-tools 或在设置中填写 adb 路径")
+        raise AdbError(
+            "未找到 adb：请安装 Android platform-tools、在设置中填写 adb 路径，"
+            "或使用 scripts/build_app.py --platform-tools 重新打包"
+        )
 
     def list_devices(self) -> list[dict[str, Any]]:
         adb = self.adb_path
@@ -51,8 +100,11 @@ class AdbManager:
                 [adb, "devices", "-l"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 check=False,
+                **_hidden_process_kwargs(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise AdbError(f"执行 adb devices 失败：{exc}") from exc
@@ -115,6 +167,7 @@ class AdbDevice:
                     capture_output=True,
                     timeout=max(1.0, float(timeout)),
                     check=False,
+                    **_hidden_process_kwargs(),
                 )
         except FileNotFoundError as exc:
             raise AdbError(f"adb 不存在：{command[0]}", command=" ".join(command)) from exc

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import threading
 import traceback
 import uuid
@@ -18,6 +19,7 @@ from typing import Any
 from freeocs.sdk import PackageContext, ProviderError, Transcript
 
 _ALLOWED = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".webm", ".mp4", ".m4v", ".mov"}
+_MODEL_NAME = "faster-whisper-base"
 
 
 class WhisperASR:
@@ -27,9 +29,53 @@ class WhisperASR:
         self._model_key = ""
         self._lock = threading.Lock()
 
+    def _model_dir_candidates(self) -> list[Path]:
+        """Directories that may hold the bundled faster-whisper model.
+
+        The downloader writes to ``<data>/models`` while a source checkout or
+        a portable/onedir build may keep the model next to the program.  Old
+        releases defaulted to the package data directory, so keep that first
+        for backward compatibility and then fall back to the other layouts.
+        """
+        candidates: list[Path] = []
+
+        def add(value: Path | None) -> None:
+            if value is None:
+                return
+            path = Path(value).expanduser()
+            if path not in candidates:
+                candidates.append(path)
+
+        add(self.api.data_dir / "models" / _MODEL_NAME)
+        # <data>/package-data/asr_whisper -> <data>
+        parents = Path(self.api.data_dir).parents
+        if len(parents) > 1:
+            add(parents[1] / "models" / _MODEL_NAME)
+        # Source: <repo>/packages/src/asr_whisper -> <repo>
+        package_dir = getattr(self.api, "package_dir", None)
+        if package_dir is not None:
+            package_parents = Path(package_dir).parents
+            if len(package_parents) > 2:
+                add(package_parents[2] / "models" / _MODEL_NAME)
+        add(Path.cwd() / "models" / _MODEL_NAME)
+        add(Path(sys.executable).resolve().parent / "models" / _MODEL_NAME)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            add(Path(meipass) / "models" / _MODEL_NAME)
+        return candidates
+
     def _model_dir(self) -> Path:
         value = str(self.api.settings.get("model_dir", "") or "").strip()
-        return Path(value).expanduser() if value else self.api.data_dir / "models" / "faster-whisper-base"
+        if value:
+            path = Path(value).expanduser()
+            if not (path / "model.bin").is_file() and (path / _MODEL_NAME / "model.bin").is_file():
+                path = path / _MODEL_NAME
+            return path
+        candidates = self._model_dir_candidates()
+        for candidate in candidates:
+            if (candidate / "model.bin").is_file():
+                return candidate
+        return candidates[0]
 
     def _load_model(self):
         model_dir = self._model_dir()

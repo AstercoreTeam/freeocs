@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import zipfile
 from pathlib import Path
 
@@ -94,3 +95,27 @@ def test_validate_archive_ok(tmp_path: Path) -> None:
     assert info.manifest.id == "demo_module"
     assert info.sha256
     assert info.size > 0
+
+
+def test_dist_mode_picks_numeric_latest_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    dist = repo / "packages" / "dist"
+    dist.mkdir(parents=True)
+    for version in ("0.9.0", "0.12.0"):
+        source = copy_package(FIXTURE, tmp_path / f"src-{version}")
+        manifest = source / "manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["version"] = version
+        manifest.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        zip_package(source, dist / f"demo_module-{version}.focpkg")
+
+    monkeypatch.setenv("FREEOCS_PACKAGES", "dist")
+    paths = make_paths(tmp_path, repo=repo)
+    manager = PackageManager(
+        paths, SettingsStore(paths.settings_file), EventBus(), CapabilityRegistry()
+    )
+    manager.load_all()
+
+    assert manager.get_package("demo_module").manifest.version == "0.12.0"

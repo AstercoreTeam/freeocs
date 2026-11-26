@@ -285,6 +285,62 @@ def test_ucampus_page_fallback_saves_and_filters_submit(ucampus_host) -> None:
     assert result["answer"] == "B"
 
 
+def test_ucampus_publish_shell_waits_for_content_frame(ucampus_host) -> None:
+    host, _registry, _manager = ucampus_host
+    host.handle_agent_request("ucampus", "start", {"__tab_id": "301"})
+    shell_payload = {
+        "client_id": "shell-301",
+        "__tab_id": "301",
+        "frame": "top",
+        "url": "https://ucontent.unipus.cn/_ipublishpc_default/pc.html?x=1",
+        "has_content": True,
+    }
+
+    shell = host.handle_agent_request("ucampus", "poll", shell_payload)
+
+    assert shell["lease"] is False
+    assert shell["command"] is None
+    assert "等待内容帧" in shell["status"]
+
+    frame = host.handle_agent_request(
+        "ucampus",
+        "poll",
+        {
+            "client_id": "ipub-301",
+            "__tab_id": "301",
+            "frame": "child",
+            "url": "https://ipub.unipus.cn/learner/textbook/book/1",
+            "has_content": True,
+        },
+    )
+    assert frame["lease"] is True
+    assert frame["command"] == {"action": "start"}
+
+    again = host.handle_agent_request("ucampus", "poll", shell_payload)
+    assert again["lease"] is False
+
+
+def test_ucampus_publish_shell_falls_back_after_timeout(ucampus_host) -> None:
+    host, _registry, _manager = ucampus_host
+    host.handle_agent_request("ucampus", "start", {"__tab_id": "302"})
+    payload = {
+        "client_id": "shell-302",
+        "__tab_id": "302",
+        "frame": "top",
+        "url": "https://ucontent.unipus.cn/_ipublishpc_default/pc.html",
+        "has_content": True,
+    }
+
+    first = host.handle_agent_request("ucampus", "poll", payload)
+    assert first["command"] is None
+
+    host.get("ucampus").module._activated_at -= 5
+    second = host.handle_agent_request("ucampus", "poll", payload)
+
+    assert second["lease"] is True
+    assert second["command"] == {"action": "start"}
+
+
 def test_page_agent_has_no_auto_submit() -> None:
     code = AGENT.read_text(encoding="utf-8")
     assert "waitingForManual" in code
@@ -327,3 +383,10 @@ def test_page_agent_has_no_auto_submit() -> None:
     assert "pointerdown" in code
     assert "initialVideoWithQuestions" in code
     assert "videoWithQuestions && !videoTranscript" in code
+    assert "isPublishFrame" in code
+    assert "processPublishGroups" in code
+    publish_start = code.index("async function processPublishGroups")
+    publish_end = code.index("async function processQuestion")
+    publish_section = code[publish_start:publish_end]
+    assert "question-submit" not in publish_section
+    assert "isSubmitControl" not in publish_section

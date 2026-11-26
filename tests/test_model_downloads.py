@@ -16,6 +16,12 @@ from freeocs import model_downloads
 from freeocs.model_downloads import ModelDownloadError, ModelDownloadManager
 
 
+@pytest.fixture(autouse=True)
+def _skip_mirror_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Most tests assert the deterministic fallback order; probing has its own test.
+    monkeypatch.setattr(model_downloads, "probe_mirrors", lambda *args, **kwargs: [])
+
+
 class FakeResponse:
     def __init__(self, content: bytes, error: Exception | None = None) -> None:
         self.content = content
@@ -134,6 +140,150 @@ def test_failed_download_reports_error_and_removes_partial_file(
     assert state["state"] == "failed"
     assert "remote unavailable" in state["error"]
     assert not list(target.rglob("*.part"))
+
+
+class FlakyClient(FakeClient):
+    """Official HF times out, the China mirror serves the file."""
+
+    def stream(self, method: str, url: str) -> FakeResponse:
+        assert method == "GET"
+        self.urls.append(url)
+        if "huggingface.co" in url:
+            raise model_downloads.httpx.ConnectTimeout("blocked")
+        return FakeResponse(self.content)
+
+
+def test_download_falls_back_to_china_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    client = FlakyClient(b"mirror data")
+    monkeypatch.setattr(model_downloads.httpx, "Client", lambda **_: client)
+    manager = ModelDownloadManager(tmp_path / "models")
+    target = tmp_path / "chosen"
+
+    manager.start("faster-whisper-base", str(target))
+    state = wait_for_terminal(manager)
+
+    assert state["state"] == "completed"
+    assert (target / "faster-whisper-base" / "model.bin").read_bytes() == b"mirror data"
+    assert client.urls[0].startswith("https://huggingface.co/")
+    assert client.urls[1].startswith("https://hf-mirror.com/")
+
+
+def test_auto_probe_orders_fastest_mirror_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FlakyClient(b"mirror data")
+    monkeypatch.setattr(model_downloads.httpx, "Client", lambda **_: client)
+    monkeypatch.setattr(
+        model_downloads,
+        "probe_mirrors",
+        lambda model, item, mirrors: [
+            {"id": "huggingface", "ok": False, "speed": 0},
+            {"id": "hf-mirror.com", "ok": True, "speed": 1_000},
+            {"id": "hf-mirror.net", "ok": True, "speed": 5_000},
+            {"id": "modelscope", "ok": True, "speed": 100},
+        ],
+    )
+    manager = ModelDownloadManager(tmp_path / "models")
+    target = tmp_path / "chosen"
+
+    manager.start("faster-whisper-base", str(target))
+    state = wait_for_terminal(manager)
+
+    assert state["state"] == "completed"
+    assert state["mirror"] == "hf-mirror.net"
+    assert state["mirror_speed"] == 5_000
+    assert state["mirror_probe"][0]["id"] == "huggingface"
+    assert client.urls
+    assert all(url.startswith("https://hf-mirror.net/") for url in client.urls)
+
+
+def test_user_selected_mirror_is_used_exclusively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeClient(b"modelscope data")
+    monkeypatch.setattr(model_downloads.httpx, "Client", lambda **_: client)
+    manager = ModelDownloadManager(tmp_path / "models")
+
+    manager.start("faster-whisper-base", str(tmp_path / "target"), mirror="modelscope")
+    state = wait_for_terminal(manager)
+
+    assert state["state"] == "completed"
+    assert state["mirror"] == "modelscope"
+    assert len(client.urls) == 4
+    assert all(
+        url.startswith(
+            "https://www.modelscope.cn/models/Systran/faster-whisper-base/resolve/master/"
+        )
+        for url in client.urls
+    )
+
+
+def test_modelscope_mirror_is_rejected_for_models_without_one(tmp_path: Path) -> None:
+    manager = ModelDownloadManager(tmp_path / "models")
+
+    with pytest.raises(ModelDownloadError, match="不支持下载源"):
+        manager.start("kanade", str(tmp_path / "target"), mirror="modelscope")
+
+
+def test_mirror_preference_is_persisted(tmp_path: Path) -> None:
+    manager = ModelDownloadManager(tmp_path / "models")
+
+    assert manager.mirror_preference == "auto"
+    assert manager.set_mirror("hf-mirror.net") == "hf-mirror.net"
+
+    reloaded = ModelDownloadManager(tmp_path / "models")
+    assert reloaded.mirror_preference == "hf-mirror.net"
+    with pytest.raises(ModelDownloadError, match="未知下载源"):
+        manager.set_mirror("not-a-mirror")
+
+
+def test_catalog_exposes_per_model_mirror_support(tmp_path: Path) -> None:
+    manager = ModelDownloadManager(tmp_path / "models")
+
+    assert {item["id"] for item in manager.mirror_options()} >= {
+        "auto",
+        "huggingface",
+        "hf-mirror.com",
+        "hf-mirror.net",
+        "modelscope",
+    }
+    assert "modelscope" in manager.model_mirror_ids("faster-whisper-base")
+    assert "modelscope" not in manager.model_mirror_ids("kanade")
+    assert manager.model_mirror_ids("ollama-qwen2.5vl-7b") == ["auto"]
+
+
+def test_ui_api_exposes_and_saves_mirror_choice(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from freeocs.api import UiApi
+
+    manager = ModelDownloadManager(tmp_path / "models")
+    api = UiApi(SimpleNamespace(model_downloads=manager))
+
+    catalog = api.get_model_download_catalog()
+    assert catalog["ok"] is True
+    assert catalog["mirror"] == "auto"
+    assert any(item["id"] == "hf-mirror.net" for item in catalog["mirrors"])
+    whisper = next(item for item in catalog["models"] if item["id"] == "faster-whisper-base")
+    assert "modelscope" in whisper["mirrors"]
+
+    saved = api.set_model_mirror("hf-mirror.net")
+    assert saved == {"ok": True, "mirror": "hf-mirror.net"}
+
+
+def test_default_endpoints_try_both_china_mirrors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+
+    assert ModelDownloadManager._endpoints() == [
+        "https://huggingface.co",
+        "https://hf-mirror.com",
+        "https://hf-mirror.net",
+    ]
 
 
 def test_unknown_model_is_rejected(tmp_path: Path) -> None:

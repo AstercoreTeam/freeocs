@@ -12,7 +12,9 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -21,6 +23,9 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 logger = logging.getLogger("freeocs.models")
+
+PROBE_BYTES = 64 * 1024
+PROBE_CACHE_SECONDS = 600
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +42,25 @@ class ModelDefinition:
     description: str
     files: tuple[ModelFile, ...]
     ollama_tag: str = ""
+    modelscope_repo: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelMirror:
+    id: str
+    name: str
+    kind: str
+    base: str
+
+
+HF_MIRRORS = (
+    ModelMirror("huggingface", "Hugging Face（官方）", "hf", "https://huggingface.co"),
+    ModelMirror("hf-mirror.com", "HF 镜像 hf-mirror.com", "hf", "https://hf-mirror.com"),
+    ModelMirror("hf-mirror.net", "HF 镜像 hf-mirror.net", "hf", "https://hf-mirror.net"),
+)
+MODELSCOPE_MIRROR = ModelMirror(
+    "modelscope", "魔搭 ModelScope", "modelscope", "https://www.modelscope.cn"
+)
 
 
 MODEL_CATALOG = (
@@ -48,6 +72,7 @@ MODEL_CATALOG = (
             ModelFile("Systran/faster-whisper-base", name, f"faster-whisper-base/{name}")
             for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
         ),
+        modelscope_repo="Systran/faster-whisper-base",
     ),
     ModelDefinition(
         "kokoro-en",
@@ -117,6 +142,74 @@ MODEL_CATALOG = (
 _MODELS_BY_ID = {model.id: model for model in MODEL_CATALOG}
 
 
+def mirror_url(mirror: ModelMirror, repo: str, relative: str) -> str:
+    """Build a file URL for a Hugging Face mirror or ModelScope."""
+    if mirror.kind == "modelscope":
+        return (
+            f"{mirror.base}/models/{quote(repo, safe='/')}"
+            f"/resolve/master/{quote(relative, safe='/')}"
+        )
+    return f"{mirror.base}/{quote(repo, safe='/')}/resolve/main/{quote(relative, safe='/')}"
+
+
+def probe_mirrors(
+    model: ModelDefinition,
+    item: ModelFile,
+    mirrors: tuple[ModelMirror, ...] | list[ModelMirror],
+) -> list[dict[str, Any]]:
+    """Measure a small range request against every mirror in parallel."""
+
+    def check(mirror: ModelMirror) -> dict[str, Any]:
+        started = time.monotonic()
+        received = 0
+        result: dict[str, Any] = {
+            "id": mirror.id,
+            "name": mirror.name,
+            "ok": False,
+            "bytes": 0,
+            "seconds": 0.0,
+            "speed": 0,
+            "error": "",
+        }
+        repo = model.modelscope_repo if mirror.kind == "modelscope" else item.repo
+        try:
+            if not repo:
+                raise ValueError("该模型没有此镜像")
+            url = mirror_url(mirror, repo, item.source)
+            timeout = httpx.Timeout(connect=4.0, read=5.0, write=4.0, pool=4.0)
+            with httpx.Client(
+                follow_redirects=True,
+                timeout=timeout,
+                headers={"Range": f"bytes=0-{PROBE_BYTES - 1}"},
+            ) as client:
+                with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    for chunk in response.iter_bytes(chunk_size=16 * 1024):
+                        received += len(chunk)
+                        if received >= PROBE_BYTES:
+                            break
+            elapsed = max(time.monotonic() - started, 0.001)
+            result.update(
+                ok=received > 0,
+                bytes=received,
+                seconds=round(elapsed, 2),
+                speed=int(received / elapsed),
+            )
+        except Exception as exc:  # noqa: BLE001 - a dead mirror is expected
+            elapsed = max(time.monotonic() - started, 0.001)
+            result.update(
+                bytes=received,
+                seconds=round(elapsed, 2),
+                error=str(exc)[:200],
+            )
+        return result
+
+    if not mirrors:
+        return []
+    with ThreadPoolExecutor(max_workers=min(4, len(mirrors))) as pool:
+        return list(pool.map(check, list(mirrors)))
+
+
 def _nonnegative_int(value: Any) -> int:
     if isinstance(value, bool):
         return 0
@@ -140,6 +233,9 @@ class ModelDownloadManager:
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
+        self._preference_path = Path(default_dir).parent / "download-preferences.json"
+        self._mirror_preference = self._load_preference()
+        self._probe_cache: dict[tuple[str, str, tuple[str, ...]], tuple[float, list[dict]]] = {}
         self._state: dict[str, Any] = {
             "state": "idle",
             "progress": 0,
@@ -149,8 +245,81 @@ class ModelDownloadManager:
             "current_bytes": 0,
             "current_total": None,
             "target_dir": str(default_dir),
+            "mirror": self._mirror_preference,
+            "mirror_name": "",
+            "mirror_speed": 0,
+            "mirror_probe": [],
             "error": "",
         }
+
+    @property
+    def mirror_preference(self) -> str:
+        return self._mirror_preference
+
+    def _load_preference(self) -> str:
+        try:
+            data = json.loads(self._preference_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return "auto"
+        value = str(data.get("mirror") or "auto") if isinstance(data, dict) else "auto"
+        try:
+            allowed = {"auto"} | {mirror.id for mirror in self._all_mirrors()}
+        except ModelDownloadError:
+            return "auto"
+        return value if value in allowed else "auto"
+
+    def _save_preference(self) -> None:
+        try:
+            self._preference_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._preference_path.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps({"mirror": self._mirror_preference}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            temporary.replace(self._preference_path)
+        except OSError:
+            logger.warning("保存模型下载源偏好失败：%s", self._preference_path, exc_info=True)
+
+    def _all_mirrors(self) -> list[ModelMirror]:
+        if os.environ.get("HF_ENDPOINT", "").strip():
+            endpoint = self._endpoint()
+            return [ModelMirror("custom", f"自定义镜像（{endpoint}）", "hf", endpoint)]
+        return [*HF_MIRRORS, MODELSCOPE_MIRROR]
+
+    def _available_mirrors(self, model: ModelDefinition) -> list[ModelMirror]:
+        if os.environ.get("HF_ENDPOINT", "").strip():
+            return self._all_mirrors()
+        mirrors = list(HF_MIRRORS)
+        if model.modelscope_repo:
+            mirrors.append(MODELSCOPE_MIRROR)
+        return mirrors
+
+    def mirror_options(self) -> list[dict[str, str]]:
+        options = [{"id": "auto", "name": "自动（下载前测速，选最快）", "kind": "auto"}]
+        try:
+            mirrors = self._all_mirrors()
+        except ModelDownloadError:
+            mirrors = list(HF_MIRRORS)
+        options.extend({"id": item.id, "name": item.name, "kind": item.kind} for item in mirrors)
+        return options
+
+    def model_mirror_ids(self, model_id: str) -> list[str]:
+        model = _MODELS_BY_ID.get(str(model_id))
+        if model is None or model.ollama_tag:
+            return ["auto"]
+        return ["auto"] + [mirror.id for mirror in self._available_mirrors(model)]
+
+    def set_mirror(self, mirror: str) -> str:
+        value = str(mirror or "").strip() or "auto"
+        try:
+            allowed = {"auto"} | {item.id for item in self._all_mirrors()}
+        except ModelDownloadError:
+            allowed = {"auto"}
+        if value not in allowed:
+            raise ModelDownloadError(f"未知下载源：{value}")
+        self._mirror_preference = value
+        self._save_preference()
+        return value
 
     @staticmethod
     def catalog() -> list[dict[str, Any]]:
@@ -171,12 +340,19 @@ class ModelDownloadManager:
         with self._lock:
             return copy.deepcopy(self._state)
 
-    def start(self, model_id: str, target_dir: str) -> dict[str, Any]:
+    def start(self, model_id: str, target_dir: str, mirror: str = "") -> dict[str, Any]:
         model = _MODELS_BY_ID.get(str(model_id))
         if model is None:
             raise ModelDownloadError(f"未知模型：{model_id}")
         if not model.ollama_tag and not str(target_dir or "").strip():
             raise ModelDownloadError("请选择模型保存目录")
+        requested = str(mirror or "").strip() or self._mirror_preference
+        if model.ollama_tag:
+            requested = "auto"
+        elif requested != "auto":
+            available = {item.id for item in self._available_mirrors(model)}
+            if requested not in available:
+                raise ModelDownloadError(f"{model.name} 不支持下载源：{requested}")
         root: Path | None = None
         if not model.ollama_tag:
             root = Path(target_dir).expanduser()
@@ -207,11 +383,15 @@ class ModelDownloadManager:
                 "current_bytes": 0,
                 "current_total": None,
                 "target_dir": ("Ollama 管理的模型目录" if model.ollama_tag else str(root)),
+                "mirror": requested,
+                "mirror_name": "",
+                "mirror_speed": 0,
+                "mirror_probe": [],
                 "error": "",
             }
             self._thread = threading.Thread(
                 target=self._download,
-                args=(job_id, model, root, self._cancel),
+                args=(job_id, model, root, self._cancel, requested),
                 name=f"model-download-{model.id}",
                 daemon=True,
             )
@@ -267,12 +447,78 @@ class ModelDownloadManager:
             raise ModelDownloadError("HF_ENDPOINT 必须是无凭据的 HTTPS 地址")
         return endpoint.rstrip("/")
 
+    @classmethod
+    def _endpoints(cls) -> list[str]:
+        """Explicit HF_ENDPOINT wins; otherwise try official then China mirrors."""
+        if os.environ.get("HF_ENDPOINT", "").strip():
+            return [cls._endpoint()]
+        return ["https://huggingface.co", "https://hf-mirror.com", "https://hf-mirror.net"]
+
+    def _first_missing(self, model: ModelDefinition, root: Path) -> ModelFile | None:
+        for item in model.files:
+            relative = PurePosixPath(item.destination)
+            if relative.is_absolute() or ".." in relative.parts or "\\" in item.destination:
+                continue
+            destination = root.joinpath(*relative.parts)
+            try:
+                stat = destination.stat()
+            except OSError:
+                return item
+            if not destination.is_file() or stat.st_size <= 0:
+                return item
+        return None
+
+    def _choose_mirrors(
+        self,
+        job_id: str,
+        model: ModelDefinition,
+        root: Path,
+        requested: str,
+    ) -> tuple[list[ModelMirror], list[dict[str, Any]]]:
+        available = self._available_mirrors(model)
+        if requested and requested != "auto":
+            for mirror in available:
+                if mirror.id == requested:
+                    return [mirror], []
+            raise ModelDownloadError(f"{model.name} 不支持下载源：{requested}")
+        item = self._first_missing(model, root)
+        if item is None:
+            return available, []
+        key = (model.id, item.source, tuple(mirror.id for mirror in available))
+        cached = self._probe_cache.get(key)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < PROBE_CACHE_SECONDS:
+            results = cached[1]
+        else:
+            self._update(
+                job_id,
+                current_file="正在测速下载源…",
+                current_bytes=0,
+                current_total=None,
+            )
+            results = probe_mirrors(model, item, available)
+            self._probe_cache[key] = (now, results)
+        ranked = sorted(
+            (
+                result
+                for result in results
+                if result.get("ok") and int(result.get("speed") or 0) > 0
+            ),
+            key=lambda result: int(result.get("speed") or 0),
+            reverse=True,
+        )
+        by_id = {mirror.id: mirror for mirror in available}
+        ordered = [by_id[result["id"]] for result in ranked if result.get("id") in by_id]
+        ordered.extend(mirror for mirror in available if mirror not in ordered)
+        return ordered, results
+
     def _download(
         self,
         job_id: str,
         model: ModelDefinition,
         root: Path,
         cancel: threading.Event,
+        requested_mirror: str = "auto",
     ) -> None:
         temp_path: Path | None = None
         try:
@@ -288,7 +534,18 @@ class ModelDownloadManager:
                 return
             if root is None:
                 raise ModelDownloadError("模型保存目录无效")
-            endpoint = self._endpoint()
+            candidates, probe = self._choose_mirrors(job_id, model, root, requested_mirror)
+            probe_by_id = {str(item.get("id")): item for item in probe}
+            best = next((item for item in probe if item.get("ok")), None)
+            first = candidates[0]
+            self._update(
+                job_id,
+                mirror=first.id,
+                mirror_name=first.name,
+                mirror_speed=int((best or {}).get("speed") or 0),
+                mirror_probe=probe,
+            )
+            preferred: ModelMirror | None = first
             timeout = httpx.Timeout(connect=20, read=60, write=20, pool=20)
             with httpx.Client(follow_redirects=True, timeout=timeout) as client:
                 for index, item in enumerate(model.files):
@@ -309,32 +566,61 @@ class ModelDownloadManager:
                         self._update(job_id, completed_files=index + 1)
                         continue
 
-                    temp_path = destination.with_name(destination.name + ".part")
-                    temp_path.unlink(missing_ok=True)
-                    url = (
-                        f"{endpoint}/{quote(item.repo, safe='/')}/resolve/main/"
-                        f"{quote(item.source, safe='/')}"
-                    )
-                    with client.stream("GET", url) as response:
-                        response.raise_for_status()
-                        raw_total = response.headers.get("content-length")
-                        total = int(raw_total) if raw_total and raw_total.isdigit() else None
-                        self._update(job_id, current_total=total)
-                        received = 0
-                        with temp_path.open("wb") as output:
-                            for chunk in response.iter_bytes(chunk_size=1024 * 1024):
-                                if cancel.is_set():
-                                    raise _DownloadCancelled
-                                if chunk:
-                                    output.write(chunk)
-                                    received += len(chunk)
-                                    self._update(job_id, current_bytes=received)
-                        if total is not None and received != total:
-                            raise OSError(
-                                f"下载内容长度不匹配：收到 {received} 字节，应为 {total} 字节"
+                    last_error: Exception | None = None
+                    mirror_order = candidates
+                    if preferred is not None:
+                        mirror_order = [preferred] + [
+                            mirror for mirror in candidates if mirror.id != preferred.id
+                        ]
+                    for mirror in mirror_order:
+                        repo = model.modelscope_repo if mirror.kind == "modelscope" else item.repo
+                        if not repo:
+                            continue
+                        temp_path = destination.with_name(destination.name + ".part")
+                        temp_path.unlink(missing_ok=True)
+                        try:
+                            with client.stream(
+                                "GET", mirror_url(mirror, repo, item.source)
+                            ) as response:
+                                response.raise_for_status()
+                                raw_total = response.headers.get("content-length")
+                                total = (
+                                    int(raw_total) if raw_total and raw_total.isdigit() else None
+                                )
+                                self._update(job_id, current_total=total)
+                                received = 0
+                                with temp_path.open("wb") as output:
+                                    for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                                        if cancel.is_set():
+                                            raise _DownloadCancelled
+                                        if chunk:
+                                            output.write(chunk)
+                                            received += len(chunk)
+                                            self._update(job_id, current_bytes=received)
+                                if total is not None and received != total:
+                                    raise OSError(
+                                        f"下载内容长度不匹配：收到 {received} 字节，应为 {total} 字节"
+                                    )
+                            temp_path.replace(destination)
+                            temp_path = None
+                            preferred = mirror
+                            speed = int((probe_by_id.get(mirror.id) or {}).get("speed") or 0)
+                            self._update(
+                                job_id,
+                                mirror=mirror.id,
+                                mirror_name=mirror.name,
+                                mirror_speed=speed,
                             )
-                    temp_path.replace(destination)
-                    temp_path = None
+                            break
+                        except httpx.HTTPError as exc:
+                            last_error = exc
+                            temp_path.unlink(missing_ok=True)
+                            temp_path = None
+                            continue
+                    else:
+                        raise ModelDownloadError(
+                            f"所有模型镜像均不可用：{last_error}"
+                        ) from last_error
                     self._update(job_id, completed_files=index + 1)
             self._update(job_id, state="completed", progress=100, current_file="")
         except _DownloadCancelled:

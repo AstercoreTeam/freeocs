@@ -58,6 +58,42 @@ def test_find_browsers_in_windows_install_directory(
     assert browsers == [BrowserInstall("Chrome", str(chrome))]
 
 
+def test_find_browsers_prefers_explicit_bundled_directory(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chromium = tmp_path / "download" / "chromium"
+    executable = chromium / "chrome-win" / "chrome.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    monkeypatch.setattr(browser_launcher.shutil, "which", lambda _name: "/usr/bin/edge")
+
+    browsers = find_browsers(
+        platform="win32",
+        environ={},
+        extra_dirs=[chromium],
+    )
+
+    assert browsers[0] == BrowserInstall("Chromium (bundled)", str(executable))
+
+
+def test_windows_prefers_edge_before_chrome(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edge = tmp_path / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+    chrome = tmp_path / "Google" / "Chrome" / "Application" / "chrome.exe"
+    for path in (edge, chrome):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    monkeypatch.setattr(browser_launcher.shutil, "which", lambda _name: None)
+
+    browsers = find_browsers(
+        platform="win32",
+        environ={"ProgramFiles": str(tmp_path)},
+    )
+
+    assert [browser.name for browser in browsers] == ["Edge", "Chrome"]
+
+
 def test_supported_websites_cover_builtin_modules() -> None:
     sites = {site["id"]: site for site in supported_websites()}
 
@@ -86,6 +122,36 @@ def test_launch_requires_built_chromium_extension(tmp_path) -> None:
         )
 
 
+def test_launch_passes_bundled_chromium_directory(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extension = tmp_path / "extension"
+    extension.mkdir()
+    (extension / "manifest.json").write_text("{}", encoding="utf-8")
+    chromium = tmp_path / "data" / "chromium"
+    captured: dict[str, object] = {}
+
+    def fake_find(**kwargs):
+        captured.update(kwargs)
+        return [BrowserInstall("Chromium (bundled)", "chrome.exe")]
+
+    monkeypatch.setattr(browser_launcher, "find_browsers", fake_find)
+    monkeypatch.setattr(
+        browser_launcher.subprocess,
+        "Popen",
+        lambda _command: SimpleNamespace(pid=1),
+    )
+
+    launch_supported_website(
+        "ucampus",
+        extension_dir=extension,
+        profile_dir=tmp_path / "profile",
+        chromium_dir=chromium,
+    )
+
+    assert captured["extra_dirs"] == [chromium]
+
+
 def test_launch_uses_new_window_and_extension(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     extension = tmp_path / "extension"
     extension.mkdir()
@@ -94,7 +160,7 @@ def test_launch_uses_new_window_and_extension(tmp_path, monkeypatch: pytest.Monk
     monkeypatch.setattr(
         browser_launcher,
         "find_browsers",
-        lambda: [BrowserInstall("Edge", "msedge.exe")],
+        lambda **_kwargs: [BrowserInstall("Edge", "msedge.exe")],
     )
     commands: list[list[str]] = []
 
@@ -118,10 +184,58 @@ def test_launch_uses_new_window_and_extension(tmp_path, monkeypatch: pytest.Monk
             "--no-first-run",
             "--no-default-browser-check",
             "--new-window",
-            "https://course.unipus.cn/",
+            "https://ucloud.unipus.cn/",
         ]
     ]
     assert result["browser"] == "Edge"
     assert result["site"] == "U校园"
     assert result["pid"] == "123"
     assert profile.is_dir()
+
+
+def test_launch_falls_back_when_bundled_chromium_crashes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extension = tmp_path / "extension"
+    extension.mkdir()
+    (extension / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        browser_launcher,
+        "find_browsers",
+        lambda **_kwargs: [
+            BrowserInstall("Chromium (bundled)", "chrome.exe"),
+            BrowserInstall("Edge", "msedge.exe"),
+        ],
+    )
+    calls: list[list[str]] = []
+
+    class FakeProcess:
+        def __init__(self, pid: int, returncode) -> None:
+            self.pid = pid
+            self.returncode = returncode
+
+        def poll(self):
+            return self.returncode
+
+    def fake_popen(command: list[str]) -> FakeProcess:
+        calls.append(command)
+        if len(calls) <= 2:  # bundled default + no-sandbox attempt both crash
+            return FakeProcess(1, 1)
+        return FakeProcess(2, None)
+
+    monkeypatch.setattr(browser_launcher.subprocess, "Popen", fake_popen)
+
+    result = launch_supported_website(
+        "ucampus",
+        extension_dir=extension,
+        profile_dir=tmp_path / "profile",
+    )
+
+    assert result["browser"] == "Edge"
+    assert len(calls) == 3
+    assert calls[0][0] == "chrome.exe"
+    assert "--no-sandbox" in calls[0]
+    assert "--disable-gpu" in calls[0]
+    assert "--no-sandbox" not in calls[1]
+    assert calls[2][0] == "msedge.exe"
+    assert f"--user-data-dir={tmp_path / 'profile' / 'Edge'}" in calls[2]

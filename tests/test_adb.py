@@ -10,12 +10,46 @@ import subprocess
 import pytest
 
 from freeocs.sdk import AdbError
-from freeocs.transports.adb import AdbDevice, AdbManager
+from freeocs.transports import adb as adb_module
+from freeocs.transports.adb import AdbDevice, AdbManager, find_bundled_adb
 
 
 class FakeSettings:
     def core_get(self, section: str, key: str, default=None):
         return {"adb_path": "/usr/bin/adb", "device_serial": ""}.get(key, default)
+
+
+class EmptySettings:
+    def core_get(self, section: str, key: str, default=None):
+        return default
+
+
+def test_bundled_adb_uses_exe_suffix_on_windows(tmp_path) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    expected = tools / "adb.exe"
+    expected.write_bytes(b"")
+
+    assert find_bundled_adb(platform="win32", roots=[tmp_path]) == expected
+
+
+def test_bundled_adb_does_not_use_exe_on_linux(tmp_path) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "adb.exe").write_bytes(b"")
+
+    assert find_bundled_adb(platform="linux", roots=[tmp_path]) is None
+
+
+def test_bundled_adb_wins_over_path(monkeypatch, tmp_path) -> None:
+    bundled = tmp_path / "tools" / "adb.exe"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_bytes(b"")
+    monkeypatch.setattr(adb_module, "find_bundled_adb", lambda: bundled)
+
+    manager = AdbManager(EmptySettings())
+
+    assert manager.adb_path == str(bundled)
 
 
 def fake_run_factory(outputs):

@@ -34,6 +34,9 @@ from freeocs.sdk import (
 
 from .prompts import build_prompt, parse_answer, parse_error
 
+# Types whose answer is one value per blank, one per line.
+_BLANK_ANSWER_TYPES = {"blanks", "banked", "paragraph", "matching-letters"}
+
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -69,6 +72,10 @@ class UcampusModule(Module):
         self._transcript_cache: dict[str, dict[str, Any]] = {}
         self._auto_started_url = ""
         self._target_tab_id = ""
+        # Per-frame clients that polled recently.  The ipublish content lives
+        # in a cross-origin iframe, so its agent is a separate client.
+        self._clients: dict[str, dict[str, Any]] = {}
+        self._activated_at = 0.0
 
     # -- Module API --------------------------------------------------------
     def start(self) -> None:
@@ -105,6 +112,7 @@ class UcampusModule(Module):
             self._target_tab_id = str(target_tab_id or "")
             self._lease_client = ""
             self._lease_seen = 0.0
+            self._activated_at = time.time()
             self._commands.clear()
             self._commands.append({"action": "start"})
             self._state = "running"
@@ -222,6 +230,15 @@ class UcampusModule(Module):
             raise ModuleError(f"参数无效：{exc}") from exc
 
     # -- page agent protocol ----------------------------------------------
+    def _preferred_publish_client(self, now: float) -> str:
+        """Return the live ipublish content-frame client, if there is one."""
+        for client_id, info in self._clients.items():
+            if now - float(info.get("seen", 0) or 0) > 3.0:
+                continue
+            if "ipub.unipus.cn" in str(info.get("url", "")):
+                return client_id
+        return ""
+
     def _poll(self, payload: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
         client_id = str(payload.get("client_id", "") or "")
@@ -241,6 +258,18 @@ class UcampusModule(Module):
 
             page_url = str(payload.get("url", "") or "")
             tab_id = str(payload.get("__tab_id", "") or "")
+            if client_id:
+                self._clients[client_id] = {
+                    "url": page_url or self._page_url,
+                    "frame": str(payload.get("frame", "") or ""),
+                    "seen": now,
+                }
+                if len(self._clients) > 50:
+                    for stale in [
+                        cid for cid, info in self._clients.items()
+                        if now - float(info.get("seen", 0) or 0) > 120
+                    ]:
+                        self._clients.pop(stale, None)
             if self._active and self._target_tab_id and tab_id != self._target_tab_id:
                 return {
                     "active": True,
@@ -266,8 +295,9 @@ class UcampusModule(Module):
                 self._running = True
                 self._run_id = uuid.uuid4().hex
                 self._target_tab_id = tab_id
-                self._lease_client = client_id
-                self._lease_seen = now
+                self._lease_client = ""
+                self._lease_seen = 0.0
+                self._activated_at = now
                 self._commands.clear()
                 self._commands.append({"action": "start"})
                 self._state = "running"
@@ -282,7 +312,17 @@ class UcampusModule(Module):
             if self._active:
                 if self._lease_client == client_id:
                     self._lease_seen = now
-                elif not self._lease_client or now - self._lease_seen > 10:
+                elif not self._lease_client:
+                    preferred = self._preferred_publish_client(now)
+                    publish_shell = "publishpc_default" in page_url
+                    # Give the ipublish content frame a moment to claim the
+                    # lease before the shell page takes it and stops safely.
+                    if publish_shell and not preferred and now - self._activated_at < 3.0:
+                        self._message = "检测到发布页，等待内容帧接管…"
+                    else:
+                        self._lease_client = preferred or client_id
+                        self._lease_seen = now
+                elif now - self._lease_seen > 10:
                     if has_content or self._commands:
                         self._lease_client = client_id
                         self._lease_seen = now
@@ -395,7 +435,7 @@ class UcampusModule(Module):
             # reasoning for a 20-blank classification task, leaving content
             # empty.  Give fill-in requests enough room for reasoning + answer.
             kwargs: dict[str, Any] = {"temperature": 0.2, "timeout": timeout}
-            if question_type == "blanks" and blank_count > 0:
+            if question_type in _BLANK_ANSWER_TYPES and blank_count > 0:
                 kwargs["max_tokens"] = max(8192, blank_count * 256)
             reply = llm.chat(
                 [
@@ -419,7 +459,7 @@ class UcampusModule(Module):
             strict_note = (
                 f"上一次输出不符合要求。页面恰好有 {blank_count} 个空，"
                 f"请只输出 {blank_count} 行答案，每行一个空；不要编号，不要 JSON，不要解释。"
-                if question_type == "blanks"
+                if question_type in _BLANK_ANSWER_TYPES
                 else "上一次输出无法解析。请只返回要求的 JSON 对象。"
             )
             retry_prompt = build_prompt(
@@ -433,7 +473,7 @@ class UcampusModule(Module):
             )
             answer, explanation, raw = ask(retry_prompt)
             if self._needs_answer_retry(answer, question_type, blank_count):
-                if question_type == "blanks" and blank_count > 0:
+                if question_type in _BLANK_ANSWER_TYPES and blank_count > 0:
                     got = len([line for line in answer.splitlines() if line.strip()])
                     raise ModuleError(
                         f"模型返回 {got} 个填空答案，页面有 {blank_count} 个空，已停止并保留页面。"
@@ -455,7 +495,7 @@ class UcampusModule(Module):
     def _needs_answer_retry(answer: str, question_type: str, blank_count: int) -> bool:
         if not answer.strip():
             return True
-        if question_type == "blanks" and blank_count > 0:
+        if question_type in _BLANK_ANSWER_TYPES and blank_count > 0:
             return len([line for line in answer.splitlines() if line.strip()]) != blank_count
         return False
 

@@ -24,6 +24,13 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def app_root() -> Path:
+    """Directory the app runs from: executable dir when frozen, repo otherwise."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return repo_root()
+
+
 def _xdg(env: str, fallback: str) -> Path:
     value = os.environ.get(env, "").strip()
     return Path(value) if value else Path.home() / fallback
@@ -62,7 +69,7 @@ class AppPaths:
 
     @property
     def default_model_download_dir(self) -> Path:
-        return self.repo / "models"
+        return self.data_dir / "models"
 
     def ensure(self) -> AppPaths:
         for path in (
@@ -86,10 +93,37 @@ class AppPaths:
         return path
 
 
-def build_paths(*, portable: bool = False, repo: Path | None = None) -> AppPaths:
+def ensure_writable(paths: AppPaths) -> bool:
+    """Return True when the data/packages directories accept a test write.
+
+    Microsoft Store (MSIX) Python can deny writes under the user profile even
+    when ``mkdir`` appears to succeed, so probe with a real file.
+    """
+    probe = paths.data_dir / ".freeocs-write-test"
+    try:
+        paths.data_dir.mkdir(parents=True, exist_ok=True)
+        paths.packages_dir.mkdir(parents=True, exist_ok=True)
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def build_paths(
+    *,
+    portable: bool = False,
+    repo: Path | None = None,
+    portable_root: Path | None = None,
+) -> AppPaths:
     root = (repo or repo_root()).resolve()
     if portable:
-        data_root = root / "data"
+        base = portable_root or (repo if repo is not None else app_root())
+        data_root = Path(base).resolve() / "data"
         return AppPaths(
             repo=root,
             config_dir=data_root / "config",

@@ -1,18 +1,56 @@
 # 12 模型下载与配置
 
-FreeOCS 安装包只包含运行时依赖，**不包含模型权重**。本文列出可选模型的下载地址、目录结构和设置页对应关系。
+FreeOCS 安装包只包含运行时依赖，默认**不包含模型权重**（构建时可用 `--models` 一并打入）。本文列出可选模型的下载地址、目录结构和设置页对应关系。
 
-模型体积较大，请先确认磁盘空间。模型文件统一放在程序目录的 `models/`；构建应用时会随程序目录分发（不进入 git）。
+模型体积较大，请先确认磁盘空间。模型文件统一放在**数据目录**的 `models/`（默认 `%LOCALAPPDATA%\FreeOCS\models`，
+便携模式为 `data/models`）；模型不进入 git，也不要求放在程序安装目录。
+
+> 不要把 `data/models` 或 `data/chromium` 做成指向 `dist/FreeOCS/_internal/...` 的目录链接（junction）。
+> 重新打包会先删除 `dist/FreeOCS`，链接会失效，看起来就像模型或 Chromium“消失”了。
+> 数据目录应保持为真实目录，和打包输出目录相互独立。
 
 ## 0. 应用内下载
 
-打开左侧「模型下载」页面，选择文件模型和保存目录后开始下载。默认目录为项目根目录 `./models/`；
+打开左侧「模型下载」页面，选择文件模型和保存目录后开始下载。默认目录为 `<数据目录>/models/`；
 可通过目录选择器或输入路径选择任意有写入权限的位置。Windows 和 Linux 都使用本机路径格式。
 下载由 Python 后端流式完成，页面会显示进度，也可以取消。已存在的非空文件会跳过，未完成的临时文件会在失败或取消时清理。
+
+**下载源**默认为「自动」：开始下载前，后端会对候选镜像的同一个文件发起 64 KB 的
+`Range` 请求（并行、约 1–6 秒），按实测速度排序，优先使用最快的镜像；某个镜像失败时
+自动换下一个。测速结果会显示在下载状态里，并缓存 10 分钟。
+也可以在下拉框里固定某个镜像（例如只走魔搭 ModelScope）；选择会保存到
+`<数据目录>/download-preferences.json`，下次启动继续生效。固定镜像失败时不会回退，
+避免在不知情的情况下换源。
+
+候选镜像包括 `huggingface.co`、`hf-mirror.com`、`hf-mirror.net`，以及 faster-whisper
+的魔搭镜像；设置 `HF_ENDPOINT` 后只使用该自定义地址。Ollama 模型仍由 Ollama 自己拉取，
+不使用这里的下载源。
 
 模型下载页还提供 Ollama 模型拉取；Ollama 管理其模型存储位置，此操作不使用上方的保存目录。
 请先安装并启动 Ollama，再拉取推荐模型 `qwen2.5vl:7b`。文件模型许可与 FreeOCS 许可相互独立；
 下载前请查看对应模型仓库的许可。云端大模型和本地 Ollama 的连接配置位于首页。
+
+## 0.1 查看已安装模型
+
+「模型下载」页面的「已安装模型」卡片会扫描三个来源：
+
+1. 上方保存目录（默认 `<数据目录>/models/`）；
+2. 打包时随程序分发的 `_internal/models/`（源码运行时为仓库下的 `models/`）；
+3. 本机 Ollama（读取 `http://127.0.0.1:11434/api/tags`，可用 `OLLAMA_HOST` 覆盖）。
+
+每条记录显示名称、是否完整、占用空间、来源和路径；只找到部分文件会标记为“不完整”
+并提示缺少的文件数。下载进入完成、取消或失败状态后会自动重新扫描，也可以点「重新扫描」。
+
+命令行等价操作：
+
+```bash
+python main.py --list-models
+python main.py --list-models --models-dir /path/to/models
+python main.py --list-models --json
+```
+
+`--list-models` 会先按与桌面程序相同的规则选择数据目录（默认用户目录，不可写时依次回退到
+程序目录和临时目录），再输出表格；`--json` 适合脚本读取。
 
 ## 1. 模型一览
 
@@ -34,7 +72,7 @@ FreeOCS 安装包只包含运行时依赖，**不包含模型权重**。本文�
 
 ## 2. 推荐目录
 
-建议统一放在程序目录的 `models/`，例如：
+建议统一放在数据目录的 `models/`，例如：
 
 ```text
 models/
@@ -196,10 +234,57 @@ curl -L -o models/kanade/model.safetensors \
 如果 Hugging Face 访问不稳定，可以设置镜像：
 
 ```bash
-export HF_ENDPOINT=https://hf-mirror.com
+export HF_ENDPOINT=https://hf-mirror.net
 ```
 
-然后重新执行 `hf download`。
+应用内下载默认依次尝试 `huggingface.co` → `hf-mirror.com` → `hf-mirror.net`，
+也可以用 `HF_ENDPOINT` 指定其中一个。
+
+### 8.1 国内可用地址
+
+| 模型 | 推荐地址 | 说明 |
+| --- | --- | --- |
+| faster-whisper-base | `https://www.modelscope.cn/models/Systran/faster-whisper-base/resolve/master/<文件名>` | 魔搭（ModelScope）镜像，文件与 HF 一致，实测约 1.3 MB/s |
+| faster-whisper-base（备用） | `https://www.modelscope.cn/models/pengzhendong/faster-whisper-base/resolve/master/<文件名>` | 另一份魔搭镜像 |
+| Kokoro 英文 | `https://hf-mirror.net/PatnaikAshish/kokoclone/resolve/main/model/kokoro.onnx` | 直连文件，支持 Range/断点续传 |
+| Kokoro voices | `https://hf-mirror.net/PatnaikAshish/kokoclone/resolve/main/voice/voices-v1.0.bin` | 同上 |
+| Kokoro 中文 | `https://hf-mirror.net/PatnaikAshish/kokoclone/resolve/main/model/kokoro-v1.1-zh.onnx` | 同上 |
+| Kokoro 中文 voices | `https://hf-mirror.net/PatnaikAshish/kokoclone/resolve/main/voice/voices-v1.1-zh.bin` | 同上 |
+| Kanade 配置 | `https://hf-mirror.net/frothywater/kanade-12.5hz/resolve/main/config.yaml` | 小文件 |
+| Kanade 权重 | `https://hf-mirror.net/frothywater/kanade-12.5hz/resolve/main/model.safetensors` | 约 458 MB，建议用支持续传的下载器 |
+| Qwen2.5-VL 7B（GGUF） | `https://www.modelscope.cn/models/unsloth/Qwen2.5-VL-7B-Instruct-GGUF` | 魔搭，含 Q4_K_M 与 mmproj |
+
+`hf-mirror.net` 与 `hf-mirror.com` 都代理 Hugging Face，前者直接返回文件（HTTP 200），
+后者对部分仓库会 302 到 Xet 存储；两者都支持 `Range`，可断点续传。
+
+补充：魔搭 `onnx-community/Kokoro-82M-v1.1-zh-ONNX` 中的 `onnx/model_quantized.onnx`
+与 KokoClone 的 `kokoro-v1.1-zh.onnx` SHA256 完全一致（`a39469be…f973d8`），可下载后改名使用：
+`https://www.modelscope.cn/models/onnx-community/Kokoro-82M-v1.1-zh-ONNX/resolve/master/onnx/model_quantized.onnx`。
+对应的 `voices-v1.1-zh.bin` 是打包后的 zip（内含 `.npy`），魔搭只提供拆分的单语音文件，
+因此 voices 仍建议从 `hf-mirror.net` 下载。
+
+### 8.2 Ollama 模型
+
+Ollama 官方源在国内通常可用：
+
+```bash
+ollama pull qwen2.5vl:7b
+```
+
+如果卡在 `pulling manifest`，改用魔搭托管的 GGUF（Ollama ≥ 0.3.12，视觉模型 ≥ 0.4.0）：
+
+```bash
+ollama run modelscope.cn/unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M
+```
+
+魔搭会自动带上 `mmproj` 投影文件。拉取后在 `ollama list` 里确认模型名，
+再到 FreeOCS「首页 → 大模型配置」把模型名改成对应值即可；若想保持 `qwen2.5vl:7b` 这个名字，
+也可以下载 GGUF 和 `mmproj-F16.gguf` 后用 `ollama create` 自建。
+
+### 8.3 手动放置
+
+下载完成后按第 2 节的目录结构放到 `<数据目录>/models/` 即可，应用内下载会跳过已存在的非空文件。
+可在「模型下载 → 已安装模型」或 `python main.py --list-models` 中确认是否识别。
 
 首次下载可能较慢；Kanade 权重体积较大。
 

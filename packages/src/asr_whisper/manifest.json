@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "asr_whisper",
   "name": "本地语音转写（faster-whisper）",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "plugin",
   "description": "使用本地 faster-whisper 模型转写音频，离线可用。",
   "author": "FreeOCS",
@@ -35,7 +35,7 @@
           "mode": "dir",
           "label": "模型目录",
           "default": "",
-          "help": "留空使用 <data>/models/faster-whisper-base；目录内需有 model.bin。"
+          "help": "留空会自动查找 <data>/models、程序目录 models 等位置的 faster-whisper-base；目录内需有 model.bin。"
         },
         {
           "key": "device",

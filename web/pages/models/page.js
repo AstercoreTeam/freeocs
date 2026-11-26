@@ -16,6 +16,40 @@
     return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
   }
 
+  const SOURCE_LABELS = { download: "用户下载", bundled: "内置", ollama: "Ollama" };
+
+  function renderInstalled(container, data) {
+    const models = (data && data.models) || [];
+    const ollama = (data && data.ollama) || {};
+    const total = Number((data && data.total_bytes) || 0);
+    const scanDir = (data && data.models_dir) || "";
+    let rows = "";
+    if (!models.length) {
+      rows = '<p class="form-help">未发现已安装的模型。下载完成后会自动刷新。</p>';
+    } else {
+      rows = `<div class="installed-list">${models.map((model) => {
+        const missing = (model.files_missing || []).length;
+        const status = model.complete
+          ? '<span class="badge success">已安装</span>'
+          : `<span class="badge warning">缺少 ${missing} 个文件</span>`;
+        const source = SOURCE_LABELS[model.source] || model.source || "";
+        const location = model.kind === "ollama" ? `Ollama · ${model.path}` : String(model.path || "");
+        return `<div class="installed-item">
+          <div class="installed-item-head">
+            <strong>${UI.escapeHtml(model.name)}</strong>
+            ${status}
+          </div>
+          <div class="form-help">${UI.escapeHtml(source)} · ${formatBytes(model.size_bytes)} · <span class="mono">${UI.escapeHtml(location)}</span></div>
+        </div>`;
+      }).join("")}</div>`;
+    }
+    const notes = [];
+    if (scanDir) notes.push(`扫描目录：${scanDir}`);
+    if (total) notes.push(`合计 ${formatBytes(total)}`);
+    if (ollama.enabled && !ollama.ok) notes.push(`Ollama 未连接（${ollama.endpoint || ""}）`);
+    container.innerHTML = `${rows}<p class="form-help mt-14">${UI.escapeHtml(notes.join(" · "))}</p>`;
+  }
+
   function renderModels(root, models) {
     root.innerHTML = (models || []).map((model) => `
       <article class="card model-card">
@@ -37,7 +71,7 @@
             return `<a href="https://huggingface.co/${path}" target="_blank" rel="noopener noreferrer">${UI.escapeHtml(repo)}</a>`;
           }).join(" · ")}
         </div>
-        <button class="btn btn-primary model-download" data-model-id="${UI.escapeHtml(model.id)}" data-kind="${UI.escapeHtml(model.kind || "files")}">${model.kind === "ollama" ? "拉取到 Ollama" : "下载"}</button>
+        <button class="btn btn-primary model-download" data-model-id="${UI.escapeHtml(model.id)}" data-kind="${UI.escapeHtml(model.kind || "files")}" data-mirrors="${UI.escapeHtml((model.mirrors || ["auto"]).join(","))}">${model.kind === "ollama" ? "拉取到 Ollama" : "下载"}</button>
       </article>`).join("");
   }
 
@@ -84,9 +118,12 @@
         failed: "拉取失败",
       }[download.state] || download.state;
     }
+    const source = download.mirror_name
+      ? `源：${download.mirror_name}${download.mirror_speed ? `（${formatBytes(download.mirror_speed)}/s）` : ""}`
+      : "";
     const detail = busy
-      ? `${completed + 1}/${count} · ${download.current_file || ""} · ${formatBytes(current)}${total ? ` / ${formatBytes(total)}` : ""}`
-      : (download.error || download.target_dir || "");
+      ? `${completed + 1}/${count} · ${download.current_file || ""} · ${formatBytes(current)}${total ? ` / ${formatBytes(total)}` : ""}${source ? ` · ${source}` : ""}`
+      : [download.error || download.target_dir || "", source].filter(Boolean).join(" · ");
     container.innerHTML = `
       <div class="model-status-head">
         <div>
@@ -123,15 +160,65 @@
               <input class="input" id="model-target-dir" value="${UI.escapeHtml(result.default_dir || "")}" />
               <button class="btn" id="model-pick-dir">选择目录</button>
             </div>
+            <div class="model-mirror-row">
+              <label class="form-label" for="model-mirror">下载源</label>
+              <select class="select" id="model-mirror"></select>
+            </div>
+            <p class="form-help" id="model-mirror-help">自动模式会先对候选镜像测速（约 1–5 秒），优先使用最快的一个；也可以固定使用某个镜像。</p>
             <p class="form-help">默认保存到项目目录 ./models；可选任意可写目录。Whisper、Kokoro、Kanade 会分别保存到子目录，已有非空文件会跳过。Ollama 模型由 Ollama 自身管理，不使用此目录。</p>
           </section>
           <div id="model-download-status" class="card model-download-status" hidden></div>
+          <section class="card model-installed mt-14">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">已安装模型</h2>
+                <p class="card-subtitle mb-0">扫描上面的保存目录、随程序分发的内置模型，以及本地 Ollama。</p>
+              </div>
+              <button class="btn btn-sm" id="model-installed-refresh">重新扫描</button>
+            </div>
+            <div id="model-installed-body"></div>
+          </section>
           <div id="model-list" class="grid grid-2 mt-14"></div>
           <p class="form-help mt-14">文件模型由 Hugging Face 仓库提供。Ollama 模型拉取需要先安装并启动 Ollama。下载前请查看模型许可；大型权重需要充足磁盘空间和稳定网络。</p>`;
 
         const status = target.querySelector("#model-download-status");
+        const mirrorSelect = target.querySelector("#model-mirror");
+        mirrorSelect.innerHTML = (result.mirrors || []).map((item) => (
+          `<option value="${UI.escapeHtml(item.id)}">${UI.escapeHtml(item.name)}</option>`
+        )).join("");
+        mirrorSelect.value = result.mirror || "auto";
+        if (!mirrorSelect.value) mirrorSelect.value = "auto";
+        mirrorSelect.addEventListener("change", async () => {
+          try {
+            await API.must("set_model_mirror", mirrorSelect.value);
+          } catch (error) {
+            UI.toast(error.message || "无法保存下载源", "error");
+          }
+        });
+        const installedBody = target.querySelector("#model-installed-body");
+        const installedButton = target.querySelector("#model-installed-refresh");
+        let lastDownloadState = (result.download && result.download.state) || "idle";
+
+        const refreshInstalled = async () => {
+          if (!installedBody) return;
+          installedButton.disabled = true;
+          installedBody.innerHTML = '<p class="form-help"><span class="spinner"></span> 正在扫描…</p>';
+          try {
+            const dir = target.querySelector("#model-target-dir").value.trim();
+            const data = await API.must("get_installed_models", dir);
+            renderInstalled(installedBody, data);
+          } catch (error) {
+            installedBody.innerHTML = `<p class="form-help">${UI.escapeHtml(error.message || "无法读取已安装模型")}</p>`;
+          } finally {
+            installedButton.disabled = false;
+          }
+        };
+
         renderModels(target.querySelector("#model-list"), result.models || []);
         renderDownloadStatus(status, result.download, target);
+        installedButton.addEventListener("click", () => void refreshInstalled());
+        target.querySelector("#model-target-dir").addEventListener("change", () => void refreshInstalled());
+        void refreshInstalled();
 
         target.querySelector("#model-pick-dir").addEventListener("click", async () => {
           try {
@@ -147,10 +234,21 @@
             button.disabled = true;
             try {
               const targetDir = target.querySelector("#model-target-dir").value.trim();
-              if (button.dataset.kind !== "ollama" && !targetDir) {
+              const isOllama = button.dataset.kind === "ollama";
+              if (!isOllama && !targetDir) {
                 throw new Error("请选择模型保存目录");
               }
-              const started = await API.must("start_model_download", button.dataset.modelId, targetDir);
+              let mirror = "auto";
+              if (!isOllama && mirrorSelect.value !== "auto") {
+                const supported = (button.dataset.mirrors || "auto").split(",");
+                if (!supported.includes(mirrorSelect.value)) {
+                  const label = mirrorSelect.options[mirrorSelect.selectedIndex]?.textContent || mirrorSelect.value;
+                  throw new Error(`该模型没有「${label}」下载源`);
+                }
+                mirror = mirrorSelect.value;
+              }
+              const started = await API.must("start_model_download", button.dataset.modelId, targetDir, mirror);
+              lastDownloadState = (started.download && started.download.state) || "downloading";
               renderDownloadStatus(status, started.download, target);
             } catch (error) {
               button.disabled = false;
@@ -174,7 +272,14 @@
           polling = true;
           try {
             const latest = await API.call("get_model_download_status");
-            if (latest && latest.ok) renderDownloadStatus(status, latest.download, target);
+            if (latest && latest.ok) {
+              const nextState = (latest.download && latest.download.state) || "";
+              if (["completed", "cancelled", "failed"].includes(nextState) && nextState !== lastDownloadState) {
+                void refreshInstalled();
+              }
+              lastDownloadState = nextState || lastDownloadState;
+              renderDownloadStatus(status, latest.download, target);
+            }
           } catch (error) {
             console.warn("读取模型下载状态失败", error);
           } finally {

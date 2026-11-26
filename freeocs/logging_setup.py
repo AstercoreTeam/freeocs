@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import tempfile
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -56,26 +57,59 @@ class _RedactFilter(logging.Filter):
         return True
 
 
+def _file_candidates(log_file: Path) -> list[Path]:
+    """Preferred log path, then writable fallbacks (cwd, then temp)."""
+    return [
+        log_file,
+        Path.cwd() / "logs" / log_file.name,
+        Path(tempfile.gettempdir()) / "FreeOCS" / log_file.name,
+    ]
+
+
 def setup_logging(log_file: Path, level: str = "info") -> logging.Logger:
-    log_file.parent.mkdir(parents=True, exist_ok=True)
+    """Configure root logging, falling back when the log directory is read-only."""
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
-    root.handlers.clear()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:  # noqa: BLE001 - best effort
+            pass
 
     formatter = logging.Formatter(
         "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    file_handler = RotatingFileHandler(
-        log_file, maxBytes=2_000_000, backupCount=5, encoding="utf-8"
-    )
-    file_handler.setFormatter(formatter)
-    file_handler.addFilter(_RedactFilter())
+    file_handler: RotatingFileHandler | None = None
+    used_path: Path | None = None
+    for candidate in _file_candidates(log_file):
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            file_handler = RotatingFileHandler(
+                candidate, maxBytes=2_000_000, backupCount=5, encoding="utf-8"
+            )
+            used_path = candidate
+            break
+        except OSError:
+            continue
+    if file_handler is not None:
+        file_handler.setFormatter(formatter)
+        file_handler.addFilter(_RedactFilter())
+        root.addHandler(file_handler)
 
     console = logging.StreamHandler()
     console.setFormatter(formatter)
     console.addFilter(_RedactFilter())
-
-    root.addHandler(file_handler)
     root.addHandler(console)
-    return logging.getLogger("freeocs")
+
+    logger = logging.getLogger("freeocs")
+    if file_handler is None:
+        logger.warning(
+            "无法写入日志文件 %s（权限或占用），本次仅输出到控制台；"
+            "可用 --portable 把数据目录改到程序目录下的 data/",
+            log_file,
+        )
+    elif used_path is not None and used_path != log_file:
+        logger.warning("日志文件 %s 不可写，已改用 %s", log_file, used_path)
+    return logger

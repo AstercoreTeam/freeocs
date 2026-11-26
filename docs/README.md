@@ -15,7 +15,8 @@ FreeOCS（Free Open Course Study）是一个本地优先、插件化的学习助
 - 设置页由框架统一渲染，插件和模块可注册自己的设置项。
 - 默认不自动执行“提交/交卷/发布”等不可逆操作；智慧树保留默认关闭的显式自动提交设置。
 
-本项目从零实现自己的框架、浏览器中继和平台模块，不依赖其它学习助手项目的代码。
+本项目从零实现自己的框架、浏览器中继和平台模块，不依赖其它学习助手项目的运行时；
+U校园 题型契约部分移植自 AGPL-3.0 兼容的 [UnipusAI-Helper](13-unipus-merge.md)。
 
 ## 2. 文档索引
 
@@ -33,6 +34,8 @@ FreeOCS（Free Open Course Study）是一个本地优先、插件化的学习助
 | [10-token-usage.md](10-token-usage.md) | Token 统计、缓存命中/未命中/输出单价、消费限额、AI 兜底确认 | 开发者/用户 |
 | [11-voice-clone.md](11-voice-clone.md) | KokoClone 本地克隆语音、参考音频设置 | 开发者/用户 |
 | [12-models.md](12-models.md) | 模型下载、目录结构、设置页对应关系、镜像与许可 | 用户/开发者 |
+| [13-unipus-merge.md](13-unipus-merge.md) | UnipusAI-Helper 合并范围、题型映射、归属与后续批次 | 开发者 |
+| [14-onboarding.md](14-onboarding.md) | 首次启动引导、系统检测、Chromium/模型下载流程 | 用户/开发者 |
 | [09-decisions.md](09-decisions.md) | 关键架构决策记录（ADR） | 所有人 |
 
 建议阅读顺序：`README → 01 → 02 → 03 → 04 → 05/06 → mods → plugins → 08 → 10 → 11 → 12`。

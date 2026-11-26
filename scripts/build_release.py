@@ -1,0 +1,436 @@
+# Copyright 2026 AstercoreTeam
+# Copyright 2026 qincnd <qincnd@qq.com>
+# Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""One-command Windows/Linux release build for FreeOCS.
+
+The individual build scripts still work on their own; this script only chains
+them in the right order and bundles the optional local assets that a complete
+offline package needs:
+
+1. built-in ``packages/dist/*.focpkg``;
+2. browser extension bundles in ``extension/dist``;
+3. PyInstaller onedir application;
+4. Chromium, platform-tools (adb) and local models;
+5. a ready-to-ship zip in ``dist/``.
+
+Both source-tree model layouts are merged by default:
+``models/`` (faster-whisper) and ``data/models/`` (Kokoro/Kanade).
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+DIST = ROOT / "dist"
+CHROMIUM_LAYOUTS = (
+    "chrome-win/chrome.exe",
+    "chrome.exe",
+    "chrome-linux/chrome",
+    "Chromium.app/Contents/MacOS/Chromium",
+)
+_MODEL_SKIP_SUFFIXES = (".part", ".tmp", ".crdownload", ".lock")
+
+
+def default_model_sources() -> list[Path]:
+    """Model directories in merge order (later sources win on conflicts)."""
+    sources = []
+    for candidate in (ROOT / "models", ROOT / "data" / "models"):
+        if candidate.is_dir():
+            sources.append(candidate)
+    return sources
+
+
+def default_chromium() -> Path | None:
+    for candidate in (ROOT / "data" / "chromium", ROOT / "tools" / "chromium"):
+        if is_chromium_dir(candidate):
+            return candidate
+    return None
+
+
+def is_chromium_dir(path: Path | None) -> bool:
+    if path is None or not Path(path).is_dir():
+        return False
+    return any((Path(path) / relative).is_file() for relative in CHROMIUM_LAYOUTS)
+
+
+def merge_models(sources: list[Path], target: Path) -> int:
+    """Copy several model roots into one staging directory.
+
+    ``copytree`` cannot overlay two directories portably, so copy file by file;
+    later sources intentionally override earlier ones.
+    """
+    target.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for source in sources:
+        source = Path(source).expanduser().resolve()
+        if not source.is_dir():
+            raise SystemExit(f"模型目录不存在：{source}")
+        for path in source.rglob("*"):
+            if not path.is_file() or path.name.endswith(_MODEL_SKIP_SUFFIXES):
+                continue
+            relative = path.relative_to(source)
+            destination = target / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination)
+            copied += 1
+    return copied
+
+
+def _catalog_models():
+    from freeocs.model_downloads import MODEL_CATALOG
+
+    return [model for model in MODEL_CATALOG if not model.ollama_tag]
+
+
+def discover_models(sources: list[Path] | None = None) -> list[dict[str, object]]:
+    """Return packageable local models and the files already on disk."""
+    roots = [Path(item).expanduser().resolve() for item in (sources or default_model_sources())]
+    entries: list[dict[str, object]] = []
+    for model in _catalog_models():
+        present: list[Path] = []
+        size = 0
+        for item in model.files:
+            for root in roots:
+                path = root / item.destination
+                if not path.is_file() or path.stat().st_size <= 0:
+                    continue
+                present.append(path)
+                size += path.stat().st_size
+                break
+        if not present:
+            continue
+        entries.append(
+            {
+                "id": model.id,
+                "name": model.name,
+                "description": model.description,
+                "complete": len(present) == len(model.files),
+                "files_present": len(present),
+                "file_count": len(model.files),
+                "size_bytes": size,
+                "path": str(present[0].parent),
+            }
+        )
+    return entries
+
+
+def stage_models_by_id(model_ids: list[str], sources: list[Path], target: Path) -> int:
+    """Copy only the catalog files for the selected model IDs."""
+    from freeocs.model_downloads import MODEL_CATALOG
+
+    by_id = {model.id: model for model in MODEL_CATALOG}
+    roots = [Path(item).expanduser().resolve() for item in sources]
+    selected: list[str] = []
+    for model_id in model_ids:
+        if model_id not in by_id:
+            raise SystemExit(f"未知模型：{model_id}")
+        if by_id[model_id].ollama_tag:
+            raise SystemExit(f"Ollama 模型由 Ollama 管理，不能打进安装包：{model_id}")
+        if model_id not in selected:
+            selected.append(model_id)
+    missing: list[str] = []
+    copied = 0
+    for model_id in selected:
+        for item in by_id[model_id].files:
+            source = next(
+                (
+                    root / item.destination
+                    for root in roots
+                    if (root / item.destination).is_file()
+                    and (root / item.destination).stat().st_size > 0
+                ),
+                None,
+            )
+            if source is None:
+                missing.append(f"{model_id}/{item.destination}")
+                continue
+            destination = target / item.destination
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            copied += 1
+    if missing:
+        raise SystemExit("以下模型文件不存在，无法打包：" + "；".join(missing))
+    return copied
+
+
+def _platform_tools_default() -> Path | None:
+    staged = ROOT / "build" / "tools"
+    binary = "adb.exe" if sys.platform == "win32" else "adb"
+    if (staged / binary).is_file():
+        return staged
+    return None
+
+
+def _is_link(path: Path) -> bool:
+    target = Path(path)
+    return target.is_symlink() or (
+        hasattr(target, "is_junction") and target.is_junction()
+    )
+
+
+def stage_linked_chromium(source: Path, target: Path) -> Path:
+    """Copy a linked Chromium install before PyInstaller replaces dist/.
+
+    A junction such as ``data/chromium -> dist/.../_internal/tools/chromium``
+    points inside the output directory.  PyInstaller deletes that directory
+    first, which used to leave the link dangling and silently fall back to
+    Edge.  Staging the files makes the build safe.
+    """
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+    return target
+
+
+def format_size(value: int | float) -> str:
+    size = float(value)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return ""
+
+
+def _size_text(path: Path) -> str:
+    if path.is_file():
+        value = path.stat().st_size
+    elif path.is_dir():
+        value = sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
+    else:
+        return "不存在"
+    return format_size(value)
+
+
+def release_command(
+    *,
+    chromium: bool,
+    model_ids: list[str],
+    adb: bool,
+    output_dir: str = "",
+    make_zip: bool = True,
+    executable: str | None = None,
+) -> list[str]:
+    """Build the build_release.py argument list for an interactive front-end."""
+    command = [executable or sys.executable, str(ROOT / "scripts" / "build_release.py")]
+    if not chromium:
+        command.append("--no-chromium")
+    if model_ids:
+        for model_id in model_ids:
+            command.extend(["--model-id", model_id])
+    else:
+        command.append("--no-models")
+    if not adb:
+        command.append("--no-platform-tools")
+    if output_dir.strip():
+        command.extend(["--output-dir", output_dir.strip()])
+    if not make_zip:
+        command.append("--no-zip")
+    return command
+
+
+def build_release(args: argparse.Namespace) -> Path | None:
+    from scripts import build_app, build_extension, build_packages
+
+    output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else DIST
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if not args.skip_packages:
+        print("\n[release] 1/5 构建内置包")
+        if build_packages.main([]) != 0:
+            raise SystemExit("内置包构建失败")
+    else:
+        print("\n[release] 1/5 跳过内置包")
+
+    if not args.skip_extension:
+        print("\n[release] 2/5 构建浏览器扩展")
+        build_extension.build()
+    else:
+        print("\n[release] 2/5 跳过浏览器扩展")
+
+    chromium: Path | None = None
+    if not args.no_chromium:
+        chromium = Path(args.chromium).expanduser().resolve() if args.chromium else default_chromium()
+        if chromium is not None and not is_chromium_dir(chromium):
+            raise SystemExit(f"{chromium} 中没有 Chromium 可执行文件")
+        if chromium is None:
+            print("[release] 未找到 Chromium，跳过（可用 --chromium 指定）")
+        elif args.chromium is None:
+            print(f"[release] 自动打包 Chromium：{chromium}")
+
+    model_sources: list[Path] = []
+    if not args.no_models:
+        model_sources = (
+            [Path(item).expanduser().resolve() for item in args.models]
+            if args.models
+            else default_model_sources()
+        )
+        if not model_sources:
+            print("[release] 未找到本地模型目录，跳过（可用 --models 指定）")
+
+    platform_tools = None
+    if not args.no_platform_tools:
+        platform_tools = (
+            Path(args.platform_tools).expanduser().resolve()
+            if args.platform_tools
+            else _platform_tools_default()
+        )
+
+    print("\n[release] 3/5 构建桌面应用")
+    staging: Path | None = None
+    chromium_staging: Path | None = None
+    models_arg: Path | None = None
+    chromium_arg = chromium
+    try:
+        if chromium is not None and _is_link(chromium):
+            staging_root = ROOT / "build"
+            staging_root.mkdir(parents=True, exist_ok=True)
+            chromium_staging = Path(
+                tempfile.mkdtemp(prefix="freeocs-chromium-", dir=str(staging_root))
+            )
+            stage_linked_chromium(chromium, chromium_staging)
+            chromium_arg = chromium_staging
+            print(f"[release] 已复制链接形式的 Chromium：{chromium}")
+        if model_sources:
+            staging_root = ROOT / "build"
+            staging_root.mkdir(parents=True, exist_ok=True)
+            staging = Path(
+                tempfile.mkdtemp(prefix="freeocs-models-", dir=str(staging_root))
+            )
+            model_ids = list(getattr(args, "model_id", None) or [])
+            if model_ids:
+                count = stage_models_by_id(model_ids, model_sources, staging)
+                print(
+                    f"[release] 按模型选择打包 {len(model_ids)} 项，共 {count} 个文件："
+                    + "，".join(model_ids)
+                )
+            else:
+                count = merge_models(model_sources, staging)
+                print(
+                    f"[release] 合并 {len(model_sources)} 个模型目录，共 {count} 个文件："
+                    + "，".join(str(item) for item in model_sources)
+                )
+            models_arg = staging
+        output = build_app.build(
+            onefile=args.onefile,
+            clean=not args.no_clean,
+            name=args.name,
+            platform_tools=platform_tools,
+            chromium=chromium_arg,
+            models=models_arg,
+            output_dir=output_dir,
+            bundle_platform_tools=not args.no_platform_tools,
+        )
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        if chromium_staging is not None:
+            shutil.rmtree(chromium_staging, ignore_errors=True)
+
+    archive: Path | None = None
+    target = output_dir / (args.name + (".exe" if sys.platform == "win32" else ""))
+    if args.no_zip:
+        print("\n[release] 4/5 跳过压缩包")
+    elif output.is_dir():
+        print("\n[release] 4/5 生成发布压缩包")
+        archive = build_app.package_onedir(args.name, "zip", output_dir)
+    else:
+        print("\n[release] 4/5 单文件模式，不生成目录压缩包")
+
+    print("\n[release] 5/5 完成")
+    if output.is_dir():
+        print(f"[release] 应用目录：{output}（{_size_text(output)}）")
+    else:
+        print(f"[release] 可执行文件：{target}（{_size_text(target)}）")
+    if archive is not None:
+        print(f"[release] 发布压缩包：{archive}（{_size_text(archive)}）")
+    if staging is not None:
+        print("[release] 临时模型目录已清理")
+    return archive
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="FreeOCS 一键发布构建（内置包 + 扩展 + PyInstaller + 可选资源 + zip）"
+    )
+    parser.add_argument("--name", default="FreeOCS", help="应用/压缩包名称")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="输出目录（默认仓库 dist/；空间不足时可指向其他磁盘）",
+    )
+    parser.add_argument("--onefile", action="store_true", help="单文件模式（不推荐）")
+    parser.add_argument("--no-clean", action="store_true", help="不清理 PyInstaller 缓存")
+    parser.add_argument("--no-zip", action="store_true", help="不生成发布 zip")
+    parser.add_argument("--skip-packages", action="store_true", help="跳过内置包构建")
+    parser.add_argument("--skip-extension", action="store_true", help="跳过扩展构建")
+    parser.add_argument(
+        "--models",
+        action="append",
+        metavar="DIR",
+        help="模型目录，可重复；默认合并 models/ 和 data/models/",
+    )
+    parser.add_argument(
+        "--model-id",
+        action="append",
+        metavar="ID",
+        help="只打包指定模型（可重复，如 faster-whisper-base / kokoro-en / kokoro-zh / kanade）",
+    )
+    parser.add_argument("--no-models", action="store_true", help="不打包模型")
+    parser.add_argument("--chromium", type=Path, default=None, help="Chromium 目录")
+    parser.add_argument("--no-chromium", action="store_true", help="不打包 Chromium")
+    parser.add_argument(
+        "--slim",
+        action="store_true",
+        help="精简包：不打包模型、Chromium 和 adb",
+    )
+    parser.add_argument(
+        "--platform-tools",
+        type=Path,
+        default=None,
+        help="adb platform-tools 目录（默认 build/tools 或自动查找）",
+    )
+    parser.add_argument("--no-platform-tools", action="store_true", help="不打包 adb")
+    args = parser.parse_args(argv)
+    if args.slim:
+        args.no_models = True
+        args.no_chromium = True
+        args.no_platform_tools = True
+    if args.models and args.no_models:
+        parser.error("--models 与 --no-models/--slim 不能同时使用")
+    if args.model_id and args.no_models:
+        parser.error("--model-id 与 --no-models/--slim 不能同时使用")
+    if args.models and args.model_id:
+        parser.error("--models 与 --model-id 不能同时使用")
+    if args.chromium and args.no_chromium:
+        parser.error("--chromium 与 --no-chromium/--slim 不能同时使用")
+    if args.platform_tools and args.no_platform_tools:
+        parser.error("--platform-tools 与 --no-platform-tools/--slim 不能同时使用")
+
+    if sys.platform not in {"win32", "linux"}:
+        print("当前只支持在 Windows/Linux 上构建（PyInstaller 不支持跨平台）", file=sys.stderr)
+        return 2
+    print(f"[release] Python：{sys.executable}")
+    print(f"[release] 平台：{sys.platform}")
+    try:
+        build_release(args)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - top-level build boundary
+        print(f"\n[release] 构建失败：{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

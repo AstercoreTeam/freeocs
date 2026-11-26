@@ -23,6 +23,15 @@
   function renderGuide(root, data, bridge, devices) {
     const browsers = data.browsers || [];
     const modules = data.modules || [];
+    const chromiumPath = data.chromium_path || "";
+    const chromiumDownload = data.chromium_download || {};
+    const chromiumState = chromiumPath
+      ? "已安装（优先使用）"
+      : chromiumDownload.state === "downloading"
+        ? `下载中 ${chromiumDownload.percent || 0}%`
+        : chromiumDownload.state === "failed"
+          ? `失败：${chromiumDownload.error || "未知错误"}`
+          : "未安装（将使用系统 Edge / Chrome）";
     root.innerHTML = `
       <div class="page-header">
         <div>
@@ -43,7 +52,7 @@
         <div class="card stat-card">
           <div class="stat-label">检测到的浏览器</div>
           <div class="stat-value text-sm">${UI.escapeHtml(browsers.map((item) => item.name).join(" / ") || "未检测到")}</div>
-          <div class="stat-hint">需要 Chrome / Edge / Firefox 之一</div>
+          <div class="stat-hint">内置 Chromium 优先，其次 Edge / Chrome</div>
         </div>
         <div class="card stat-card">
           <div class="stat-label">扩展目录</div>
@@ -93,6 +102,27 @@
               <button class="btn btn-primary btn-sm" data-open-dir="firefox">打开 Firefox 扩展目录</button>
               <button class="btn btn-sm" data-copy="${UI.escapeHtml(data.firefox_dir || "")}">复制路径</button>
             </div>
+          </div>
+        </div>
+
+        <div class="card mt-14">
+          <h3 class="card-title">内置 Chromium（开发版）</h3>
+          <div class="card-subtitle">下载后优先用于自动加载扩展；没有时再检测系统 Edge / Chrome。</div>
+          <dl class="kv mt-8">
+            <dt>状态</dt><dd id="guide-chromium-state">${UI.escapeHtml(chromiumState)}</dd>
+            <dt>可执行文件</dt><dd class="mono" id="guide-chromium-path">${UI.escapeHtml(chromiumPath || "未下载")}</dd>
+          </dl>
+          <div class="form-actions">
+            <button class="btn btn-primary btn-sm" id="guide-download-chromium">${chromiumPath ? "重新下载" : "下载 Chromium（开发版）"}</button>
+          </div>
+          <div class="form-help" id="guide-chromium-progress">Chromium 快照约 360 MB，解压后直接运行，无需安装。</div>
+        </div>
+
+        <div class="card mt-14">
+          <h3 class="card-title">首次启动引导</h3>
+          <div class="card-subtitle">重新检测系统，并选择是否下载 Chromium、语音转文字和文字转语音模型。</div>
+          <div class="form-actions">
+            <button class="btn btn-sm" id="guide-rerun-onboarding">重新运行初始化向导</button>
           </div>
         </div>
 
@@ -240,6 +270,54 @@
         }
       });
     });
+    const chromiumButton = root.querySelector("#guide-download-chromium");
+    if (chromiumButton) {
+      chromiumButton.addEventListener("click", async () => {
+        chromiumButton.disabled = true;
+        const progress = root.querySelector("#guide-chromium-progress");
+        try {
+          await API.must("start_chromium_download");
+          for (let attempt = 0; attempt < 7200; attempt += 1) {
+            const result = await API.must("get_chromium_download_status");
+            const download = result.download || {};
+            if (progress) {
+              if (download.state === "downloading") {
+                const done = Math.round((download.downloaded || 0) / 1048576);
+                const total = Math.round((download.total || 0) / 1048576);
+                progress.textContent = `下载中：${download.percent || 0}%（${done}/${total} MB）`;
+              } else if (download.state === "completed") {
+                progress.textContent = `已安装：${download.path || ""}`;
+              } else if (download.state === "failed") {
+                progress.textContent = `失败：${download.error || "未知错误"}`;
+              } else {
+                progress.textContent = "准备下载…";
+              }
+            }
+            if (download.state === "completed" || download.state === "failed") break;
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
+          await refresh();
+          UI.toast("Chromium 下载完成，可在上面的浏览器列表确认", "success", 5000);
+        } catch (error) {
+          UI.toast(error.message || "Chromium 下载失败", "error", 6000);
+        } finally {
+          chromiumButton.disabled = false;
+        }
+      });
+    }
+    const rerunOnboarding = root.querySelector("#guide-rerun-onboarding");
+    if (rerunOnboarding) {
+      rerunOnboarding.addEventListener("click", async () => {
+        rerunOnboarding.disabled = true;
+        try {
+          await API.must("reset_onboarding");
+          window.location.reload();
+        } catch (error) {
+          rerunOnboarding.disabled = false;
+          UI.toast(error.message || "无法重新运行初始化", "error");
+        }
+      });
+    }
     root.querySelector("#guide-check-bridge").addEventListener("click", async () => {
       try {
         const result = await API.must("get_bridge_status");

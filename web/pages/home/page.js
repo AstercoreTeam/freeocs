@@ -12,7 +12,7 @@
   const OLLAMA_MODEL = "qwen2.5vl:7b";
   const SELECTED_SITE_KEY = "freeocs.home.site";
   const MAX_RECORD_SECONDS = 30;
-  const RECORD_SCRIPT = "你好，欢迎使用 FreeOCS。我正在用自然、清晰的语气朗读这段话，希望它能代表我的声音。请保持语速平稳，并在安静的环境中录制。";
+  const RECORD_SCRIPT = "The morning sun is warm, and a gentle breeze moves through the green trees.";
 
   function statusLabel(state) {
     if (state && state.running) return "运行中";

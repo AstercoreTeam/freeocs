@@ -55,6 +55,11 @@ def _as_str_list(value: Any) -> list[str]:
     return [str(item) for item in value if isinstance(item, (str, int, float))]
 
 
+def _version_key(version: str) -> tuple[int, ...]:
+    """Numeric sort key so 0.12.0 beats 0.9.0 (plain string sorting does not)."""
+    return tuple(int(part) for part in re.findall(r"\d+", version)) or (0,)
+
+
 @dataclass(slots=True)
 class Manifest:
     schema_version: int
@@ -373,12 +378,18 @@ class PackageManager:
                         continue
                     packages[manifest.id] = Package(manifest, directory, "dev", True)
         else:
+            latest: dict[str, tuple[tuple[int, ...], Path, object]] = {}
             for archive_path in sorted(self.paths.packages_dist_dir.glob("*.focpkg")):
                 try:
                     info = validate_archive(archive_path)
                 except PackageError as exc:
                     logger.warning("跳过无效包 %s: %s", archive_path.name, exc)
                     continue
+                key = _version_key(info.manifest.version)
+                current = latest.get(info.manifest.id)
+                if current is None or key > current[0]:
+                    latest[info.manifest.id] = (key, archive_path, info)
+            for _key, _archive_path, info in latest.values():
                 root = self._extract_builtin(info)
                 packages[info.manifest.id] = Package(info.manifest, root, "builtin", True)
 

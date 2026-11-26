@@ -19,6 +19,15 @@ from .helpers import ROOT, make_paths, zip_package
 FIXTURE = ROOT / "tests" / "fixtures" / "demo_module"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_proxy_environment(monkeypatch):
+    # httpx parses NO_PROXY entries; bracketed IPv6 such as "[::1]" makes its
+    # URLPattern raise InvalidURL.  Tests talk to 127.0.0.1 only, so drop the
+    # developer/CI proxy variables for every test.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def running_server(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEOCS_PACKAGES", "source")

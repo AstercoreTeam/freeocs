@@ -1,0 +1,17 @@
+FreeOCS
+Copyright (C) 2026 AstercoreTeam, qincnd <qincnd@qq.com>, XueZicheng <xuezicheng842@outlook.com>
+SPDX-License-Identifier: AGPL-3.0-only
+
+This product includes code and question-type knowledge ported from:
+
+  UnipusAI-Helper
+  Copyright (C) YSJohnson and contributors
+  https://github.com/YSJohnson/UnipusAI-Helper
+  SPDX-License-Identifier: AGPL-3.0-only
+
+Ported material is limited to U校园 question-type detection contracts, DOM
+selectors, prompt wording and answer formats used by packages/src/ucampus.
+See docs/13-unipus-merge.md for the full scope.
+
+Both projects are licensed under the GNU Affero General Public License v3.0
+only. The full license text is in LICENSE.

@@ -167,7 +167,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261117-6";
+      const assetVersion = "20261125-2";
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });
@@ -268,6 +268,10 @@
       state.eventSeq = result.last_seq || 0;
       if (result.license && result.license.required) {
         showLicenseGate();
+        return;
+      }
+      if (result.onboarding && result.onboarding.required && window.Onboarding) {
+        window.Onboarding.show(boot);
         return;
       }
       applyTheme((result.ui && result.ui.theme) || "light");
