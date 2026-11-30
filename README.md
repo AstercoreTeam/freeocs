@@ -10,8 +10,9 @@
 - 浏览器扩展：Chromium MV3 + Firefox，页面 Agent 注入、DOM 操作、模块 API 代理
 - Android ADB：保留通用传输支持；当前内置模块不依赖它
 - 内置插件：LLM、选择题、TTS、ASR、OCR
-- 内置模块：**U校园（网页）**、**智慧树（网页）**
-- 安全：默认关闭自动提交；U校园与智慧树面板可显式开启
+- 内置模块：**U校园（网页）**、**智慧树（网页）**、**学习通（网页）**
+- 内置浏览器：**Thorium 138.0.7204.303**（Chromium 分支，带 H.264/AAC，项目：https://github.com/Alex313031/Thorium-Win）
+- 安全：默认关闭自动提交；U校园、智慧树与学习通面板可显式开启
 
 ## 快速开始（开发）
 
@@ -49,6 +50,23 @@ $env:FREEOCS_PACKAGES = "dist"
 
 如果 `python main.py` 报错找不到文件，通常是当前目录不在仓库根目录；如果 `python` 指向 Microsoft Store 的 Python，请改用上面的 `.\.venv\Scripts\python.exe`。
 
+如果 Python 无法写入系统临时目录，`tempfile` 会回退到当前项目根目录，从而产生 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 等临时目录。可先指向项目内临时目录：
+
+```powershell
+$env:TEMP = "$PWD\.tmp"
+$env:TMP = $env:TEMP
+```
+
+这些目录都可以安全删除；`.gitignore` 已覆盖常见临时目录名。
+
+首次准备内置浏览器（自动测速后从最快镜像下载 Thorium，带 H.264/AAC）：
+
+```powershell
+.\.venv\Scripts\python.exe main.py --download-thorium
+```
+
+也可以手动指定镜像：`--thorium-mirror <url>`；默认安装到 `data/chromium`。
+
 Windows 桌面运行需要 WebView2 Runtime（Windows 10/11 通常已安装）。
 
 如果使用 Microsoft Store 版 Python，写入 `%APPDATA%` / `%LOCALAPPDATA%` 可能被系统拒绝。
@@ -65,7 +83,7 @@ Windows 桌面运行需要 WebView2 Runtime（Windows 10/11 通常已安装）�
 0. 首次启动：完成许可协议后，初始化向导会检测系统是否为 Windows，并询问是否下载内置 Chromium、语音转文字和文字转语音模型（后两项标注「英语课程需要使用」）；下载完成后进入大语言模型配置，可检测本机 Ollama、填写 DeepSeek API Key，也可以跳过。之后可在对应页面补装或修改。
 1. 首页 → 大模型配置：选择云端 API 或本地 Ollama，保存并测试连接；本地推荐 `qwen2.5vl:7b`。
 2. 操作指南 → 浏览器扩展：加载 `~/FreeOCS/extensions/chromium`（或 Firefox 临时加载 manifest.json）。
-3. 打开 U校园 目录页，在页面右下角控制面板点“开始”，会自动扫描未完成任务并进入。
+3. 打开 U校园 目录页，在页面右下角的可拖动悬浮控制器点“开始”，会自动扫描未完成任务并进入。
 4. 模型下载：下载 Kokoro / Kanade 语音模型，或在同一页面拉取 Ollama 模型；页面顶部的「已安装模型」会列出当前可用模型和体积。下载源默认「自动」，开始前会对候选镜像测速并优先使用最快的，也可以固定某个镜像；默认语音提供者为 KokoClone。
 5. 首页：选择要执行的网页，上传或录制样本音频、调整点击节奏后打开网页并启动模块；详细选项在模块详情和设置页。
 6. 遇到提交/交卷/发布页面会停止，请人工确认；单元信息弹窗会自动关闭，视频不支持时会记录警告并继续。
@@ -104,27 +122,32 @@ Kokoro/Kanade、PyTorch CPU、ffmpeg 等）。单步 `build_app.py` 默认**不�
 
 ## 构建
 
-终端交互打包（推荐）：双击根目录的 `build.bat`，或运行：
+终端 TUI 打包（推荐）：双击根目录的 `build.bat`，或运行：
 
 ```powershell
 .venv\Scripts\python.exe scripts\build_tui.py
 ```
 
 用 **↑/↓** 移动，**←/→ 或空格** 切换，**Enter** 确认，**q** 退出。
-第一项「全部打包」会一次选中 Chromium、adb、全部模型和 zip；取消后会清空选择。
-勾选「本地语音模型」后，菜单会列出检测到的模型，可逐个选择。
+默认不勾选「单文件 exe」，而是生成“源代码 + exe”目录包：
 
-命令行一键完整发布包（不进入交互菜单）：
-
-```powershell
-.venv\Scripts\python.exe scripts\build_release.py
+```text
+dist/FreeOCS/
+  FreeOCS.exe
+  source/            # main.py、freeocs/、web/、packages/、scripts/ 等源码
+  _internal/         # 依赖与 models/
 ```
 
-旧的 `build_gui.bat` 快捷方式现在也会打开终端版；图形窗口代码 `build_gui.py` 仍保留，但不再作为默认入口。
+同时生成 `dist\FreeOCS.zip`。Chromium、adb 默认不打包，需要时在 TUI 里勾选。
+单文件 exe 仍可作为可选项；勾选后 Chromium/adb/zip 会自动禁用。
 
-默认会合并 `models/`（faster-whisper）和 `data/models/`（Kokoro/Kanade），
-自动带上 `data/chromium`（若存在）和 `build/tools` 里的 adb，最后生成
-`dist\FreeOCS.zip`。常用选项：
+GUI 打包入口已移除，只保留 TUI。TUI 最终调用 `build_release.py`；打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 等残留目录，完成后输出 zip 路径及可点击链接：
+
+```text
+[release] ZIP 链接：file:///E:/project/freeocs/dist/FreeOCS.zip
+```
+
+发布目录中的 exe 由 PyInstaller 从 `main.py` 生成；`source/` 是同一份可编辑源码，方便查看和修改。常用选项：
 
 ```powershell
 # 不打包模型 / Chromium / adb

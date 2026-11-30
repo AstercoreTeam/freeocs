@@ -97,9 +97,11 @@ def test_windows_prefers_edge_before_chrome(
 def test_supported_websites_cover_builtin_modules() -> None:
     sites = {site["id"]: site for site in supported_websites()}
 
-    assert set(sites) == {"ucampus", "zhihuishu"}
+    assert set(sites) == {"ucampus", "zhihuishu", "chaoxing"}
     assert sites["zhihuishu"]["url"] == "https://www.zhihuishu.com/"
     assert sites["zhihuishu"]["module_id"] == "wisdomtree"
+    assert sites["chaoxing"]["url"] == "https://i.chaoxing.com/"
+    assert sites["chaoxing"]["module_id"] == "chaoxing"
     assert sites["ucampus"]["module_id"] == "ucampus"
     assert all(site["description"] for site in sites.values())
 
@@ -191,6 +193,40 @@ def test_launch_uses_new_window_and_extension(tmp_path, monkeypatch: pytest.Monk
     assert result["site"] == "U校园"
     assert result["pid"] == "123"
     assert profile.is_dir()
+
+
+def test_launch_thorium_uses_own_profile_and_crashpad_flags(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extension = tmp_path / "extension"
+    extension.mkdir()
+    (extension / "manifest.json").write_text("{}", encoding="utf-8")
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(
+        browser_launcher,
+        "find_browsers",
+        lambda **_kwargs: [BrowserInstall("Chromium (bundled)", "thorium.exe")],
+    )
+    commands: list[list[str]] = []
+
+    def fake_popen(command: list[str]) -> SimpleNamespace:
+        commands.append(command)
+        return SimpleNamespace(pid=123)
+
+    monkeypatch.setattr(browser_launcher.subprocess, "Popen", fake_popen)
+
+    launch_supported_website(
+        "chaoxing",
+        extension_dir=extension,
+        profile_dir=profile,
+        chromium_dir=tmp_path / "chromium",
+    )
+
+    command = commands[0]
+    assert f"--user-data-dir={(tmp_path / 'thorium').resolve()}" in command
+    assert "--disable-breakpad" in command
+    assert "--disable-crash-reporter" in command
+    assert f"--load-extension={extension.resolve()}" in command
 
 
 def test_launch_falls_back_when_bundled_chromium_crashes(

@@ -30,7 +30,7 @@ def test_windows_build_does_not_collect_gtk(monkeypatch: pytest.MonkeyPatch) -> 
 
     output = build_app.build(onefile=False, clean=False, name="FreeOCS")
 
-    assert output == build_app.ROOT / "dist" / "FreeOCS.exe"
+    assert output == build_app.ROOT / "dist" / "FreeOCS"
     assert "--hidden-import=webview.platforms.gtk" not in commands[0]
     assert "--hidden-import=gi" not in commands[0]
     assert "--collect-submodules=webview" in commands[0]
@@ -152,7 +152,9 @@ def test_build_can_skip_platform_tools(
     assert not any(value.endswith(";tools") for value in commands[0])
 
 
-def test_package_onedir_creates_zip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_package_onedir_creates_zip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(build_app, "ROOT", tmp_path)
     build = tmp_path / "dist" / "FreeOCS"
     build.mkdir(parents=True)
@@ -162,3 +164,25 @@ def test_package_onedir_creates_zip(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
     assert archive == tmp_path / "dist" / "FreeOCS.zip"
     assert archive.is_file()
+    output = capsys.readouterr().out
+    assert "ZIP 链接" in output
+    assert archive.as_uri() in output
+
+
+def test_cleanup_residual_dirs_removes_packaging_junk(tmp_path: Path) -> None:
+    for name in ("pip-install-abc", "tmpabc123", "torchinductor_execution"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "build" / "freeocs-models-stale").mkdir(parents=True)
+    keep = tmp_path / "models"
+    keep.mkdir()
+
+    removed = build_app.cleanup_residual_dirs(tmp_path)
+
+    assert not (tmp_path / "pip-install-abc").exists()
+    assert not (tmp_path / "tmpabc123").exists()
+    assert not (tmp_path / "torchinductor_execution").exists()
+    assert not (tmp_path / "build" / "freeocs-models-stale").exists()
+    assert keep.is_dir()
+    assert {path.name for path in removed} == {
+        "pip-install-abc", "tmpabc123", "torchinductor_execution", "freeocs-models-stale"
+    }

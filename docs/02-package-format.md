@@ -29,6 +29,7 @@ v1 内置包建议：
 | `tts_openai` | plugin | `media.tts` | — |
 | `ucampus` | module | — | `llm.chat`, `media.asr`, `media.tts`, `web.bridge` |
 | `wisdomtree` | module | — | `llm.chat`, `web.bridge` |
+| `chaoxing` | module | — | `llm.chat`, `web.bridge` |
 
 ## 3. zip 目录结构
 

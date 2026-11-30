@@ -448,7 +448,11 @@ extension/
 
 ### 7.6 独立浏览器启动器
 
-首页的“选择要执行的网页”步骤提供 U校园（`https://ucloud.unipus.cn/`）和智慧树（`https://www.zhihuishu.com/`）。点击“打开”后会在 Windows/Linux 上检测 Chrome、Edge、Brave 或 Chromium，并通过独立进程打开新窗口，使用 Chromium 的 `--load-extension` 参数加载应用准备好的扩展目录。Firefox 不支持此命令行自动加载方式，不会用于快捷启动。
+首页的“选择要执行的网页”步骤提供 U校园（`https://ucloud.unipus.cn/`）、智慧树（`https://www.zhihuishu.com/`）和学习通（`https://i.chaoxing.com/`）。点击“打开”后会在 Windows/Linux 上检测 Chrome、Edge、Brave 或 Chromium，并通过独立进程打开新窗口，使用 Chromium 的 `--load-extension` 参数加载应用准备好的扩展目录。Firefox 不支持此命令行自动加载方式，不会用于快捷启动。
+
+默认内置浏览器是 **Thorium 138.0.7204.303**（[Alex313031/Thorium-Win](https://github.com/Alex313031/Thorium-Win)，Chromium 分支）。选择它是因为标准 Chromium 快照不带 H.264/AAC 专有编解码器，学习通 MP4 视频会退回 Flash 提示；Thorium 的构建参数为 `proprietary_codecs=true`、`ffmpeg_branding="Chrome"`。可用 `python main.py --download-thorium` 先测速再下载最快镜像并替换内置浏览器。
+
+Thorium 下载内置了 4 个镜像：GitHub、`ghproxy.net`、`gh-proxy.com`、`ghfast.top`。下载前对每个镜像做 2 MB Range 测速，按速度排序后使用最快的；下载沿用 Chromium 的分块并发与断点续传（`_download_multipart`），安装时保留旧浏览器作为回滚目录。
 
 快捷启动使用 FreeOCS 专属的持久浏览器配置目录（应用数据目录下 `browser-profiles/chromium`），不复用用户日常浏览器配置。首次打开需要在新窗口登录；之后登录状态保留在该独立配置中。若找不到兼容浏览器或扩展文件未准备好，启动 API 会返回错误；用户仍可按 7.4 节手动安装扩展到自己的浏览器配置。
 

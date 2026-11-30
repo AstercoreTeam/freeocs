@@ -257,8 +257,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-FreeOCS-Client")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-FreeOCS-Client, X-FreeOCS-Extension-Version, "
+                "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id",
+            )
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
             self.end_headers()
             self.wfile.write(body)
         except BrokenPipeError:
@@ -289,8 +294,14 @@ class _Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-FreeOCS-Client")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, X-FreeOCS-Client, X-FreeOCS-Extension-Version, "
+            "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id",
+        )
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802

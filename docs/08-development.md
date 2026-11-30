@@ -178,7 +178,7 @@ extension/dist/
 
 ### 5.3 构建应用
 
-终端交互打包工具用方向键选择组件，第一项「全部打包」可一次选中所有可用组件：
+打包入口使用终端 TUI（GUI 入口已移除）：
 
 ```powershell
 .venv\Scripts\python.exe scripts\build_tui.py
@@ -186,11 +186,24 @@ extension/dist/
 ```
 
 操作：**↑/↓** 移动，**←/→ 或空格** 切换，**Enter** 确认，**q** 退出。
-勾选「本地语音模型」后，会列出检测到的模型供逐个选择。
+默认生成“源代码 + exe”目录包：`dist/FreeOCS/FreeOCS.exe`、`dist/FreeOCS/source/` 和 `dist/FreeOCS/_internal/models/`，并生成 zip；Chromium/adb 默认不打包，需要时再勾选。
+「单文件 exe」是可选项；勾选后 Chromium/adb/zip 会自动禁用，输出 `dist/FreeOCS.exe`。
 
-`build_gui.bat` 作为旧快捷方式保留，但现在也会启动终端版；图形窗口代码 `build_gui.py` 仍可手动运行。
+TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 和 `build/freeocs-*` 残留目录，完成后输出 zip 路径及 `file:///...` 链接。
 
-命令行一键完整发布包（Windows 上会一并打包 Chromium、adb 和本地模型，并生成 zip）：
+命令行源代码 + exe 目录包：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_release.py --no-chromium --no-platform-tools
+```
+
+命令行单文件 exe（可选）：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_release.py --onefile --no-chromium --no-platform-tools --no-zip
+```
+
+命令行完整目录包（Windows 上会一并打包 Chromium、adb 和本地模型，并生成 zip）：
 
 ```powershell
 .venv\Scripts\python.exe scripts\build_release.py
@@ -289,6 +302,7 @@ Windows 交付：
 | `test_adb_parsers.py` | 通用 ADB XML 解析器 |
 | `test_ucampus_prompts.py` | 提示词构造、JSON/填空/匹配解析 |
 | `test_wisdomtree.py` | 浏览器桥接、模型答案、租约与状态存储 |
+| `test_chaoxing.py` | 学习通页面桥接、租约切换、答案解析与状态存储 |
 | `test_paths.py` | Linux/Windows 路径、portable 模式 |
 
 ### 6.2 集成测试

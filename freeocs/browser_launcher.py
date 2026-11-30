@@ -49,6 +49,13 @@ SUPPORTED_WEBSITES = (
         "https://www.zhihuishu.com/",
         "wisdomtree",
     ),
+    SupportedWebsite(
+        "chaoxing",
+        "学习通",
+        "课程视频自动播放、视频弹题与章节测验/作业；默认停在提交页等待人工确认。",
+        "https://i.chaoxing.com/",
+        "chaoxing",
+    ),
 )
 
 
@@ -216,17 +223,28 @@ def launch_supported_website(
             if index == 0 or "Chromium (bundled)" in browser.name
             else profile / browser.name.replace(" ", "_")
         )
+        if "Chromium (bundled)" in browser.name:
+            # Thorium/Chrome-for-Testing 与旧 Chromium 的 profile 版本不兼容，
+            # 按可执行文件名使用独立 profile，避免降级损坏。
+            stem = Path(browser.executable).stem.lower()
+            if stem not in {"chrome", "chromium"}:
+                browser_profile = profile.parent / stem
         browser_profile.mkdir(parents=True, exist_ok=True)
         is_chromium = "Chromium" in browser.name or "chrome" in Path(
             browser.executable
         ).name.lower()
+        is_thorium = Path(browser.executable).stem.lower() == "thorium"
         attempts: list[tuple[list[str], str]] = [([], "默认")]
         if "Chromium (bundled)" in browser.name:
             # Snapshot builds fail inside the Windows sandbox before the
             # window appears, but often survive the first health check.  Use
             # these flags on the first attempt instead of waiting for a crash.
+            no_sandbox = ["--no-sandbox", "--disable-gpu"]
+            if is_thorium:
+                # Thorium's crashpad handler is blocked by the sandbox too.
+                no_sandbox.extend(["--disable-breakpad", "--disable-crash-reporter", "--disable-logging"])
             attempts = [
-                (["--no-sandbox", "--disable-gpu"], "no-sandbox"),
+                (no_sandbox, "no-sandbox"),
                 ([], "默认"),
             ]
         elif is_chromium:

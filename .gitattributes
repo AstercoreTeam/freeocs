@@ -1,0 +1,32 @@
+# 统一仓库存储为 LF，签出时按系统自动转换
+* text=auto eol=lf
+
+# Python 源码强制 LF
+*.py text eol=lf
+
+# JS/CSS/JSON/Web 资源强制 LF
+*.js text eol=lf
+*.css text eol=lf
+*.json text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+
+# Shell 脚本必须 LF
+*.sh text eol=lf
+
+# Windows 批处理必须 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制文件不转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.gz binary
+*.whl binary
+*.pem binary
+*.key binary

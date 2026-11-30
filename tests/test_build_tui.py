@@ -46,7 +46,7 @@ def test_all_option_selects_and_clears_everything(tmp_path: Path) -> None:
         output_dir=tmp_path,
     )
 
-    assert state.all_selected is True
+    assert state.all_selected is False
     assert state.selected_model_ids == ["faster-whisper-base", "kanade"]
 
     state.set_row(_row(state, "all"), False)
@@ -93,7 +93,25 @@ def test_navigation_skips_disabled_rows() -> None:
 
     state.cursor = state._first_enabled()
     state.move(1)
-    assert state.current_row().key == "zip"
+    assert state.current_row().key == "onefile"
+
+
+def test_release_command_onefile_skips_browser_adb_and_zip() -> None:
+    from scripts import build_release
+
+    command = build_release.release_command(
+        chromium=True,
+        model_ids=["faster-whisper-base"],
+        adb=True,
+        onefile=True,
+    )
+
+    assert "--onefile" in command
+    assert "--no-chromium" in command
+    assert "--no-platform-tools" in command
+    assert "--no-zip" in command
+    assert "--model-id" in command
+    assert "--no-models" not in command
 
 
 def test_render_includes_all_option_and_model_rows() -> None:

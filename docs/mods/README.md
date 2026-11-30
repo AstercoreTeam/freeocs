@@ -16,6 +16,7 @@
 | --- | --- | --- | --- |
 | U校园 | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/ucampus` | [ucampus/README.md](ucampus/README.md) |
 | 智慧树 | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/wisdomtree` | [wisdomtree/README.md](wisdomtree/README.md) |
+| 学习通 | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/chaoxing` | [chaoxing/README.md](chaoxing/README.md) |
 
 ## 文档约定
 

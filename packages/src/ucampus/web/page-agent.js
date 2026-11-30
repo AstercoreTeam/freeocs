@@ -64,6 +64,7 @@
   let automationRunning = false;
   let pendingNavigation = false;
   let actionAdvanced = false;
+  let skippedSummaryKey = "";
   const submittedSteps = new Set();
   let automationIntro = "";
   let courseStartAttempted = false;
@@ -78,7 +79,9 @@
   let backendConnected = false;
   let currentStatus = "已连接，等待控制台";
   let runState = loadRunState();
-  let autoSubmitEnabled = gmGet("ucaAutoSubmit", false) === true;
+  const autoSubmitParam = new URLSearchParams(location.search).get("auto_submit") === "1";
+  if (autoSubmitParam) gmSet("ucaAutoSubmit", true);
+  let autoSubmitEnabled = gmGet("ucaAutoSubmit", false) === true || autoSubmitParam;
   const moduleSettings = { autoRecordSpeaking: true };
 
   function applyAgentSettings(settings) {
@@ -238,6 +241,36 @@
       .trim();
   }
 
+  function isUnderlined(element) {
+    if (!element || element.nodeType !== 1) return false;
+    if (element.tagName === "U") return true;
+    const style = String(element.getAttribute("style") || "");
+    if (/underline/i.test(style)) return true;
+    return /underline/i.test(String(element.className || ""));
+  }
+
+  function textWithUnderline(root) {
+    let output = "";
+    const blockTags = new Set(["P", "DIV", "LI", "BR", "TR", "H1", "H2", "H3", "H4", "H5", "H6"]);
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        output += node.nodeValue || "";
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = String(node.tagName || "").toUpperCase();
+      if (["SCRIPT", "STYLE", "NOSCRIPT", "NAV", "HEADER", "FOOTER", "ASIDE", "BUTTON"].includes(tag)) return;
+      const marked = isUnderlined(node);
+      if (marked) output += "⟪";
+      for (const child of node.childNodes || []) walk(child);
+      if (marked) output += "⟫";
+      if (blockTags.has(tag)) output += "\n";
+    };
+    walk(root);
+    return output;
+  }
+
   function isAuthPage() {
     if (location.hostname === "ucloud.unipus.cn") return true;
     const url = location.href.toLowerCase();
@@ -321,7 +354,7 @@
     return values;
   }
 
-  function audioSources() {
+  function audioEntries() {
     const found = new Map();
     for (const doc of pageDocuments()) {
       for (const element of doc.querySelectorAll(
@@ -337,20 +370,37 @@
           `${element.className || ""} ${element.id || ""}`
         )) continue;
         if (raw.startsWith("blob:") || raw.startsWith("data:")) {
-          found.set(raw, true);
+          found.set(raw, "");
           continue;
         }
         if (!/\.(?:mp3|wav|m4a|aac|ogg|flac)(?:[?#]|$)/i.test(raw) &&
           !/\/audio\//i.test(raw)) continue;
         try {
-          const absolute = new URL(raw, doc.baseURI || location.href).href.split("#")[0];
-          found.set(absolute, true);
+          const absolute = new URL(raw, doc.baseURI || location.href).href;
+          const clean = absolute.split("#")[0];
+          let label = "";
+          const hash = absolute.includes("#") ? absolute.slice(absolute.indexOf("#") + 1) : "";
+          if (hash) {
+            try {
+              const name = new URLSearchParams(hash).get("name") || "";
+              label = decodeURIComponent(name)
+                .replace(/\.(?:mp3|wav|m4a|aac|ogg|flac)$/i, "")
+                .trim();
+            } catch (_) {
+              // Ignore malformed media fragments.
+            }
+          }
+          found.set(clean, label);
         } catch (_) {
           // Ignore malformed media URLs.
         }
       }
     }
-    return [...found.keys()];
+    return found;
+  }
+
+  function audioSources() {
+    return [...audioEntries().keys()];
   }
 
   function arrayBufferToBase64(buffer) {
@@ -418,19 +468,26 @@
   }
 
   function pageAudioTranscripts(maxSources = 3, maxCount = 2) {
-    const sources = audioSources();
-    if (!sources.length || sources.length > maxSources) return Promise.resolve([]);
+    const entries = [...audioEntries().entries()];
+    if (!entries.length || entries.length > maxSources) return Promise.resolve([]);
     return (async () => {
       const parts = [];
-      for (const [index, url] of sources.slice(0, maxCount).entries()) {
+      for (const [index, [url, label]] of entries.slice(0, maxCount).entries()) {
         try {
-          const text = await transcribeAudioUrl(url) || "";
+          let text = await transcribeAudioUrl(url) || "";
+          if (!text && label) {
+            // U校园音素/单词音频通常把名称放在 URL fragment 的 name= 中。
+            const hint = label.replace(/^\d+(?:-\d+)?\s+/, "") || label;
+            text = `[音频名称：${hint}]`;
+            updateRunLog(`音频${index + 1} 使用音频名称：${hint}`, "info");
+          }
           if (!text) updateRunLog(`音频${index + 1} 转写为空`, "warn");
           parts.push(text);
         } catch (error) {
           console.warn("[UCampus Assistant] 音频转写失败", url, error);
           updateRunLog(`音频${index + 1} 转写失败：${error.message}`, "error");
-          parts.push("");
+          const hint = String(label || "").replace(/^\d+(?:-\d+)?\s+/, "");
+          parts.push(hint ? `[音频名称：${hint}]` : "");
         }
       }
       return parts;
@@ -571,7 +628,7 @@
     ];
     const candidates = [...doc.querySelectorAll(selectors.join(","))]
       .filter((element) => visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel"))
-      .map((element) => cleanQuestionText(element.innerText?.trim() || ""))
+      .map((element) => cleanQuestionText(textWithUnderline(element)))
       .filter((text) => text.length >= 12 && text.length <= 12000);
     if (candidates.length) return candidates[0];
 
@@ -582,7 +639,7 @@
       "[class*='nav'], [class*='menu'], [class*='sidebar'], [class*='catalog'], " +
       "[class*='directory'], [class*='video'], [class*='player'], [class*='tab'], [class*='note']"
     ).forEach((element) => element.remove());
-    const text = cleanQuestionText(clone.innerText?.trim() || "");
+    const text = cleanQuestionText(textWithUnderline(clone));
     return text.length >= 12 ? text.slice(0, 12000) : "";
   }
 
@@ -600,7 +657,7 @@
         ".pc-slider-menu-micro, .v3notes, .mark-info-btns, [class*='notes'], " +
         "[class*='comment'], [class*='discussion'], [class*='video-js']"
       ).forEach((element) => element.remove());
-      const text = (clone.innerText || clone.textContent || "").trim();
+      const text = (textWithUnderline(clone) || "").trim();
       if (text.length >= 40) return cleanQuestionText(text).slice(0, 12000);
     }
     return "";
@@ -629,7 +686,7 @@
         const groupText = (group.innerText || "").slice(0, 1000);
         return {
           element: group,
-          stem: group.querySelector(".ques-title")?.innerText?.trim() || "",
+          stem: textWithUnderline(group.querySelector(".ques-title")).trim(),
           options,
           // Existing selections are intentionally ignored; the user wants
           // pre-filled pages re-answered.
@@ -850,7 +907,7 @@
         name: typeof groupKey === "string" ? groupKey : "checkbox-group",
         inputs,
         options,
-        stem: (container?.innerText || questionForDocument(doc) || "")
+        stem: (container ? textWithUnderline(container) : (questionForDocument(doc) || ""))
           .trim().slice(0, 2000),
         element: container || doc.body,
         answered: false,
@@ -889,7 +946,7 @@
         ".question-common-abs-choice, .question-basic, [class*='question-item'], " +
         "[class*='questionItem'], [class*='question']"
       );
-      const stem = (container?.innerText || questionForDocument(doc) || "")
+      const stem = (container ? textWithUnderline(container) : (questionForDocument(doc) || ""))
         .trim().slice(0, 2000);
       groups.push({
         name: typeof groupKey === "string" ? groupKey : "radio-group",
@@ -1905,6 +1962,23 @@
     return null;
   }
 
+  // "查看答题小结" replaces the normal 下一题 button on the last question of a
+  // Practice set.  It is a navigation action, not a question: skip the
+  // question itself and let the summary page continue the flow.
+  function quizSummaryAction() {
+    for (const doc of pageDocuments()) {
+      for (const element of doc.querySelectorAll("button, a, [role='button']")) {
+        const label = (element.innerText || element.getAttribute("aria-label") ||
+          element.getAttribute("title") || "").replace(/\s+/g, "");
+        if (!/^(?:查看)?(?:答题)?小结/.test(label) || /提交|交卷|发布/.test(label)) continue;
+        if (!visible(element) || element.closest("#uca-panel, #freeocs-ucampus-panel")) continue;
+        if (element.disabled || element.getAttribute("aria-disabled") === "true") continue;
+        return element;
+      }
+    }
+    return null;
+  }
+
   function practiceTabs(doc) {
     return [...doc.querySelectorAll(
         "[role='tab'], button, [role='button'], [class*='tab'], [class*='Tab'], [class*='radio-button-wrapper'], [class*='sub-tab'], [class*='subTab'], .pc-task"
@@ -2523,8 +2597,10 @@
   function nextLearningTarget(preferCatalog = false) {
     const sectionTab = nextSectionTab();
     if (sectionTab) return sectionTab;
+    // Always finish the current Practice tabs before jumping to the next
+    // catalog section; otherwise unsupported content pages skip Practice 1-6.
     const practice = practiceTab();
-    if (!preferCatalog && practice) return { element: practice, label: "Practice" };
+    if (practice) return { element: practice, label: "Practice" };
     if (preferCatalog) {
       const catalog = nextCatalogSection();
       if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
@@ -3003,6 +3079,17 @@
   async function clickPageAction() {
     const action = pageActionButton();
     if (!action) {
+      const summary = quizSummaryAction();
+      if (summary) {
+        setStatus("正在打开答题小结…");
+        const summaryKey = currentStepKey();
+        summary.click();
+        await wait(1500);
+        submittedSteps.add(summaryKey);
+        pendingNavigation = true;
+        updateRunLog("已打开答题小结", "success", true);
+        return true;
+      }
       if (hasSubmitAction()) {
         if (autoSubmitEnabled) {
           if (await autoSubmitPage("已填完")) return true;
@@ -3170,6 +3257,26 @@
       const score = dubbingScore(item);
       return score === null || Number(score) <= 0;
     });
+    if (failed.length && automationRunning) {
+      updateRunLog(`复检发现 ${failed.length} 句无评分，自动重录`, "warn");
+      for (let attempt = 0; attempt < 2 && automationRunning; attempt += 1) {
+        for (const item of failed) {
+          if (!automationRunning) break;
+          try {
+            await recordDubbingItem(item);
+          } catch (error) {
+            updateRunLog(`第 ${item.index + 1} 句补录失败：${error.message}`, "warn");
+          }
+          await wait(1000);
+        }
+        await waitDubbingScores(controls.items || [], 8000);
+        failed.splice(0, failed.length, ...(controls.items || []).filter((item) => {
+          const score = dubbingScore(item);
+          return score === null || Number(score) <= 0;
+        }));
+        if (!failed.length) break;
+      }
+    }
     const scored = scores.filter((value) => Number.isFinite(value) && value > 0);
     if (scored.length) {
       const average = scored.reduce((sum, value) => sum + value, 0) / scored.length;
@@ -4291,6 +4398,25 @@
       await clickPageAction();
       return { type: "content" };
     }
+    const summaryAction = quizSummaryAction();
+    const summaryControls = answerControls();
+    const summaryAnswerable =
+      Boolean(currentQuestion() && looksLikeQuestion(currentQuestion())) ||
+      summaryControls.type !== "unsupported" ||
+      /已全部作答/.test(summaryControls.reason || "");
+    if (summaryAction && summaryAnswerable) {
+      const summaryKey = currentStepKey();
+      if (summaryKey !== skippedSummaryKey) {
+        skippedSummaryKey = summaryKey;
+        setStatus("下一题按钮为“查看答题小结”，跳过当前题…");
+        updateRunLog("检测到“查看答题小结”，跳过当前题目并打开答题小结", "info");
+        summaryAction.click();
+        await wait(1500);
+        submittedSteps.add(summaryKey);
+        pendingNavigation = true;
+        return { type: "content" };
+      }
+    }
     const previewControls = answerControls();
     updateRunLog(`当前题型：${previewControls.type}`, "info");
     if (previewControls.type === "roleplay") {
@@ -4785,21 +4911,28 @@
         }
         if (submitDialogVisible()) continue;
         if (isQuizSummaryPage()) {
-          const next = nextQuestionButton() || pageActionButton();
-          if (!next) {
-            clearSubmitHandoff("答题小结没有继续按钮，自动流程结束");
-            setStatus("答题小结没有继续按钮，流程结束。");
-            updateRunLog("答题小结没有继续按钮，流程结束", "warn");
-            return;
-          }
-          updateRunLog("提交后点击继续学习", "success");
-          const target = next.element || next;
-          target.click();
-          await wait(1600);
-          if (isQuizSummaryPage()) {
-            clearSubmitHandoff("点击继续学习后页面未切换，停止");
-            setStatus("点击继续学习后页面未切换，已停止。");
-            return;
+          const nextPractice = nextSectionTab();
+          if (nextPractice) {
+            updateRunLog(`提交后进入下一子页：${nextPractice.label}`, "success");
+            nextPractice.element.click();
+            await wait(1800);
+          } else {
+            const next = nextQuestionButton() || pageActionButton();
+            if (!next) {
+              clearSubmitHandoff("答题小结没有继续按钮，自动流程结束");
+              setStatus("答题小结没有继续按钮，流程结束。");
+              updateRunLog("答题小结没有继续按钮，流程结束", "warn");
+              return;
+            }
+            updateRunLog("提交后点击继续学习", "success");
+            const target = next.element || next;
+            target.click();
+            await wait(1600);
+            if (isQuizSummaryPage()) {
+              clearSubmitHandoff("点击继续学习后页面未切换，停止");
+              setStatus("点击继续学习后页面未切换，已停止。");
+              return;
+            }
           }
         }
         if (isDiscussionPage()) {
@@ -5063,6 +5196,8 @@
   }
 
   let controlPanelCollapsed = false;
+  let controlPanelDrag = null;
+  let controlPanelResizeBound = false;
 
   function renderPanelAnswer() {
     if (window.top !== window.self) return;
@@ -5146,6 +5281,42 @@
     }
   }
 
+  function clampControlPanelPosition(host, left, top) {
+    const width = host.offsetWidth || 292;
+    const height = host.offsetHeight || 220;
+    const maxLeft = Math.max(8, (window.innerWidth || 1200) - width - 8);
+    const maxTop = Math.max(8, (window.innerHeight || 800) - Math.min(height, (window.innerHeight || 800) - 16));
+    return {
+      left: Math.min(Math.max(8, left), maxLeft),
+      top: Math.min(Math.max(8, top), maxTop),
+    };
+  }
+
+  function positionControlPanel(host, left, top) {
+    const next = clampControlPanelPosition(host, left, top);
+    host.style.left = `${Math.round(next.left)}px`;
+    host.style.top = `${Math.round(next.top)}px`;
+    host.style.right = "auto";
+    host.style.bottom = "auto";
+    return next;
+  }
+
+  function saveControlPanelPosition(host) {
+    const rect = host.getBoundingClientRect();
+    gmSet("panelPosition", {
+      left: Math.round(rect.left),
+      top: Math.round(rect.top),
+    });
+  }
+
+  function resetControlPanelPosition(host) {
+    gmSet("panelPosition", null);
+    host.style.left = "";
+    host.style.top = "";
+    host.style.right = "";
+    host.style.bottom = "";
+  }
+
   function createControlPanel() {
     try {
       if (window.top !== window.self) return null;
@@ -5156,7 +5327,7 @@
       const host = document.createElement("div");
       host.id = "freeocs-ucampus-panel";
       host.innerHTML = `
-        <div class="foc-head">
+        <div class="foc-head" data-foc="head" title="拖动标题栏移动悬浮窗，双击复位">
           <span class="foc-dot" data-foc="dot"></span>
           <strong>FreeOCS · U校园</strong>
           <span class="foc-page" data-foc="page"></span>
@@ -5184,10 +5355,11 @@
       const style = document.createElement("style");
       style.id = "freeocs-ucampus-panel-style";
       style.textContent = `
-        #freeocs-ucampus-panel{all:initial;position:fixed;z-index:2147483647;right:14px;bottom:14px;width:286px;box-sizing:border-box;padding:0;border:1px solid #cfd8e6;border-radius:10px;background:#fff;color:#172033;box-shadow:0 8px 30px rgba(20,35,70,.18);font:12px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;overflow:hidden;pointer-events:auto;}
+        #freeocs-ucampus-panel{all:initial;position:fixed;z-index:2147483647;right:14px;bottom:14px;width:292px;box-sizing:border-box;padding:0;border:1px solid #cfd8e6;border-radius:12px;background:#fff;color:#172033;box-shadow:0 14px 40px rgba(20,35,70,.24);font:12px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;overflow:hidden;pointer-events:auto;}
         #freeocs-ucampus-panel *{box-sizing:border-box;}
         #freeocs-ucampus-panel [hidden]{display:none !important;}
-        #freeocs-ucampus-panel .foc-head{display:flex;align-items:center;gap:6px;padding:8px 10px;background:#f5f7fb;border-bottom:1px solid #e3e8f0;cursor:default;user-select:none;}
+        #freeocs-ucampus-panel .foc-head{display:flex;align-items:center;gap:6px;padding:8px 10px;background:linear-gradient(180deg,#f7f9fd,#eef2f9);border-bottom:1px solid #e3e8f0;cursor:move;touch-action:none;user-select:none;}
+        #freeocs-ucampus-panel .foc-head:active{background:#e9eef7;}
         #freeocs-ucampus-panel .foc-head strong{font-size:12px;color:#172033;white-space:nowrap;}
         #freeocs-ucampus-panel .foc-dot{width:7px;height:7px;border-radius:50%;background:#98a2b3;flex:0 0 auto;}
         #freeocs-ucampus-panel .foc-dot.on{background:#16a34a;}
@@ -5195,7 +5367,7 @@
         #freeocs-ucampus-panel .foc-dot.bad{background:#dc2626;}
         #freeocs-ucampus-panel .foc-page{margin-left:auto;color:#8a94a6;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px;}
         #freeocs-ucampus-panel .foc-collapse{border:0;background:transparent;color:#68748a;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;}
-        #freeocs-ucampus-panel .foc-body{padding:9px 10px 10px;}
+        #freeocs-ucampus-panel .foc-body{padding:9px 10px 10px;max-height:calc(100vh - 96px);overflow-y:auto;}
         #freeocs-ucampus-panel.collapsed .foc-body{display:none;}
         #freeocs-ucampus-panel .foc-status{font-size:12px;color:#172033;min-height:18px;word-break:break-word;}
         #freeocs-ucampus-panel .foc-hint{margin-top:3px;color:#68748a;font-size:11px;min-height:15px;word-break:break-word;}
@@ -5231,6 +5403,56 @@
         }`;
       document.documentElement.appendChild(style);
       document.documentElement.appendChild(host);
+      const savedPosition = gmGet("panelPosition", null);
+      if (savedPosition && Number.isFinite(savedPosition.left) && Number.isFinite(savedPosition.top)) {
+        positionControlPanel(host, savedPosition.left, savedPosition.top);
+      }
+      const head = host.querySelector('[data-foc="head"]');
+      if (head) {
+        head.addEventListener("pointerdown", (event) => {
+          if (event.button !== undefined && event.button !== 0) return;
+          if (event.target.closest("button")) return;
+          const rect = host.getBoundingClientRect();
+          controlPanelDrag = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            left: rect.left,
+            top: rect.top,
+          };
+          try { head.setPointerCapture(event.pointerId); } catch (_) {}
+          event.preventDefault();
+        });
+        head.addEventListener("pointermove", (event) => {
+          if (!controlPanelDrag || event.pointerId !== controlPanelDrag.pointerId) return;
+          positionControlPanel(
+            host,
+            controlPanelDrag.left + event.clientX - controlPanelDrag.startX,
+            controlPanelDrag.top + event.clientY - controlPanelDrag.startY
+          );
+        });
+        const finishControlPanelDrag = (event) => {
+          if (!controlPanelDrag) return;
+          if (event && event.pointerId !== controlPanelDrag.pointerId) return;
+          controlPanelDrag = null;
+          saveControlPanelPosition(host);
+        };
+        head.addEventListener("pointerup", finishControlPanelDrag);
+        head.addEventListener("pointercancel", finishControlPanelDrag);
+        head.addEventListener("dblclick", (event) => {
+          if (event.target.closest("button")) return;
+          resetControlPanelPosition(host);
+        });
+      }
+      if (!controlPanelResizeBound) {
+        controlPanelResizeBound = true;
+        window.addEventListener("resize", () => {
+          const current = document.getElementById("freeocs-ucampus-panel");
+          if (!current || !current.style.left) return;
+          const rect = current.getBoundingClientRect();
+          positionControlPanel(current, rect.left, rect.top);
+        });
+      }
       renderRunLog();
       const start = host.querySelector('[data-foc="start"]');
       const stop = host.querySelector('[data-foc="stop"]');

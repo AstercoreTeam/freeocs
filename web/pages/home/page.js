@@ -75,7 +75,8 @@
     let home = initialHome;
     let values = initialValues;
     let voiceSample = initialVoiceSample;
-    let selectedSiteId = readSelectedSite();
+    let selectedSiteId =
+      new URLSearchParams(window.location.search).get("site") || readSelectedSite();
     let events = Array.isArray(home.events) ? home.events.slice() : [];
     let polling = false;
     let destroyed = false;
@@ -212,14 +213,40 @@
       );
     }
 
-    function pacingSection(site) {
+    const QUICK_SETTING_KEYS = [
+      "auto_submit",
+      "playback_rate",
+      "keep_playback_rate",
+      "mute_video",
+      "keep_mouse_active",
+      "play_video",
+      "auto_next_chapter",
+      "allow_short_answer",
+      "auto_record_speaking",
+      "stop_on_unknown",
+      "web_fallback",
+      "mastery_threshold",
+      "click_interval_ms",
+      "click_jitter_ms",
+    ];
+
+    function quickSection(site) {
       const section = sections.find((item) => item.id === siteModuleId(site));
       if (!section) return null;
       const fields = (section.fields || []).filter((item) =>
-        /(click|interval|jitter)/i.test(item.key || "")
+        QUICK_SETTING_KEYS.includes(item.key)
       );
       if (!fields.length) return null;
-      return { id: section.id, title: "点击节奏", fields };
+      fields.sort(
+        (left, right) =>
+          QUICK_SETTING_KEYS.indexOf(left.key) - QUICK_SETTING_KEYS.indexOf(right.key)
+      );
+      return {
+        id: section.id,
+        title: "常用配置",
+        description: "直接在首页调整；完整选项仍在“更多配置”和设置页。",
+        fields,
+      };
     }
 
     function renderSites() {
@@ -519,7 +546,7 @@
       }
       const module = findModule(site);
       const state = (module && module.state) || {};
-      const pacing = pacingSection(site);
+      const quick = quickSection(site);
       const provider = ttsProvider();
       const clone = provider === "tts_kokoclone";
       const ttsHtml = needsTts(module) ? `
@@ -582,14 +609,19 @@
             </div>
           </div>
           <p class="home-flow-status" data-role="module-status"></p>
-          ${pacing
-            ? '<div class="home-pacing" data-role="pacing"></div>'
-            : '<p class="form-help">该网页没有可调的操作节奏；其他选项见“模块详情”或“设置”。</p>'}
+          ${quick
+            ? '<div class="home-quick" data-role="quick-settings"></div>'
+            : '<p class="form-help">该模块没有首页快捷配置；详细选项见“模块详情”或“设置”。</p>'}
         </section>
         ${ttsHtml}`;
 
-      if (pacing) {
-        SettingsUI.renderSections(flow.querySelector('[data-role="pacing"]'), [pacing], values, reloadValues);
+      if (quick) {
+        SettingsUI.renderSections(
+          flow.querySelector('[data-role="quick-settings"]'),
+          [quick],
+          values,
+          reloadValues
+        );
       }
 
       updateFlowState();

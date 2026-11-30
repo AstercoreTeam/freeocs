@@ -3,7 +3,12 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Download and locate a Chromium build used to load the FreeOCS extension.
+"""Download and locate the browser build used to load the FreeOCS extension.
+
+The default bundled browser is Thorium (a Chromium fork with H.264/AAC
+proprietary codecs) from https://github.com/Alex313031/Thorium-Win.  Vanilla
+Chromium snapshots are still supported as a fallback, but they cannot decode
+common 学习通 MP4 videos.
 
 Snapshots are fetched from the npmmirror mirror first, which is reachable from
 mainland China; Google's storage bucket is kept as a fallback.
@@ -28,6 +33,21 @@ from pathlib import Path
 MIRRORS = (
     "https://registry.npmmirror.com/-/binary/chromium-browser-snapshots",
     "https://storage.googleapis.com/chromium-browser-snapshots",
+)
+
+# Thorium（https://github.com/Alex313031/Thorium-Win）是带 H.264/AAC 的
+# Chromium 分支；Windows 便携包内部结构为 BIN/thorium.exe。
+THORIUM_VERSION = "138.0.7204.303"
+THORIUM_TAG = f"M{THORIUM_VERSION}"
+THORIUM_ARCHIVE = f"thorium_AVX2_{THORIUM_VERSION}.zip"
+THORIUM_RELEASE_PATH = (
+    f"Alex313031/Thorium-Win/releases/download/{THORIUM_TAG}/{THORIUM_ARCHIVE}"
+)
+THORIUM_MIRRORS = (
+    ("GitHub", f"https://github.com/{THORIUM_RELEASE_PATH}"),
+    ("ghproxy.net", f"https://ghproxy.net/https://github.com/{THORIUM_RELEASE_PATH}"),
+    ("gh-proxy.com", f"https://gh-proxy.com/https://github.com/{THORIUM_RELEASE_PATH}"),
+    ("ghfast.top", f"https://ghfast.top/https://github.com/{THORIUM_RELEASE_PATH}"),
 )
 
 # platform -> (snapshot folder, archive name, executable inside the target dir)
@@ -105,8 +125,14 @@ def find_chromium(directory: Path) -> Path | None:
     for relative in (
         executable_relative(),
         "chrome.exe",
+        "thorium.exe",
+        "supermium.exe",
+        "BIN/thorium.exe",
+        "BIN/chrome.exe",
         "chrome",
         "chrome-win/chrome.exe",
+        "chrome-win64/chrome.exe",
+        "chrome-win32/chrome.exe",
         "chrome-linux/chrome",
         "Chromium.app/Contents/MacOS/Chromium",
     ):
@@ -316,6 +342,152 @@ def install_from_zip(
         except OSError:
             pass
     return executable
+
+
+def probe_mirror_speed(
+    url: str,
+    *,
+    sample_bytes: int = 2 * 1024 * 1024,
+    timeout: float = 15.0,
+) -> dict:
+    """Measure a mirror with a small Range request; return bytes/second."""
+    started = time.perf_counter()
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "FreeOCS/1.0",
+                "Range": f"bytes=0-{max(0, sample_bytes - 1)}",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200) or 200)
+            data = response.read(sample_bytes)
+        seconds = max(0.001, time.perf_counter() - started)
+        return {
+            "bytes": len(data),
+            "seconds": round(seconds, 3),
+            "bytes_per_second": int(len(data) / seconds),
+            "status": status,
+            "error": "",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "bytes": 0,
+            "seconds": 0.0,
+            "bytes_per_second": 0,
+            "status": 0,
+            "error": str(exc),
+        }
+
+
+def rank_thorium_mirrors(
+    *,
+    mirrors: tuple[tuple[str, str], ...] | None = None,
+    probe: Callable[..., dict] = probe_mirror_speed,
+    sample_bytes: int = 2 * 1024 * 1024,
+    timeout: float = 15.0,
+) -> list[dict]:
+    """Probe all Thorium mirrors and return fastest first."""
+    items: list[dict] = []
+    for name, url in mirrors or THORIUM_MIRRORS:
+        try:
+            result = probe(url, sample_bytes=sample_bytes, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            result = {"bytes": 0, "seconds": 0.0, "bytes_per_second": 0, "error": str(exc)}
+        items.append({"name": name, "url": url, **result})
+    items.sort(
+        key=lambda item: (int(item.get("bytes_per_second", 0)), -float(item.get("seconds", 999))),
+        reverse=True,
+    )
+    return items
+
+
+def install_thorium_from_zip(
+    zip_path: Path,
+    target: Path,
+    *,
+    progress: Progress | None = None,
+) -> Path:
+    """Install a Thorium zip while keeping the old browser as a rollback."""
+    zip_path = Path(zip_path)
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.parent / f".{target.name}.thorium-{os.getpid()}"
+    backup = target.parent / f".{target.name}.old-{os.getpid()}"
+    for path in (staging, backup):
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        executable = install_from_zip(
+            zip_path,
+            staging,
+            revision=THORIUM_VERSION,
+            progress=progress,
+        )
+        if "thorium" not in executable.name.lower() and find_chromium(staging) is None:
+            raise ChromiumError(f"Thorium 包内没有可执行文件：{zip_path}")
+        if target.exists():
+            target.rename(backup)
+        staging.rename(target)
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        installed = find_chromium(target)
+        if installed is None:
+            raise ChromiumError("Thorium 安装后找不到 thorium.exe")
+        return installed
+    except Exception:
+        if backup.exists() and not target.exists():
+            backup.rename(target)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def download_thorium(
+    target: Path,
+    *,
+    mirror: str | None = None,
+    progress: Progress | None = None,
+    extract_progress: Progress | None = None,
+    workers: int = 4,
+    timeout: float = 60.0,
+    probe: Callable[..., dict] = probe_mirror_speed,
+) -> Path:
+    """Download Thorium from the fastest mirror and install it into target."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if mirror:
+        candidates = [("custom", mirror)]
+    else:
+        ranked = rank_thorium_mirrors(probe=probe)
+        for item in ranked:
+            speed = int(item.get("bytes_per_second", 0) or 0)
+            suffix = f" ({item['error']})" if item.get("error") else ""
+            print(f"[browser] {item['name']}: {speed / 1024:.0f} KB/s{suffix}")
+        candidates = [
+            (item["name"], item["url"])
+            for item in ranked
+            if int(item.get("bytes_per_second", 0) or 0) > 0
+        ] or list(THORIUM_MIRRORS)
+    zip_path = target.parent / f"thorium-{THORIUM_VERSION}.zip"
+    workers = max(1, min(8, int(workers)))
+    errors: list[str] = []
+    for name, url in candidates:
+        print(f"[browser] 使用镜像：{name}")
+        try:
+            _download_multipart(
+                url,
+                zip_path,
+                progress,
+                workers=workers,
+                timeout=timeout,
+            )
+            return install_thorium_from_zip(zip_path, target, progress=extract_progress)
+        except (OSError, urllib.error.URLError, ChromiumError, zipfile.BadZipFile) as exc:
+            errors.append(f"{name}: {exc}")
+            zip_path.unlink(missing_ok=True)
+    raise ChromiumError("Thorium 下载失败：" + " | ".join(errors))
 
 
 def download_chromium(

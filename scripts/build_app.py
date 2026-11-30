@@ -17,6 +17,51 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_STAGE = ROOT / "build" / "tools"
+_SOURCE_ITEMS = (
+    "main.py",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+    ".env.example",
+    "build.bat",
+    "freeocs",
+    "web",
+    "packages",
+    "extension",
+    "scripts",
+    "tests",
+    "docs",
+)
+_SOURCE_IGNORE = shutil.ignore_patterns(
+    "__pycache__",
+    "*.pyc",
+    "*.pyo",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    "dist",
+    "*.log",
+)
+
+
+def stage_source_tree(target: Path) -> Path:
+    """Copy the editable source tree next to the frozen executable."""
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    for relative in _SOURCE_ITEMS:
+        source = ROOT / relative
+        if not source.exists():
+            continue
+        destination = target / relative
+        if source.is_dir():
+            shutil.copytree(source, destination, dirs_exist_ok=True, ignore=_SOURCE_IGNORE)
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+    print(f"[build] 源代码：{target}")
+    return target
+
 
 # Files required to run adb from a bundled platform-tools folder.
 _PLATFORM_TOOLS_FILES = {
@@ -28,6 +73,44 @@ _PLATFORM_TOOLS_FILES = {
 def platform_tools_files(platform: str | None = None) -> tuple[str, ...]:
     key = platform or ("win32" if sys.platform == "win32" else "linux")
     return _PLATFORM_TOOLS_FILES.get(key, ("adb",))
+
+
+_RESIDUAL_DIR_PATTERNS = (
+    "pip-build-*",
+    "pip-ephem-*",
+    "pip-install-*",
+    "pip-target-*",
+    "pytest-of-*",
+    "torchinductor_execution",
+    "tmp*",
+)
+
+
+def cleanup_residual_dirs(root: Path | None = None) -> list[Path]:
+    """Remove interrupted pip/pytest/torch temporary directories."""
+    base = Path(root or ROOT).resolve()
+    removed: list[Path] = []
+    candidates: list[Path] = []
+    patterns = list(_RESIDUAL_DIR_PATTERNS)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # Never delete the active pytest temp tree from a test that calls main().
+        patterns = [pattern for pattern in patterns if pattern != "pytest-of-*"]
+    for pattern in patterns:
+        candidates.extend(base.glob(pattern))
+    build_dir = base / "build"
+    if build_dir.is_dir():
+        for pattern in ("freeocs-models-*", "freeocs-chromium-*"):
+            candidates.extend(build_dir.glob(pattern))
+    for path in candidates:
+        if not path.is_dir():
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path)
+    if removed:
+        print("[clean] 已清理残留目录：")
+        for path in removed:
+            print(f"[clean]   {path}")
+    return removed
 
 
 def resolve_platform_tools(explicit: Path | None = None) -> Path | None:
@@ -89,6 +172,7 @@ def build(
     models: Path | None = None,
     output_dir: Path | None = None,
     bundle_platform_tools: bool = True,
+    include_source: bool = False,
 ) -> Path:
     try:
         import PyInstaller  # noqa: F401
@@ -161,6 +245,10 @@ def build(
             for relative in (
                 "chrome-win/chrome.exe",
                 "chrome.exe",
+                "thorium.exe",
+                "supermium.exe",
+                "BIN/thorium.exe",
+                "chrome-win64/chrome.exe",
                 "chrome-linux/chrome",
                 "Chromium.app/Contents/MacOS/Chromium",
             )
@@ -192,13 +280,15 @@ def build(
     result = subprocess.run(cmd, cwd=ROOT, check=False)
     if result.returncode != 0:
         raise SystemExit(f"PyInstaller 失败，退出码 {result.returncode}")
-    output = dist_dir / (name + (".exe" if sys.platform == "win32" else ""))
-    if not onefile:
-        trim_runtime(output)
     if onefile:
+        output = dist_dir / (name + (".exe" if sys.platform == "win32" else ""))
         print(f"[build] 单文件：{output}")
     else:
-        print(f"[build] 目录：{dist_dir / name}")
+        output = dist_dir / name
+        trim_runtime(output)
+        if include_source:
+            stage_source_tree(output / "source")
+        print(f"[build] 目录：{output}")
     return output
 
 
@@ -236,6 +326,7 @@ def package_onedir(
         base_dir=name,
     )
     print(f"[build] 压缩包：{archive}")
+    print(f"[build] ZIP 链接：{Path(archive).as_uri()}")
     return Path(archive)
 
 
@@ -274,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     platform_group.add_argument("--linux", action="store_true", help="在 Linux 上构建")
     platform_group.add_argument("--windows", action="store_true", help="在 Windows 上构建")
     args = parser.parse_args(argv)
+    cleanup_residual_dirs()
     requested_platform = "windows" if args.windows else "linux" if args.linux else None
     current_platform = "windows" if sys.platform == "win32" else "linux" if sys.platform.startswith("linux") else None
     if requested_platform and requested_platform != current_platform:

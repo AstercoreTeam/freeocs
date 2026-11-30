@@ -390,3 +390,27 @@ def test_page_agent_has_no_auto_submit() -> None:
     publish_section = code[publish_start:publish_end]
     assert "question-submit" not in publish_section
     assert "isSubmitControl" not in publish_section
+
+
+def test_page_agent_skips_quiz_summary_question() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function quizSummaryAction()" in code
+    start = code.index("const summaryAction = quizSummaryAction();")
+    end = code.index("const previewControls = answerControls();", start)
+    section = code[start:end]
+    assert "查看答题小结" in section
+    assert "跳过当前题目" in section
+    assert "summaryAction.click();" in section
+    assert "skippedSummaryKey" in section
+
+
+def test_page_agent_control_panel_is_draggable() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert 'data-foc="head"' in code
+    assert "positionControlPanel" in code
+    assert "clampControlPanelPosition" in code
+    assert "saveControlPanelPosition" in code
+    assert "resetControlPanelPosition" in code
+    assert "setPointerCapture" in code
+    assert "panelPosition" in code
+    assert "dblclick" in code

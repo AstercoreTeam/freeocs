@@ -131,6 +131,55 @@ class RangeResponse:
         return None
 
 
+def test_find_chromium_supports_thorium_and_chrome_for_testing_layouts(
+    tmp_path: Path,
+) -> None:
+    for index, relative in enumerate(
+        ("thorium.exe", "BIN/thorium.exe", "chrome-win64/chrome.exe")
+    ):
+        root = tmp_path / f"browser-{index}"
+        executable = root / relative
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        assert chromium.find_chromium(root) == executable
+
+
+def test_thorium_mirrors_are_github_and_proxies() -> None:
+    names = [name for name, _url in chromium.THORIUM_MIRRORS]
+    assert names[0] == "GitHub"
+    assert "ghproxy.net" in names
+    for _name, url in chromium.THORIUM_MIRRORS:
+        assert url.endswith(chromium.THORIUM_ARCHIVE)
+        assert chromium.THORIUM_VERSION in url
+
+
+def test_rank_thorium_mirrors_prefers_fastest() -> None:
+    def fake_probe(url: str, **_kwargs) -> dict:
+        return {"bytes_per_second": 3000 if "fast" in url else 100, "seconds": 1, "bytes": 1, "error": ""}
+
+    ranked = chromium.rank_thorium_mirrors(
+        mirrors=(("slow", "https://slow.example/file.zip"), ("fast", "https://fast.example/file.zip")),
+        probe=fake_probe,
+    )
+    assert [item["name"] for item in ranked] == ["fast", "slow"]
+
+
+def test_install_thorium_from_zip_replaces_old_browser(tmp_path: Path) -> None:
+    archive = tmp_path / "thorium.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("BIN/thorium.exe", b"new")
+        zf.writestr("BIN/138.0.7204.303/chrome.dll", b"dll")
+    target = tmp_path / "chromium"
+    (target / "chrome-win").mkdir(parents=True)
+    (target / "chrome-win" / "chrome.exe").write_bytes(b"old")
+
+    executable = chromium.install_thorium_from_zip(archive, target)
+
+    assert executable == target / "BIN" / "thorium.exe"
+    assert (target / "BIN" / "thorium.exe").read_bytes() == b"new"
+    assert not (target / "chrome-win" / "chrome.exe").exists()
+
+
 def test_multipart_download_and_resume(monkeypatch, tmp_path: Path) -> None:
     content = bytes(range(256)) * 4  # 1024 bytes
     requests: list[str] = []

@@ -1,0 +1,1754 @@
+/**
+ * Copyright 2026 AstercoreTeam
+ * Copyright 2026 qincnd <qincnd@qq.com>
+ * Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * 学习通（超星）页面 Agent。
+ *
+ * 只在顶层页面运行：旧版课程页的章节内容、视频播放器都通过同源 iframe
+ * 暴露给顶层页面，因此顶层页面可以统一驱动视频、弹题与测验。
+ */
+
+(() => {
+  'use strict';
+
+  if (window.top !== window) return;
+
+  const CFG = {
+    playVideo: true,
+    muteVideo: true,
+    keepMouseActive: true,
+    playbackRate: 1,
+    keepPlaybackRate: true,
+    autoNextChapter: true,
+    autoSubmit: false,
+    allowShortAnswer: true,
+    maxQuestions: 100,
+    answerTimeoutMs: 180000,
+    clickIntervalMs: 1200,
+    clickJitterMs: 400,
+    maxTasksPerRun: 80,
+  };
+
+  const S = {
+    running: false,
+    busy: false,
+    stopped: false,
+    mode: '',
+    status: '初始化',
+    connected: null,
+    agentId: '',
+    revision: -1,
+    answered: 0,
+    completedSets: 0,
+    errors: 0,
+    lastQuestion: '',
+    lastAnswer: '',
+    logs: [],
+    startedAt: 0,
+  };
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const now = () => Date.now();
+  const norm = (value) =>
+    String(value ?? '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+
+  // 学习通用 font-cxsecret 字体做文字反爬：DOM 里是生僻替换字，字体渲染后
+  // 才是真实汉字。这里内置常见字形的反解表；遇到未知替换字会原样保留。
+  const SECRET_MAP = {
+    '\u5461': '面',
+    '\u5463': '和',
+    '\u5464': '里',
+    '\u5465': '土',
+    '\u5466': '平',
+    '\u5467': '积',
+    '\u5469': '界',
+    '\u546A': '国',
+    '\u546B': '卫',
+    '\u546C': '不',
+    '\u546D': '放',
+    '\u546E': '们',
+    '\u546F': '的',
+    '\u5470': '上',
+    '\u5471': '领',
+    '\u5472': '家',
+    '\u6DCD': '世',
+    '\u8FE1': '多',
+  };
+  const SECRET_RE = new RegExp(`[${Object.keys(SECRET_MAP).join('')}]`, 'g');
+
+  function decodeSecret(value) {
+    return String(value ?? '').replace(SECRET_RE, (character) => SECRET_MAP[character] || character);
+  }
+
+  const escapeHtml = (value) =>
+    String(value ?? '').replace(/[&<>]/g, (character) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[character]
+    ));
+
+  function moduleRequest(method, body = {}) {
+    return __freeocs.request(`/api/module/chaoxing/${method}`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 悬浮状态窗                                                         */
+  /* ------------------------------------------------------------------ */
+  const PANEL_ID = 'cx-auto-panel-host';
+
+  const PANEL_CSS = `
+    .panel{width:250px;background:rgba(13,23,38,.95);color:#e3edf8;border:1px solid #2b3f5a;
+      border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,.38);font:12px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+      overflow:hidden;user-select:none}
+    .head{display:flex;align-items:center;gap:6px;padding:7px 9px;background:#16273d;cursor:move}
+    .dot{width:8px;height:8px;border-radius:50%;background:#7d8ea3;flex:0 0 auto}
+    .dot.on{background:#32c981;box-shadow:0 0 8px #32c981aa}
+    .dot.warn{background:#e0a54a}
+    .dot.err{background:#e56868}
+    .title{flex:1 1 auto;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .head button{border:0;background:transparent;color:#93a4ba;font:inherit;cursor:pointer;padding:0 2px}
+    .body{padding:8px 9px 9px}
+    .line{display:flex;gap:8px;justify-content:space-between;margin-bottom:2px}
+    .line span{color:#8fa2b8;flex:0 0 auto}
+    .line b{font-weight:600;color:#dce8f6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .metrics{display:flex;gap:8px;color:#9fb4c9;margin-top:6px;font-size:11px}
+    .buttons{display:flex;gap:6px;margin-top:8px}
+    .buttons button{flex:1;border:1px solid #33506f;background:#1d3248;color:#d8e6f5;
+      border-radius:6px;padding:4px 0;font:inherit;cursor:pointer}
+    .buttons button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+    .buttons button:disabled{opacity:.45;cursor:default}
+    .logs{margin-top:6px;border-top:1px solid #22344a;padding-top:5px;color:#8fa2b8;font-size:11px}
+    .logs div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .logs div.err{color:#ff9b9b}
+    .collapsed .body{display:none}
+  `;
+
+  let panel = null;
+  let panelDrag = null;
+
+  function setText(el, value) {
+    if (el && el.textContent !== String(value ?? '')) el.textContent = String(value ?? '');
+  }
+
+  function ensurePanel() {
+    if (panel) return panel;
+    if (!document.documentElement) return null;
+    document.getElementById(PANEL_ID)?.remove();
+    const host = document.createElement('div');
+    host.id = PANEL_ID;
+    host.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;';
+    const shadow = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
+    shadow.innerHTML = `<style>${PANEL_CSS}</style>
+      <div class="panel" id="panel">
+        <div class="head" id="head">
+          <span class="dot" id="dot"></span>
+          <span class="title">学习通自动学习</span>
+          <button id="toggle" type="button" title="收起 / 展开">—</button>
+        </div>
+        <div class="body">
+          <div class="line"><span>状态</span><b id="state">初始化</b></div>
+          <div class="line"><span>操作</span><b id="action">等待启动</b></div>
+          <div class="line"><span>页面</span><b id="page">-</b></div>
+          <div class="metrics"><span id="mAnswered">答题 0</span><span id="mSets">完成 0</span><span id="mErrors">错误 0</span></div>
+          <div class="buttons">
+            <button id="start" class="primary" type="button">开始</button>
+            <button id="stop" type="button">停止</button>
+            <button id="diag" type="button">诊断</button>
+          </div>
+          <div class="logs" id="logs"><div>等待启动…</div></div>
+        </div>
+      </div>`;
+    const pick = (id) => shadow.getElementById(id) || shadow.querySelector(`#${id}`);
+    panel = {
+      host,
+      panel: pick('panel'),
+      dot: pick('dot'),
+      toggle: pick('toggle'),
+      state: pick('state'),
+      action: pick('action'),
+      page: pick('page'),
+      mAnswered: pick('mAnswered'),
+      mSets: pick('mSets'),
+      mErrors: pick('mErrors'),
+      logs: pick('logs'),
+      start: pick('start'),
+      stop: pick('stop'),
+      diag: pick('diag'),
+    };
+    pick('start').addEventListener('click', () => void startFromPanel());
+    pick('stop').addEventListener('click', () => void stopFromPanel());
+    pick('diag').addEventListener('click', () => void diagnose());
+    pick('toggle').addEventListener('click', () => {
+      panel.panel.classList.toggle('collapsed');
+    });
+    pick('head').addEventListener('pointerdown', (event) => {
+      if (event.target === pick('toggle')) return;
+      const rect = host.getBoundingClientRect();
+      panelDrag = { left: rect.left, top: rect.top, x: event.clientX, y: event.clientY };
+      try { pick('head').setPointerCapture?.(event.pointerId); } catch (error) { /* ignore */ }
+    });
+    pick('head').addEventListener('pointermove', (event) => {
+      if (!panelDrag) return;
+      const maxLeft = Math.max(8, window.innerWidth - 260);
+      const maxTop = Math.max(8, window.innerHeight - 80);
+      host.style.left = `${Math.min(Math.max(8, panelDrag.left + event.clientX - panelDrag.x), maxLeft)}px`;
+      host.style.top = `${Math.min(Math.max(8, panelDrag.top + event.clientY - panelDrag.y), maxTop)}px`;
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+    });
+    pick('head').addEventListener('pointerup', () => { panelDrag = null; });
+    pick('head').addEventListener('pointercancel', () => { panelDrag = null; });
+    document.documentElement.appendChild(host);
+    return panel;
+  }
+
+  const MODE_LABELS = {
+    course: '课程目录',
+    chapter: '章节学习',
+    video: '视频页',
+    quiz: '作业/测验',
+    review: '答案查看页',
+    result: '成绩页',
+    loading: '页面跳转中',
+    other: '其他页面',
+  };
+
+  function isReviewPage() {
+    if (/selectWorkQuestionYiPiYue|selectWorkQuestion/i.test(location.href)) return true;
+    for (const doc of allDocs()) {
+      if (!doc.querySelector('.newAnswerBx, .myAnswerBx')) continue;
+      const editable = doc.querySelector(
+        'li[onclick*="addChoice"], li[onclick*="addMultipleChoice"], .Zy_ulTop li[onclick]'
+      );
+      if (!editable) return true;
+    }
+    return false;
+  }
+
+  function refreshPanel() {
+    const els = ensurePanel();
+    if (!els) return;
+    els.dot.className = 'dot';
+    if (S.connected === false) els.dot.classList.add('err');
+    else if (S.running || S.busy) els.dot.classList.add('on');
+    else if (S.connected === null) els.dot.classList.add('warn');
+    setText(els.state, S.running || S.busy ? '运行中' : (S.stopped ? '已停止' : '待启动'));
+    setText(els.action, S.status || '-');
+    setText(els.page, MODE_LABELS[S.mode] || S.mode || '-');
+    setText(els.mAnswered, `答题 ${S.answered}`);
+    setText(els.mSets, `完成 ${S.completedSets}`);
+    setText(els.mErrors, `错误 ${S.errors}`);
+    els.start.disabled = S.running || S.busy;
+    els.stop.disabled = !S.running && !S.busy;
+    if (S.logs.length) {
+      const signature = S.logs.map((item) => item.message).join('|');
+      if (els.logs.dataset.signature !== signature) {
+        els.logs.dataset.signature = signature;
+        els.logs.replaceChildren();
+        for (const item of S.logs) {
+          const row = document.createElement('div');
+          if (item.error) row.className = 'err';
+          row.textContent = item.message;
+          els.logs.appendChild(row);
+        }
+      }
+    }
+  }
+
+  function log(message, isError = false) {
+    const text = String(message || '').slice(0, 1000);
+    S.logs.push({ message: text, error: Boolean(isError) });
+    if (S.logs.length > 5) S.logs.shift();
+    if (isError) console.warn('[CX]', text); else console.log('[CX]', text);
+    reportEvent('log', { message: text, is_error: Boolean(isError) });
+    refreshPanel();
+  }
+
+  function setStatus(text) {
+    S.status = String(text || '');
+    refreshPanel();
+  }
+
+  let statusTimer = 0;
+  function reportStatus() {
+    if (statusTimer) return;
+    statusTimer = setTimeout(() => {
+      statusTimer = 0;
+      reportEvent('status', {
+        status: {
+          running: S.running,
+          status: S.status,
+          mode: S.mode,
+          url: location.href,
+          title: document.title,
+          metrics: {
+            questionsAnswered: S.answered,
+            completedSets: S.completedSets,
+            errors: S.errors,
+          },
+        },
+      });
+    }, 250);
+  }
+
+  function reportEvent(type, data = {}) {
+    if (!S.agentId) return;
+    moduleRequest('event', { agent_id: S.agentId, type, ...data }).catch(() => {});
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 页面与通用 DOM 工具                                                */
+  /* ------------------------------------------------------------------ */
+  function rendered(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return false;
+    const win = el.ownerDocument?.defaultView;
+    if (!win) return false;
+    try {
+      const style = win.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    } catch (error) {
+      return false;
+    }
+    return true;
+  }
+
+  function allDocs(depth = 3) {
+    const docs = [];
+    const visit = (doc, level) => {
+      if (!doc || docs.includes(doc)) return;
+      docs.push(doc);
+      if (level >= depth) return;
+      for (const frame of doc.querySelectorAll('iframe')) {
+        try {
+          const child = frame.contentDocument;
+          if (child) visit(child, level + 1);
+        } catch (error) {
+          /* cross-origin */
+        }
+      }
+    };
+    visit(document, 0);
+    return docs;
+  }
+
+  function textOf(el) {
+    return decodeSecret(norm(el?.innerText || el?.textContent || ''));
+  }
+
+  function clickEl(el) {
+    if (!el) return false;
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (error) { /* ignore */ }
+    try {
+      const rect = el.getBoundingClientRect();
+      const opts = {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      };
+      el.dispatchEvent(new MouseEvent('pointerdown', opts));
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      el.dispatchEvent(new MouseEvent('pointerup', opts));
+      el.dispatchEvent(new MouseEvent('mouseup', opts));
+      el.click();
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  let lastClickAt = 0;
+  async function humanClick(el, label) {
+    if (!el) return false;
+    const jitter = CFG.clickJitterMs > 0 ? (Math.random() * 2 - 1) * CFG.clickJitterMs : 0;
+    const delay = Math.max(120, Math.round(CFG.clickIntervalMs + jitter));
+    const wait = lastClickAt + delay - now();
+    if (wait > 0) await sleep(wait);
+    if (S.stopped) return false;
+    lastClickAt = now();
+    const name = String(label || textOf(el) || el.tagName || '').slice(0, 60);
+    setStatus(`点击：${name}`);
+    const ok = clickEl(el);
+    reportEvent('click', {
+      label: name || '点击',
+      target: typeof el.className === 'string' ? el.className.slice(0, 80) : '',
+      interval_ms: delay,
+    });
+    return ok;
+  }
+
+  async function waitFor(fn, timeout = 10000, interval = 300) {
+    const started = now();
+    while (now() - started < timeout) {
+      if (S.stopped) return null;
+      try {
+        const value = fn();
+        if (value) return value;
+      } catch (error) { /* ignore */ }
+      await sleep(interval);
+    }
+    return null;
+  }
+
+  function hash(value) {
+    let h = 2166136261;
+    for (let i = 0; i < value.length; i++) {
+      h ^= value.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function findButton(pattern, docs = null) {
+    const list = docs || allDocs();
+    for (const doc of list) {
+      const nodes = doc.querySelectorAll('button, a, [role="button"], div, span, input[type="button"], input[type="submit"]');
+      for (const el of nodes) {
+        if (!rendered(el)) continue;
+        const text = textOf(el);
+        if (!text || text.length > 40) continue;
+        if (pattern.test(text)) return el;
+      }
+    }
+    return null;
+  }
+
+  function detectMode() {
+    const url = location.href;
+    if (/\/mycourse\/transfer|\/transfer\?/i.test(url)) return 'loading';
+    if (isReviewPage()) return 'review';
+    if (/\/work\/|dowork|doHomeWork|selectWorkQuestion|work\/select/i.test(url)) return 'quiz';
+    if (/\/exam\/|exam-ans|reVersionTest|test\/reVersion/i.test(url)) return 'quiz';
+    if (/ananas\/modules\/video|\/video\/index\.html/i.test(url)) return 'video';
+    if (/knowledge\/cards|mycourse\/studentstudy|knowledge\/cards/i.test(url)) return 'chapter';
+    if (/mycourse\/stu/i.test(url)) return 'course';
+    if (document.querySelector('.questionLi, .TiMu, .exam-question')) return 'quiz';
+    if (document.querySelector('video')) return 'video';
+    if (document.querySelector('.chapter_item, [class*="chapter_item"]')) return 'course';
+    return 'other';
+  }
+
+  function hasContent() {
+    if (S.mode === 'course') return true;
+    if (findVideo()) return true;
+    if (questionRoots().length) return true;
+    if (findPopup()) return true;
+    return S.mode === 'chapter' && allDocs().length > 1;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 题目识别                                                           */
+  /* ------------------------------------------------------------------ */
+  const TYPE_RE = /(单选题|多选题|多项选择题|不定项选择题|判断题|填空题|简答题|论述题|主观题)/;
+
+  function questionRoots() {
+    const roots = [];
+    for (const doc of allDocs()) {
+      const nodes = doc.querySelectorAll('.questionLi, .TiMu, .question-item, .exam-question');
+      for (const el of nodes) {
+        if (!rendered(el)) continue;
+        if (roots.some((item) => item.el.contains(el))) continue;
+        if ([...el.querySelectorAll('.questionLi, .TiMu')].some((child) => child !== el)) continue;
+        roots.push({ el, doc });
+      }
+    }
+    return roots;
+  }
+
+  function optionClickTarget(el) {
+    if (!el) return null;
+    // 学习通把 addChoice(this) 绑在 li 上；点内部 <a> 可能被页面拦截。
+    if (el.hasAttribute?.('onclick') || el.onclick) return el;
+    return el.querySelector('input[type="radio"], input[type="checkbox"]') || el.querySelector('a') || el;
+  }
+
+  function collectOptions(root) {
+    const byKey = new Map();
+    const judge = [];
+    const nodes = root.querySelectorAll(
+      '.Zy_ulTop li, ul.Zy_ulTop > li, .answerList li, .option-item, .option, li'
+    );
+    for (const el of nodes) {
+      if (!rendered(el)) continue;
+      if (el.querySelector('.questionLi, .Zy_TItle')) continue;
+      const raw = textOf(el);
+      if (!raw || raw.length > 400) continue;
+      if (/^(对|错|正确|错误|是|否|true|false)$/i.test(raw)) {
+        judge.push({ el, text: raw });
+        continue;
+      }
+      const match = raw.match(/^([A-Ha-h])\s*[.、．)）:：]?\s*([\s\S]+)$/);
+      if (!match) continue;
+      const key = match[1].toUpperCase();
+      const text = norm(match[2]).replace(/^[.、．)）:：]\s*/, '');
+      if (!text || !/[\u4e00-\u9fa5A-Za-z0-9]/.test(text)) continue;
+      const candidate = {
+        key,
+        text,
+        el,
+        clickable: optionClickTarget(el),
+        size: el.querySelectorAll('*').length,
+        hasInput: Boolean(el.querySelector('input')),
+      };
+      const old = byKey.get(key);
+      if (!old) { byKey.set(key, candidate); continue; }
+      if (candidate.hasInput !== old.hasInput) {
+        if (candidate.hasInput) byKey.set(key, candidate);
+        continue;
+      }
+      if (candidate.size < old.size) byKey.set(key, candidate);
+    }
+    if (!byKey.size) {
+      const videoOptions = [...root.querySelectorAll('.ans-videoquiz-opt')].filter((el) => rendered(el));
+      if (videoOptions.length >= 2 && videoOptions.length <= 8) {
+        videoOptions.forEach((el, index) => {
+          const key = String.fromCharCode(65 + index);
+          byKey.set(key, {
+            key,
+            text: textOf(el) || `选项 ${key}`,
+            el,
+            clickable: optionClickTarget(el),
+            size: el.querySelectorAll('*').length,
+            hasInput: Boolean(el.querySelector('input')),
+          });
+        });
+      }
+    }
+    if (!byKey.size && judge.length === 2) {
+      judge.forEach((item, index) => {
+        const key = String.fromCharCode(65 + index);
+        byKey.set(key, {
+          key,
+          text: item.text,
+          el: item.el,
+          clickable: optionClickTarget(item.el),
+          size: item.el.querySelectorAll('*').length,
+          hasInput: Boolean(item.el.querySelector('input')),
+        });
+      });
+    }
+    return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
+  }
+
+  function optionSelected(option) {
+    const el = option.el;
+    if (!el) return false;
+    if (el.querySelector('input:checked, [aria-checked="true"], [aria-selected="true"]')) return true;
+    if (el.querySelector('.check_answer, .check_answer_dx, .checked, .selected, .is-checked, .cur')) return true;
+    const check = (node) => /(^|\s)(check_answer|check_answer_dx|checked|selected|cur|active|is-checked|sel)(\s|$)/.test(
+      String(node?.className || '')
+    );
+    for (let node = el, i = 0; node && i < 3; i++, node = node.parentElement) {
+      if (check(node)) return true;
+    }
+    return false;
+  }
+
+  function detectType(root, options, inputs) {
+    const text = textOf(root).slice(0, 400);
+    if (/多项选择题|多选题|不定项/.test(text)) return 'multiple';
+    if (/判断题/.test(text)) return 'judge';
+    if (/填空题/.test(text)) return 'fill';
+    if (/简答题|论述题|主观题/.test(text)) return 'short';
+    if (root.querySelector('input[type="checkbox"]')) return 'multiple';
+    if (options.length === 2 && options.every((o) => /^(对|错|正确|错误|是|否|true|false)$/i.test(o.text))) {
+      return 'judge';
+    }
+    if (inputs.length) return 'fill';
+    return 'single';
+  }
+
+  function stemOf(root, options) {
+    const node = root.querySelector('.Zy_TItle, .newZy_TItle, .question-title, .stem') || root;
+    const lines = textOf(node || root).split('\n').map((line) => norm(line)).filter(Boolean);
+    const filtered = lines.filter((line) => {
+      if (/^\d*\s*[.、]?\s*(单选题|多选题|多项选择题|判断题|填空题|简答题|论述题|主观题)/.test(line)) return false;
+      if (/^[A-Ha-h]\s*[.、．)）:：]\s*\S/.test(line)) return false;
+      if (options.some((option) => norm(option.text) === line)) return false;
+      if (/^(答题卡|已作答|未作答|上一题|下一题|提交|交卷)$/.test(line)) return false;
+      return true;
+    });
+    let stem = filtered.join('\n');
+    stem = stem.replace(/^\s*\d{1,3}\s*\n/, '');
+    stem = stem.replace(/^\s*【(单选题|多选题|多项选择题|判断题|填空题|简答题|论述题|主观题)】\s*/, '');
+    return stem.trim().slice(0, 4000);
+  }
+
+  function fillInputs(root) {
+    return [...root.querySelectorAll('input, textarea')].filter((el) => {
+      if (!rendered(el)) return false;
+      if (el.type && /^(button|submit|reset|checkbox|radio|file|hidden|search)$/i.test(el.type)) return false;
+      if (el.closest('#cx-auto-panel-host')) return false;
+      return true;
+    });
+  }
+
+  function buildQuestion(rootInfo, index) {
+    const root = rootInfo.el;
+    const options = collectOptions(root);
+    const inputs = fillInputs(root);
+    if (!options.length && !inputs.length) return null;
+    const type = detectType(root, options, inputs);
+    if (type === 'single' && options.length < 2) return null;
+    const stem = stemOf(root, options);
+    if (!stem || stem.length < 2) return null;
+    const blanks = Math.max(inputs.length, (stem.match(/_{2,}/g) || []).length, 1);
+    const id = hash(`${type}|${stem}|${options.map((o) => `${o.key}${o.text}`).join('|')}`);
+    const answered = type === 'fill' || type === 'short'
+      ? inputs.some((el) => String(el.value || '').trim())
+      : options.some(optionSelected);
+    return { id, index, type, stem, options, inputs, blanks, answered, root };
+  }
+
+  function currentQuestion(roots = questionRoots()) {
+    for (const [index, info] of roots.entries()) {
+      const question = buildQuestion(info, index + 1);
+      if (question) return question;
+    }
+    return null;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 视频与弹题                                                         */
+  /* ------------------------------------------------------------------ */
+  function findVideo(exclude = null) {
+    for (const doc of allDocs()) {
+      const videos = [...doc.querySelectorAll('video')];
+      for (const video of videos) {
+        if (exclude && exclude.has(video) && video.ended) continue;
+        if (!rendered(video)) continue;
+        if (video.readyState === 0 && !video.currentSrc && !video.src) continue;
+        return video;
+      }
+    }
+    return null;
+  }
+
+  function findPopup() {
+    for (const doc of allDocs()) {
+      const nodes = doc.querySelectorAll(
+        '#popup, .popup, .popup_container, .ans-videoquiz, .videoquiz, .ans-videoquizbox, #ti-sandbox, .ti-sandbox, [class*="videoquiz"]'
+      );
+      for (const el of nodes) {
+        if (!rendered(el)) continue;
+        const text = textOf(el);
+        if (text.length < 4) continue;
+        if (!/(题|选择|判断|填空|提交|跳过|正确|错误)/.test(text)) continue;
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function popupStem(popup, options) {
+    let text = textOf(popup);
+    for (const option of options) {
+      text = text.split(option.text).join(' ');
+    }
+    return text
+      .split('\n')
+      .map((line) => norm(line))
+      .filter((line) => line && !/^[A-Ha-h]\s*[.、．)）:：]?$/.test(line))
+      .join('\n')
+      .slice(0, 2000);
+  }
+
+  function popupType(popup, options) {
+    const text = textOf(popup);
+    if (/多选/.test(text) || popup.querySelector('input[type="checkbox"]')) return 'multiple';
+    if (/判断/.test(text)) return 'judge';
+    if (/填空/.test(text)) return 'fill';
+    if (options.length === 2 && options.every((o) => /^(对|错|正确|错误|是|否)$/.test(o.text))) return 'judge';
+    return 'single';
+  }
+
+  async function handlePopup(popup) {
+    const options = collectOptions(popup);
+    const submitButton = () => popup.querySelector(
+      'a.ans-videoquiz-submit, #videoquiz-submitting, .ans-videoquiz-submit'
+    ) || [...popup.querySelectorAll('button, a, div, span')]
+      .find((el) => rendered(el) && /^(提交|确定|保存)$/.test(textOf(el))) || null;
+    const continueButton = () => [...popup.querySelectorAll('a, button, div, span')]
+      .find((el) => rendered(el) && /^(继续学习|继续|关闭|我知道了|知道了)$/.test(textOf(el))) || null;
+    const skipButton = () => [...popup.querySelectorAll('a, button, div, span')]
+      .find((el) => rendered(el) && /^(跳过|关闭|取消|下次再说)$/.test(textOf(el))) || null;
+
+    if (options.length >= 2) {
+      const type = popupType(popup, options);
+      const stem = popupStem(popup, options);
+      if (stem) {
+        try {
+          const answers = await askModel({
+            id: hash(`popup|${stem}`),
+            type,
+            stem,
+            options: options.map(({ key, text }) => ({ key, text })),
+            blanks: 0,
+            context: '',
+          });
+          await applyChoice(options, answers, type);
+          await sleep(400);
+          const submit = submitButton();
+          if (submit) {
+            await humanClick(submit, textOf(submit) || '提交弹题');
+            await sleep(1200);
+          }
+          if (!rendered(popup)) {
+            log('已完成视频弹题');
+            return true;
+          }
+          const next = continueButton();
+          if (next) {
+            await humanClick(next, textOf(next));
+            await sleep(900);
+          }
+          if (!rendered(popup)) {
+            log('已完成视频弹题');
+            return true;
+          }
+        } catch (error) {
+          log(`视频弹题作答失败：${error.message || error}`, true);
+        }
+      }
+    }
+    const skip = skipButton();
+    if (skip) {
+      await humanClick(skip, textOf(skip) || '跳过弹题');
+      await sleep(800);
+      return true;
+    }
+    setStatus('视频弹题无法自动作答，等待人工处理');
+    log('视频弹题无法自动作答，已暂停；请手动处理后再点开始', true);
+    S.stopped = true;
+    reportEvent('stopped', { message: '视频弹题等待人工处理' });
+    return false;
+  }
+
+  const MOUSE_GUARD = {
+    enabled: false,
+    win: null,
+    doc: null,
+    video: null,
+    originalPause: null,
+    handler: null,
+    timer: 0,
+    suppressed: 0,
+  };
+
+  function installMouseGuard(video) {
+    if (!CFG.keepMouseActive || !video) return;
+    const win = video.ownerDocument?.defaultView;
+    if (!win || !win.HTMLMediaElement) return;
+    if (MOUSE_GUARD.enabled && MOUSE_GUARD.win === win) {
+      MOUSE_GUARD.video = video;
+      return;
+    }
+    removeMouseGuard();
+    MOUSE_GUARD.enabled = true;
+    MOUSE_GUARD.win = win;
+    MOUSE_GUARD.doc = win.document;
+    MOUSE_GUARD.video = video;
+
+    // 学习通播放器在 mouseout.relatedTarget 为空时判定鼠标离开页面并 pause。
+    // 捕获阶段截住该事件，避免它到达播放器。
+    const block = (event) => {
+      if (!MOUSE_GUARD.enabled || S.stopped) return;
+      if (!event.relatedTarget) {
+        event.stopImmediatePropagation();
+        event.stopPropagation();
+      }
+    };
+    MOUSE_GUARD.handler = block;
+    win.addEventListener('mouseout', block, true);
+    win.addEventListener('mouseleave', block, true);
+    win.document.addEventListener('mouseout', block, true);
+    win.document.addEventListener('mouseleave', block, true);
+
+    const proto = win.HTMLMediaElement.prototype;
+    MOUSE_GUARD.originalPause = proto.pause;
+    proto.pause = function patchedPause(...args) {
+      let popupVisible = false;
+      try { popupVisible = Boolean(findPopup()); } catch (error) { /* ignore */ }
+      const hidden = MOUSE_GUARD.doc?.visibilityState === 'hidden';
+      if (MOUSE_GUARD.enabled && !S.stopped && !hidden
+        && this === MOUSE_GUARD.video && !popupVisible) {
+        MOUSE_GUARD.suppressed += 1;
+        return undefined;
+      }
+      return MOUSE_GUARD.originalPause.apply(this, args);
+    };
+
+    // 有些检测要求持续有鼠标移动；定时在播放器上派发合成事件。
+    MOUSE_GUARD.timer = win.setInterval(() => {
+      if (!MOUSE_GUARD.enabled || S.stopped) return;
+      const target = MOUSE_GUARD.video;
+      if (!target) return;
+      try {
+        const rect = target.getBoundingClientRect();
+        const options = {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+          view: win,
+        };
+        target.dispatchEvent(new win.MouseEvent('mousemove', options));
+        target.dispatchEvent(new win.MouseEvent('mouseover', options));
+        win.document.dispatchEvent(new win.MouseEvent('mousemove', options));
+      } catch (error) {
+        /* ignore */
+      }
+    }, 4000);
+    log('已启用鼠标离开保护');
+  }
+
+  function removeMouseGuard() {
+    if (!MOUSE_GUARD.enabled) return;
+    MOUSE_GUARD.enabled = false;
+    try { MOUSE_GUARD.win?.clearInterval(MOUSE_GUARD.timer); } catch (error) { /* ignore */ }
+    try {
+      if (MOUSE_GUARD.win && MOUSE_GUARD.handler) {
+        MOUSE_GUARD.win.removeEventListener('mouseout', MOUSE_GUARD.handler, true);
+        MOUSE_GUARD.win.removeEventListener('mouseleave', MOUSE_GUARD.handler, true);
+        MOUSE_GUARD.win.document.removeEventListener('mouseout', MOUSE_GUARD.handler, true);
+        MOUSE_GUARD.win.document.removeEventListener('mouseleave', MOUSE_GUARD.handler, true);
+      }
+    } catch (error) { /* ignore */ }
+    try {
+      if (MOUSE_GUARD.win && MOUSE_GUARD.originalPause) {
+        MOUSE_GUARD.win.HTMLMediaElement.prototype.pause = MOUSE_GUARD.originalPause;
+      }
+    } catch (error) { /* ignore */ }
+    MOUSE_GUARD.win = null;
+    MOUSE_GUARD.doc = null;
+    MOUSE_GUARD.video = null;
+    MOUSE_GUARD.originalPause = null;
+    MOUSE_GUARD.handler = null;
+  }
+
+  const SPEED_GUARD = {
+    video: null,
+    proto: null,
+    timer: 0,
+    current: 1,
+  };
+
+  function speedTarget() {
+    const value = Number(CFG.playbackRate);
+    return Number.isFinite(value) ? Math.min(4, Math.max(0.5, value)) : 1;
+  }
+
+  function installSpeedGuard(video) {
+    if (!video) return;
+    const win = video.ownerDocument?.defaultView;
+    const proto = win && Object.getOwnPropertyDescriptor(win.HTMLMediaElement.prototype, 'playbackRate');
+    if (!proto || !proto.set) return;
+    if (SPEED_GUARD.video === video && SPEED_GUARD.proto === proto) {
+      SPEED_GUARD.current = speedTarget();
+      try { proto.set.call(video, SPEED_GUARD.current); } catch (error) { /* ignore */ }
+      return;
+    }
+    removeSpeedGuard();
+    SPEED_GUARD.video = video;
+    SPEED_GUARD.proto = proto;
+    SPEED_GUARD.current = speedTarget();
+    Object.defineProperty(video, 'playbackRate', {
+      configurable: true,
+      enumerable: true,
+      get() { return SPEED_GUARD.current; },
+      set(value) {
+        const next = CFG.keepPlaybackRate
+          ? speedTarget()
+          : (Number.isFinite(Number(value)) ? Math.min(4, Math.max(0.5, Number(value))) : 1);
+        SPEED_GUARD.current = next;
+        try { proto.set.call(video, next); } catch (error) { /* ignore */ }
+      },
+    });
+    try { proto.set.call(video, SPEED_GUARD.current); } catch (error) { /* ignore */ }
+    SPEED_GUARD.timer = win.setInterval(() => {
+      if (!SPEED_GUARD.video) return;
+      const wanted = speedTarget();
+      const actual = Number(SPEED_GUARD.video.playbackRate) || 1;
+      if (Math.abs(SPEED_GUARD.current - wanted) > 0.001 || Math.abs(actual - wanted) > 0.001) {
+        SPEED_GUARD.current = wanted;
+        try { proto.set.call(SPEED_GUARD.video, wanted); } catch (error) { /* ignore */ }
+      }
+    }, 2000);
+    if (SPEED_GUARD.current !== 1) log(`视频倍速：${SPEED_GUARD.current}×`);
+  }
+
+  function removeSpeedGuard() {
+    if (SPEED_GUARD.timer) {
+      try { SPEED_GUARD.video?.ownerDocument?.defaultView?.clearInterval(SPEED_GUARD.timer); } catch (error) { /* ignore */ }
+      SPEED_GUARD.timer = 0;
+    }
+    const video = SPEED_GUARD.video;
+    const proto = SPEED_GUARD.proto;
+    if (video) {
+      try { delete video.playbackRate; } catch (error) { /* ignore */ }
+      try { proto?.set?.call(video, 1); } catch (error) { /* ignore */ }
+    }
+    SPEED_GUARD.video = null;
+    SPEED_GUARD.proto = null;
+    SPEED_GUARD.current = 1;
+  }
+
+  async function playVideoToEnd(video) {
+    const doc = video.ownerDocument;
+    installMouseGuard(video);
+    if (CFG.keepPlaybackRate) installSpeedGuard(video);
+    try {
+      video.muted = CFG.muteVideo;
+      video.playbackRate = CFG.playbackRate;
+      video.volume = CFG.muteVideo ? 0 : 1;
+    } catch (error) { /* ignore */ }
+
+    let blocked = false;
+    try {
+      await video.play();
+    } catch (error) {
+      if (video.error && video.error.code === 4) {
+        log('视频编码不受支持：当前浏览器缺少 H.264/AAC 解码，请改用 Edge/Chrome 或带专有编解码器的 Chromium', true);
+        reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
+        return false;
+      }
+      blocked = true;
+    }
+    if (blocked) {
+      const playButton = doc.querySelector(
+        '.vjs-big-play-button, .vjs-play-control, .play-btn, [class*="play-button"], [class*="play_btn"]'
+      );
+      if (playButton) {
+        clickEl(playButton);
+        await sleep(900);
+        try { await video.play(); blocked = false; } catch (error) { /* ignore */ }
+      }
+    }
+    if (blocked) {
+      setStatus('浏览器阻止自动播放，请手动点一次播放');
+      log('浏览器阻止自动播放：请手动点一次视频播放，然后重新点“开始”', true);
+      reportEvent('stopped', { message: '等待手动播放' });
+      return false;
+    }
+
+    log('开始播放视频');
+    let lastReport = 0;
+    while (!S.stopped) {
+      const popup = findPopup();
+      if (popup) {
+        const handled = await handlePopup(popup);
+        if (!handled) return false;
+        continue;
+      }
+      if (video.ended) break;
+      const duration = Number(video.duration);
+      if (Number.isFinite(duration) && duration > 0 && video.currentTime >= duration - 0.6) break;
+      if (video.paused) {
+        try { await video.play(); } catch (error) { /* ignore */ }
+      }
+      if (now() - lastReport > 8000) {
+        lastReport = now();
+        const current = formatTime(video.currentTime);
+        const total = Number.isFinite(duration) ? formatTime(duration) : '?';
+        const speed = speedTarget();
+        setStatus(`播放中 ${current} / ${total}${speed !== 1 ? `（${speed}×）` : ''}`);
+        reportStatus();
+      }
+      await sleep(1000);
+    }
+    if (S.stopped) return false;
+    setStatus('视频播放完成');
+    log('视频播放完成');
+    return true;
+  }
+
+  function formatTime(seconds) {
+    const value = Math.max(0, Math.round(Number(seconds) || 0));
+    const minutes = Math.floor(value / 60);
+    return `${minutes}:${String(value % 60).padStart(2, '0')}`;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 向模型要答案并写入页面                                             */
+  /* ------------------------------------------------------------------ */
+  async function askModel(question) {
+    const context = question.context || '';
+    setStatus(`请求模型：${question.type}`);
+    const result = await moduleRequest('answer', {
+      agent_id: S.agentId,
+      url: location.href,
+      question: {
+        id: question.id,
+        type: question.type,
+        stem: question.stem,
+        options: question.options.map(({ key, text }) => ({ key, text })),
+        blanks: question.blanks,
+        context,
+      },
+    });
+    const answers = Array.isArray(result?.answers) ? result.answers.map((item) => String(item)) : [];
+    if (!answers.length) throw new Error('模型没有返回答案');
+    S.lastQuestion = question.stem.slice(0, 200);
+    S.lastAnswer = answers.join(' | ');
+    log(`答案：${S.lastAnswer}`);
+    return answers;
+  }
+
+  function forceSelectOption(option, type) {
+    try {
+      const el = option.el;
+      const doc = el.ownerDocument || document;
+      const qid = el.getAttribute('qid') || '';
+      const span = el.querySelector('.num_option, .num_option_dx');
+      const hidden = qid ? doc.getElementById(`answer${qid}`) : null;
+      const value = span?.getAttribute('data') || option.key;
+      if (span) span.classList.add(type === 'multiple' ? 'check_answer_dx' : 'check_answer');
+      el.setAttribute('aria-checked', 'true');
+      el.setAttribute('aria-pressed', 'true');
+      if (hidden) {
+        if (type === 'multiple') {
+          const selected = [...doc.querySelectorAll(
+            `.choice${qid}.check_answer, .choice${qid}.check_answer_dx, .num_option.check_answer, .num_option_dx.check_answer_dx`
+          )].map((node) => node.getAttribute('data') || '').join('');
+          hidden.value = selected || value;
+        } else {
+          hidden.value = value;
+        }
+      }
+      log(`兜底写入 qid=${qid} span=${span ? 1 : 0} hidden=${hidden ? 1 : 0} html=${el.outerHTML.slice(0, 180)}`, true);
+      return Boolean(span || hidden);
+    } catch (error) {
+      log(`兜底写入异常：${error.message || error}`, true);
+      return false;
+    }
+  }
+
+  async function applyChoice(options, answers, type) {
+    const keys = [...new Set(
+      answers.flatMap((value) => {
+        const text = String(value || '').trim();
+        const letter = text.match(/^([A-Ha-h])(?![A-Za-z])/);
+        if (letter) return [letter[1].toUpperCase()];
+        const hit = options.find((option) => norm(option.text) === norm(text) || norm(option.text).includes(norm(text)));
+        return hit ? [hit.key] : [];
+      })
+    )].filter((key) => options.some((option) => option.key === key));
+    if (!keys.length) throw new Error(`答案无法匹配选项：${answers.join(',')}`);
+    for (const option of options) {
+      if (!keys.includes(option.key)) continue;
+      if (optionSelected(option)) continue;
+      await humanClick(option.clickable, `选项 ${option.key}`);
+      await sleep(150);
+      if (!optionSelected(option)) {
+        await humanClick(option.el, `选项 ${option.key}`);
+        await sleep(150);
+      }
+      if (!optionSelected(option)) {
+        const inner = option.el.querySelector('.num_option, .num_option_dx, a');
+        if (inner && inner !== option.clickable) {
+          await humanClick(inner, `选项 ${option.key}`);
+          await sleep(150);
+        }
+      }
+      if (!optionSelected(option)) {
+        const forced = forceSelectOption(option, type);
+        if (!forced) throw new Error(`选项 ${option.key} 点击后仍未选中`);
+        log(`选项 ${option.key} 点击未生效，已直接写入答案字段`, true);
+      }
+    }
+    if (type === 'single' || type === 'judge') {
+      if (keys.length > 1) log(`单选/判断题返回了多个选项，已按 ${keys[0]} 处理`, true);
+    }
+  }
+
+  async function applyFill(question, answers) {
+    let inputs = question.inputs || [];
+    if (!inputs.length) inputs = fillInputs(question.root);
+    const values = answers.slice();
+    if (!inputs.length) {
+      const frame = question.root.querySelector('iframe');
+      if (frame) {
+        try {
+          const body = frame.contentDocument?.body;
+          if (body) {
+            const html = values.map((value) => `<p>${escapeHtml(value)}</p>`).join('');
+            let synced = false;
+            try {
+              const editors = frame.ownerDocument?.defaultView?.UE?.instants || {};
+              for (const editor of Object.values(editors)) {
+                if (editor && (editor.iframe === frame || editor.body === body)) {
+                  editor.setContent(html);
+                  synced = true;
+                  break;
+                }
+              }
+            } catch (error) {
+              /* 编辑器实例不可用 */
+            }
+            if (!synced) {
+              body.innerHTML = html;
+              body.dispatchEvent(new InputEvent('input', {
+                bubbles: true,
+                inputType: 'insertText',
+                data: values.join('\n'),
+              }));
+            }
+            return;
+          }
+        } catch (error) {
+          /* cross-origin editor */
+        }
+      }
+      const editable = question.root.querySelector('[contenteditable="true"]');
+      if (!editable) throw new Error('未找到填空输入框');
+      editable.focus();
+      editable.innerText = values.join('\n');
+      editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: values.join('\n') }));
+      return;
+    }
+    if (inputs.length === 1 && values.length > 1) values.splice(0, values.length, values.join('；'));
+    for (let index = 0; index < inputs.length; index++) {
+      const el = inputs[index];
+      const value = values[index] ?? '';
+      el.focus();
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, value); else el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      await sleep(80);
+      if (!String(el.value || '').trim() && value) {
+        // 受控组件可能回滚一次
+        if (setter) setter.call(el, value); else el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(80);
+      }
+    }
+  }
+
+  function pageContext(question) {
+    const doc = question.root.ownerDocument || document;
+    for (const selector of ['.readTxt', '.read_txt', '.passage', '.article', '.material', '.questionContext', '.reading']) {
+      const el = doc.querySelector(selector);
+      if (!el || !rendered(el)) continue;
+      const text = textOf(el);
+      if (text.length > 20) return text.slice(0, 4000);
+    }
+    const body = doc.body ? textOf(doc.body) : '';
+    if (body.length <= question.stem.length + 200) return '';
+    return body.slice(0, 3000);
+  }
+
+  async function solveQuiz() {
+    if (isReviewPage()) {
+      log('当前是已提交的作业/答案查看页，跳过作答', true);
+      setStatus('答案查看页，跳过');
+      reportEvent('finished', { message: '答案查看页' });
+      return false;
+    }
+    const roots = questionRoots();
+    if (!roots.length) {
+      log('当前页没有识别到题目', true);
+      return false;
+    }
+    let processed = 0;
+    for (let index = 0; index < roots.length && index < CFG.maxQuestions; index++) {
+      if (S.stopped) return false;
+      const question = buildQuestion(roots[index], index + 1);
+      if (!question) continue;
+      if (question.answered) {
+        log(`第 ${index + 1} 题已有答案，跳过`);
+        continue;
+      }
+      if (question.type === 'short' && !CFG.allowShortAnswer) {
+        log('主观题已禁用，停在当前题等待人工处理', true);
+        setStatus('主观题已禁用，等待人工处理');
+        reportEvent('stopped', { message: '主观题已禁用' });
+        return false;
+      }
+      setStatus(`答题：第 ${index + 1} 题（${question.type}）`);
+      log(`第 ${index + 1} 题：${question.type} / ${question.options.length} 个选项 / ${question.blanks} 个空`);
+      try {
+        const context = pageContext(question);
+        const answers = await askModel({ ...question, context });
+        if (S.stopped) return false;
+        if (question.type === 'fill' || question.type === 'short') {
+          await applyFill(question, answers);
+        } else {
+          await applyChoice(question.options, answers, question.type);
+        }
+        S.answered++;
+        processed++;
+      } catch (error) {
+        S.errors++;
+        log(`第 ${index + 1} 题失败：${error.message || error}`, true);
+        setStatus('答题失败，已停止');
+        reportEvent('stopped', { message: '答题失败' });
+        return false;
+      }
+      await sleep(250);
+    }
+    if (!processed) {
+      log('没有需要填写的新题目');
+    }
+    if (CFG.autoSubmit) {
+      const submitted = await submitQuiz();
+      if (submitted) {
+        S.completedSets++;
+        reportEvent('finished', { message: '已自动提交' });
+      }
+    } else {
+      setStatus('答题完成，已停在提交前');
+      log('答题完成；自动提交关闭，等待人工核对和提交');
+      reportEvent('finished', { message: '等待手动提交' });
+    }
+    return true;
+  }
+
+  function findSubmitButton() {
+    for (const doc of allDocs()) {
+      const nodes = doc.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"], div, span');
+      for (const el of nodes) {
+        if (!rendered(el)) continue;
+        const text = textOf(el);
+        if (!text || text.length > 24) continue;
+        if (!/^(提交作业|提交试卷|提交答案|交卷|提交)\s*(\(\d+\))?$/.test(text)) continue;
+        if (el.closest('.questionLi')) continue;
+        return el;
+      }
+    }
+    return null;
+  }
+
+  async function submitQuiz() {
+    const button = findSubmitButton();
+    if (!button) {
+      log('未找到全局提交按钮，停在当前页', true);
+      return false;
+    }
+    await humanClick(button, textOf(button));
+    await sleep(900);
+    for (let i = 0; i < 10; i++) {
+      const confirm = findButton(/^(确定|确认|确认提交|继续提交)$/);
+      if (confirm) {
+        await humanClick(confirm, textOf(confirm));
+        break;
+      }
+      await sleep(400);
+    }
+    const done = await waitFor(
+      () => /已提交|提交成功|成绩|得分|已完成|待批阅/.test(textOf(document.body)),
+      15000,
+      500
+    );
+    if (done) {
+      log('提交成功');
+      return true;
+    }
+    log('未能确认提交结果，请人工检查', true);
+    return false;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 课程目录                                                           */
+  /* ------------------------------------------------------------------ */
+  function chapterRows() {
+    const rows = [];
+    const seen = new Set();
+    const add = (row) => {
+      if (!row || !row.el || seen.has(row.container)) return;
+      seen.add(row.container);
+      rows.push(row);
+    };
+
+    // 新版学习通课程页：章节列表在 iframe（studentcourse）中。
+    for (const doc of allDocs()) {
+      for (const el of doc.querySelectorAll('.chapter_item[id^="cur"], .chapter_item[onclick*="toOld"]')) {
+        if (!rendered(el)) continue;
+        const numberEl = el.querySelector('.catalog_sbar');
+        const nameEl = el.querySelector('.catalog_name');
+        const number = numberEl ? norm(textOf(numberEl)).replace(/[^\d.]/g, '') : '';
+        let title = norm(el.getAttribute('title') || (nameEl ? textOf(nameEl) : ''));
+        if (number && title.startsWith(number)) title = norm(title.slice(number.length));
+        if (!title) continue;
+        const countInput = el.querySelector('.knowledgeJobCount');
+        let count = countInput ? Number(countInput.value) : null;
+        if (!Number.isFinite(count)) {
+          const points = el.querySelector('.catalog_points_yi');
+          count = points ? Number(norm(textOf(points))) : null;
+          if (!Number.isFinite(count)) count = null;
+        }
+        add({
+          el,
+          container: el,
+          number,
+          title,
+          count,
+          done: chapterDone({ container: el }),
+        });
+      }
+    }
+
+    // 旧版/兜底：a 行文本形如 "1.2 标题 1"
+    for (const doc of allDocs()) {
+      for (const el of doc.querySelectorAll('a, [role="link"]')) {
+        if (!rendered(el)) continue;
+        const text = textOf(el);
+        const match = text.match(/^(\d+(?:\.\d+)+)\s+(.{2,80})$/);
+        if (!match) continue;
+        if (el.querySelectorAll('a').length > 0) continue;
+        const container = el.closest('li, .chapter_item, [class*="chapter_item"], [class*="chapter-list"] > *') || el;
+        let title = norm(match[2]);
+        let count = null;
+        const badge = [...el.children].find((child) => /^\d{1,3}$/.test(textOf(child)));
+        if (badge) {
+          count = Number(textOf(badge));
+          const badgeText = textOf(badge);
+          if (title.endsWith(badgeText)) title = norm(title.slice(0, -badgeText.length));
+        } else {
+          const trailing = title.match(/^(.*\S)\s+(\d{1,3})$/);
+          if (trailing) {
+            title = norm(trailing[1]);
+            count = Number(trailing[2]);
+          }
+        }
+        add({
+          el,
+          container,
+          number: match[1],
+          title,
+          count,
+          done: chapterDone({ container }),
+        });
+      }
+    }
+    return rows;
+  }
+
+  function chapterDone(row) {
+    if (row.done) return true;
+    const container = row.container;
+    if (!container) return false;
+    const marker = container.querySelector(
+      '[class*="duihao"], [class*="wancheng"], [class*="yiwanc"], [class*="complete"], [class*="finish"], [class*="done"], .icon-duihao, .icon_yiwanc'
+    );
+    if (marker) return true;
+    const state = container.querySelector('.catalog_state');
+    if (state && (/已完成|已学完/.test(textOf(state)) || /yiwanc/i.test(String(state.className || '')))) {
+      return true;
+    }
+    const use = container.querySelector('svg use');
+    if (use) {
+      const href = use.getAttribute('href') || use.getAttribute('xlink:href') || '';
+      if (/check|dui|wan|complete/i.test(href)) return true;
+    }
+    const image = container.querySelector('img');
+    if (image && /dui|check|wan|complete|finish/i.test(image.getAttribute('src') || '')) return true;
+    const html = String(container.innerHTML || '').slice(0, 3000);
+    if (/(duihao|wancheng|yiwanc|icon-dui|icon-wan|icon-check|complete|finish)/i.test(html)) return true;
+    return /已完成|已学完/.test(textOf(container));
+  }
+
+  async function runCourse() {
+    let rows = chapterRows();
+    // 课程页的章节列表在 iframe 中异步加载；刚打开时可能还是空文档。
+    for (let attempt = 0; !rows.length && attempt < 12 && !S.stopped; attempt++) {
+      if (attempt === 0) log('等待章节列表加载…');
+      await sleep(800);
+      rows = chapterRows();
+    }
+    if (!rows.length) {
+      for (const doc of allDocs()) {
+        try {
+          const href = String(doc.location?.href || '');
+          const count = doc.querySelectorAll('.chapter_item').length;
+          const text = String(doc.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 120);
+          log(`诊断 frame=${href.slice(0, 140)} chapter=${count} text=${text}`, true);
+        } catch (error) {
+          log(`诊断 frame 读取失败：${error.message || error}`, true);
+        }
+      }
+      log('未识别到章节列表，请确认已进入课程“章节”页', true);
+      reportEvent('stopped', { message: '未识别到章节列表' });
+      return false;
+    }
+    let pending = rows.filter((row) => !chapterDone(row));
+    if (!pending.length) {
+      // 折叠的章节不会渲染，展开后再扫一次
+      let expand = null;
+      for (const doc of allDocs()) {
+        expand = [...doc.querySelectorAll('a, span, div')]
+          .find((el) => rendered(el) && /^展开全部章节$/.test(textOf(el)));
+        if (expand) break;
+      }
+      if (expand) {
+        await humanClick(expand, '展开全部章节');
+        await sleep(1200);
+        rows = chapterRows();
+        pending = rows.filter((row) => !chapterDone(row));
+      }
+    }
+    log(`课程目录：共 ${rows.length} 节，未完成 ${pending.length} 节`);
+    if (!pending.length) {
+      setStatus('所有章节都已完成');
+      log('所有章节都显示已完成');
+      reportEvent('finished', { message: '所有章节已完成' });
+      return false;
+    }
+    const next = pending[0];
+    setStatus(`打开章节：${next.number} ${next.title}`);
+    log(`打开下一节：${next.number} ${next.title}`);
+    await humanClick(next.el, `章节 ${next.number}`);
+    await sleep(2500);
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 章节学习页                                                         */
+  /* ------------------------------------------------------------------ */
+  function nextTaskControl() {
+    const pattern = /^(下一节|下一章|下一个|下一任务|下一节内容|继续学习|下一页)$/;
+    for (const doc of allDocs()) {
+      const nodes = doc.querySelectorAll('button, a, div, span, [role="button"]');
+      for (const el of nodes) {
+        if (!rendered(el)) continue;
+        const text = textOf(el);
+        if (!text || text.length > 12) continue;
+        if (!pattern.test(text)) continue;
+        if (el.closest('#cx-auto-panel-host')) continue;
+        return { el, label: text };
+      }
+    }
+    return null;
+  }
+
+  function nextTaskCard() {
+    for (const doc of allDocs()) {
+      const cards = [...doc.querySelectorAll('.cards .card, .card')].filter((el) => rendered(el));
+      if (!cards.length) continue;
+      const active = cards.findIndex((el) => /(^|\s)(active|current|cur|selected)(\s|$)/.test(String(el.className || '')));
+      const nextIndex = active >= 0 ? active + 1 : 0;
+      const card = cards[nextIndex];
+      if (!card) continue;
+      const clickable = card.querySelector('a, .card_title, [class*="title"]') || card;
+      return { el: clickable, label: `任务 ${nextIndex + 1}` };
+    }
+    return null;
+  }
+
+  async function runChapter() {
+    log('进入章节学习页');
+    const played = new WeakSet();
+    let lastNext = null;
+    let sameNext = 0;
+    for (let i = 0; i < CFG.maxTasksPerRun; i++) {
+      if (S.stopped) return false;
+      // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
+      if (!findPopup() && !questionRoots().length && !findVideo(played)) {
+        log('等待章节内容加载…');
+        for (let wait = 0; wait < 15 && !S.stopped; wait++) {
+          await sleep(800);
+          if (findPopup() || questionRoots().length || findVideo(played)) break;
+        }
+        if (S.stopped) return false;
+      }
+      const popup = findPopup();
+      if (popup) {
+        if (!(await handlePopup(popup))) return false;
+        continue;
+      }
+      if (questionRoots().length) {
+        log('检测到章节内题目');
+        return await solveQuiz();
+      }
+      const video = findVideo(played);
+      if (video && CFG.playVideo) {
+        if (!(await playVideoToEnd(video))) return false;
+        played.add(video);
+        await sleep(1200);
+      }
+      const next = nextTaskControl();
+      if (next) {
+        if (next.el === lastNext) {
+          sameNext += 1;
+          if (sameNext >= 3) {
+            log('“下一节”按钮连续多次没有推进页面，已停止', true);
+            reportEvent('stopped', { message: '下一节按钮无响应' });
+            return false;
+          }
+        } else {
+          lastNext = next.el;
+          sameNext = 0;
+        }
+        await humanClick(next.el, next.label);
+        await sleep(2000);
+        continue;
+      }
+      const card = nextTaskCard();
+      if (card) {
+        await humanClick(card.el, card.label);
+        await sleep(2000);
+        continue;
+      }
+      if (video) {
+        setStatus('本节任务已处理完成');
+        reportEvent('finished', { message: '本节已完成，等待进入下一节' });
+        return true;
+      }
+      log('当前章节没有可处理的视频、题目或“下一节”按钮', true);
+      reportEvent('stopped', { message: '当前章节没有可处理内容' });
+      return false;
+    }
+    log('单次运行处理任务过多，已暂停', true);
+    reportEvent('stopped', { message: '任务过多' });
+    return false;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 启动 / 停止 / 轮询                                                 */
+  /* ------------------------------------------------------------------ */
+  async function start(auto = false) {
+    if (S.running || S.busy) return;
+    S.running = true;
+    S.busy = true;
+    S.stopped = false;
+    S.startedAt = now();
+    S.mode = detectMode();
+    setStatus(`启动（${MODE_LABELS[S.mode] || S.mode}）`);
+    log(`启动，页面类型：${S.mode}`);
+    reportStatus();
+    try {
+      if (S.mode === 'loading') {
+        log('页面跳转中，等待目标页面加载');
+        setStatus('页面跳转中…');
+        return;
+      }
+      if (S.mode === 'course') {
+        await runCourse();
+      } else if (S.mode === 'chapter') {
+        await runChapter();
+      } else if (S.mode === 'video') {
+        if (!CFG.playVideo) {
+          log('设置中已关闭自动播放', true);
+        } else {
+          const video = findVideo();
+          if (!video) log('当前视频页未找到 video 元素', true);
+          else await playVideoToEnd(video);
+        }
+      } else if (S.mode === 'quiz') {
+        await solveQuiz();
+      } else if (S.mode === 'review') {
+        log('当前是已提交的作业/答案查看页，不自动作答', true);
+        setStatus('答案查看页，不自动作答');
+        reportEvent('stopped', { message: '答案查看页' });
+      } else {
+        log('当前页面不是课程、视频或题目页，请先进入对应页面', true);
+        reportEvent('stopped', { message: '页面类型不支持' });
+      }
+    } catch (error) {
+      S.errors++;
+      log(`运行异常：${error.message || error}`, true);
+      setStatus('运行异常，已停止');
+      reportEvent('stopped', { message: '运行异常' });
+    } finally {
+      S.running = false;
+      S.busy = false;
+      removeMouseGuard();
+      removeSpeedGuard();
+      refreshPanel();
+    }
+  }
+
+  function stop(report = true) {
+    S.stopped = true;
+    S.running = false;
+    S.busy = false;
+    const video = MOUSE_GUARD.video;
+    removeMouseGuard();
+    removeSpeedGuard();
+    try { video?.pause(); } catch (error) { /* ignore */ }
+    setStatus('已停止');
+    log('用户停止');
+    if (report) reportEvent('stopped', { message: '用户停止' });
+  }
+
+  async function startFromPanel() {
+    if (S.running || S.busy) return;
+    try {
+      await moduleRequest('start', { url: location.href, title: document.title });
+    } catch (error) {
+      log(`启动模块失败：${error.message || error}`, true);
+    }
+    await start(false);
+  }
+
+  async function stopFromPanel() {
+    try {
+      await moduleRequest('stop', {});
+    } catch (error) { /* ignore */ }
+    stop(false);
+  }
+
+  function applySettings(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    CFG.playVideo = settings.play_video !== false;
+    CFG.muteVideo = settings.mute_video !== false;
+    CFG.keepMouseActive = settings.keep_mouse_active !== false;
+    CFG.keepPlaybackRate = settings.keep_playback_rate !== false;
+    CFG.autoNextChapter = settings.auto_next_chapter !== false;
+    CFG.allowShortAnswer = settings.allow_short_answer !== false;
+    const rate = Number(settings.playback_rate);
+    CFG.playbackRate = Number.isFinite(rate) ? Math.min(4, Math.max(0.5, rate)) : 1;
+    const maxQuestions = Number(settings.max_questions_per_page);
+    CFG.maxQuestions = Number.isFinite(maxQuestions) ? Math.min(300, Math.max(1, maxQuestions)) : 100;
+    const timeout = Number(settings.answer_timeout);
+    CFG.answerTimeoutMs = Number.isFinite(timeout) ? Math.max(10, timeout) * 1000 : 180000;
+  }
+
+  function applyClick(click) {
+    if (!click || typeof click !== 'object') return;
+    const interval = Number(click.interval_ms);
+    const jitter = Number(click.jitter_ms);
+    if (Number.isFinite(interval) && interval > 0) CFG.clickIntervalMs = Math.min(10000, Math.max(200, interval));
+    if (Number.isFinite(jitter) && jitter >= 0) CFG.clickJitterMs = Math.min(5000, jitter);
+  }
+
+  async function poll() {
+    try {
+      const response = await moduleRequest('poll', {
+        client_id: S.agentId,
+        url: location.href,
+        title: document.title,
+        mode: detectMode(),
+        has_content: hasContent(),
+      });
+      S.connected = true;
+      applySettings(response?.settings);
+      applyClick(response?.click);
+      CFG.autoSubmit = Boolean(response?.auto_submit);
+      const revision = Number(response?.revision);
+      if (Number.isFinite(revision)) {
+        if (response.desired_running && response.lease && !S.running && !S.busy && revision !== S.revision) {
+          S.revision = revision;
+          void start(true);
+        }
+      }
+      if ((!response?.desired_running || !response?.lease) && (S.running || S.busy)) {
+        stop(false);
+      }
+      reportStatus();
+    } catch (error) {
+      S.connected = false;
+      if (now() - (S.lastErrorAt || 0) > 30000) {
+        S.lastErrorAt = now();
+        log(`本机控制台连接失败：${error.message || error}`, true);
+      }
+    }
+    refreshPanel();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 诊断                                                               */
+  /* ------------------------------------------------------------------ */
+  async function diagnose() {
+    const docs = allDocs();
+    const info = {
+      url: location.href,
+      mode: detectMode(),
+      frames: docs.map((doc) => {
+        let href = '';
+        try { href = doc.location.href; } catch (error) { href = '(cross-origin)'; }
+        return {
+          url: href.slice(0, 160),
+          video: doc.querySelectorAll('video').length,
+          question: doc.querySelectorAll('.questionLi, .TiMu').length,
+          iframe: doc.querySelectorAll('iframe').length,
+        };
+      }),
+      videos: [...document.querySelectorAll('video')].map((video) => ({
+        id: video.id,
+        cls: String(video.className || '').slice(0, 60),
+        ready: video.readyState,
+        duration: Math.round(Number(video.duration) || 0),
+      })),
+      questionRoots: questionRoots().length,
+      rows: chapterRows().slice(0, 8).map((row) => ({
+        number: row.number,
+        title: row.title,
+        count: row.count,
+        done: chapterDone(row),
+      })),
+      text: textOf(document.body).slice(0, 400),
+    };
+    const payload = JSON.stringify(info);
+    log(`诊断：${payload.slice(0, 900)}`);
+    if (payload.length > 900) log(`诊断续：${payload.slice(900, 1800)}`);
+    setStatus('诊断信息已输出到日志');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 启动                                                               */
+  /* ------------------------------------------------------------------ */
+  function codecReport() {
+    const probe = document.createElement('video');
+    return {
+      h264: probe.canPlayType('video/mp4; codecs="avc1.42E01E"'),
+      aac: probe.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
+    };
+  }
+
+  async function boot() {
+    S.agentId = globalThis.crypto?.randomUUID?.() || `${now()}-${Math.random().toString(36).slice(2)}`;
+    S.mode = detectMode();
+    ensurePanel();
+    try {
+      const codecs = codecReport();
+      if (!codecs.h264 || !codecs.aac) {
+        log('当前浏览器缺少 H.264/AAC 解码，学习通视频可能提示安装 Flash；请改用 Edge/Chrome 或带专有编解码器的 Chromium', true);
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    setStatus(`待启动（${MODE_LABELS[S.mode] || S.mode}）`);
+    refreshPanel();
+    await poll();
+    setInterval(() => { void poll(); }, 1500);
+    setInterval(() => { refreshPanel(); }, 1000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { void boot(); }, { once: true });
+  } else {
+    void boot();
+  }
+
+  window.__CHAOXING__ = {
+    start,
+    stop,
+    diagnose,
+    detectMode,
+    chapterRows,
+    questionRoots,
+    collectOptions,
+    buildQuestion,
+    optionSelected,
+    fillInputs,
+    stemOf,
+    detectType,
+    findVideo,
+    findPopup,
+    handlePopup,
+    config: CFG,
+    state: S,
+  };
+})();

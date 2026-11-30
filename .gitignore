@@ -9,6 +9,9 @@ dist/
 *.spec
 .pytest_cache/
 pytest-of-*/
+pip-*/
+tmp*/
+torchinductor_execution/
 .ruff_cache/
 .mypy_cache/
 .coverage

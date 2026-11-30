@@ -41,6 +41,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="分块下载并发数（1-8，默认取 FREEOCS_CHROMIUM_WORKERS 或 4）",
     )
     parser.add_argument(
+        "--download-thorium",
+        action="store_true",
+        help="下载带 H.264/AAC 的 Thorium 并替换内置浏览器（自动测速选最快镜像）",
+    )
+    parser.add_argument("--thorium-dir", default=None, help="配合 --download-thorium 指定安装目录")
+    parser.add_argument("--thorium-mirror", default=None, help="指定 Thorium 下载镜像 URL，跳过测速")
+    parser.add_argument("--thorium-workers", type=int, default=4, help="Thorium 分块下载并发数（1-8）")
+    parser.add_argument(
         "--list-models",
         action="store_true",
         help="列出已安装的模型（扫描数据目录、内置模型和本地 Ollama）",
@@ -56,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         return _list_models(args)
     if args.download_chromium:
         return _download_chromium(args)
+    if args.download_thorium:
+        return _download_thorium(args)
     if args.dev:
         os.environ.setdefault("FREEOCS_PACKAGES", "source")
     try:
@@ -98,6 +108,51 @@ def _list_models(args: argparse.Namespace) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(format_report(report))
+    return 0
+
+
+def _download_thorium(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from freeocs.chromium import ChromiumError, default_dir, download_thorium
+
+    target = Path(args.thorium_dir) if args.thorium_dir else default_dir(portable=args.portable)
+    print(f"[thorium] 安装目录：{target}")
+    print("[thorium] 先测速，选择最快的镜像…")
+    last_download = {"value": -1}
+    last_extract = {"value": -1}
+
+    def download_progress(done: int, total: int) -> None:
+        if not total:
+            return
+        percent = int(done * 100 / total)
+        if percent == last_download["value"]:
+            return
+        last_download["value"] = percent
+        print(f"\r[thorium] 下载 {percent:3d}%  {done / 1048576:.1f}/{total / 1048576:.1f} MB", end="", flush=True)
+
+    def extract_progress(done: int, total: int) -> None:
+        if not total:
+            return
+        percent = int(done * 100 / total)
+        if percent == last_extract["value"]:
+            return
+        last_extract["value"] = percent
+        print(f"\r[thorium] 解压 {percent:3d}%  {done}/{total}", end="", flush=True)
+
+    try:
+        executable = download_thorium(
+            target,
+            mirror=args.thorium_mirror,
+            progress=download_progress,
+            extract_progress=extract_progress,
+            workers=args.thorium_workers,
+        )
+    except ChromiumError as exc:
+        print(f"\n[thorium] 失败：{exc}", file=sys.stderr)
+        return 1
+    print(f"\n[thorium] 已安装：{executable}")
+    print("[thorium] 启动 FreeOCS 后会优先使用它；首次需要在该独立 profile 登录学习通。")
     return 0
 
 

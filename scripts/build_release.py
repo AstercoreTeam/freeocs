@@ -35,6 +35,10 @@ DIST = ROOT / "dist"
 CHROMIUM_LAYOUTS = (
     "chrome-win/chrome.exe",
     "chrome.exe",
+    "thorium.exe",
+    "BIN/thorium.exe",
+    "supermium.exe",
+    "chrome-win64/chrome.exe",
     "chrome-linux/chrome",
     "Chromium.app/Contents/MacOS/Chromium",
 )
@@ -218,29 +222,34 @@ def release_command(
     adb: bool,
     output_dir: str = "",
     make_zip: bool = True,
+    onefile: bool = False,
     executable: str | None = None,
 ) -> list[str]:
     """Build the build_release.py argument list for an interactive front-end."""
     command = [executable or sys.executable, str(ROOT / "scripts" / "build_release.py")]
-    if not chromium:
-        command.append("--no-chromium")
+    if onefile:
+        command.extend(["--onefile", "--no-chromium", "--no-platform-tools", "--no-zip"])
+    else:
+        if not chromium:
+            command.append("--no-chromium")
+        if not adb:
+            command.append("--no-platform-tools")
+        if not make_zip:
+            command.append("--no-zip")
     if model_ids:
         for model_id in model_ids:
             command.extend(["--model-id", model_id])
     else:
         command.append("--no-models")
-    if not adb:
-        command.append("--no-platform-tools")
     if output_dir.strip():
         command.extend(["--output-dir", output_dir.strip()])
-    if not make_zip:
-        command.append("--no-zip")
     return command
 
 
 def build_release(args: argparse.Namespace) -> Path | None:
     from scripts import build_app, build_extension, build_packages
 
+    build_app.cleanup_residual_dirs()
     output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else DIST
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -329,6 +338,7 @@ def build_release(args: argparse.Namespace) -> Path | None:
             models=models_arg,
             output_dir=output_dir,
             bundle_platform_tools=not args.no_platform_tools,
+            include_source=not args.onefile,
         )
     finally:
         if staging is not None:
@@ -337,7 +347,6 @@ def build_release(args: argparse.Namespace) -> Path | None:
             shutil.rmtree(chromium_staging, ignore_errors=True)
 
     archive: Path | None = None
-    target = output_dir / (args.name + (".exe" if sys.platform == "win32" else ""))
     if args.no_zip:
         print("\n[release] 4/5 跳过压缩包")
     elif output.is_dir():
@@ -350,9 +359,12 @@ def build_release(args: argparse.Namespace) -> Path | None:
     if output.is_dir():
         print(f"[release] 应用目录：{output}（{_size_text(output)}）")
     else:
-        print(f"[release] 可执行文件：{target}（{_size_text(target)}）")
+        print(f"[release] 可执行文件：{output}（{_size_text(output)}）")
+        if output.is_file():
+            print(f"[release] EXE 链接：{output.as_uri()}")
     if archive is not None:
         print(f"[release] 发布压缩包：{archive}（{_size_text(archive)}）")
+        print(f"[release] ZIP 链接：{archive.as_uri()}")
     if staging is not None:
         print("[release] 临时模型目录已清理")
     return archive
