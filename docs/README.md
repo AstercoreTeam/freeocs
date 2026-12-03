@@ -1,12 +1,12 @@
-# FreeOCS 设计文档
+# llmFWL 设计文档
 
 > 状态：v0.2 设计基线（2026-11-16）
 >
-> 本文档集是 FreeOCS v1 的实现依据。代码实现与文档不一致时，以本文档集为准并同步修正文档。
+> 本文档集是 llmFWL v1 的实现依据。代码实现与文档不一致时，以本文档集为准并同步修正文档。
 
 ## 1. 项目是什么
 
-FreeOCS（Free Open Course Study）是一个本地优先、插件化的学习助手桌面应用：
+llmFWL 是一个本地优先、插件化的学习助手桌面应用：
 
 - 界面使用 **pywebview**（Linux：GTK + WebKit2；Windows：WebView2）。
 - 支持的应用以 **应用模块** 接入，模块之间互不依赖。
@@ -36,6 +36,8 @@ U校园 题型契约部分移植自 AGPL-3.0 兼容的 [UnipusAI-Helper](13-unip
 | [12-models.md](12-models.md) | 模型下载、目录结构、设置页对应关系、镜像与许可 | 用户/开发者 |
 | [13-unipus-merge.md](13-unipus-merge.md) | UnipusAI-Helper 合并范围、题型映射、归属与后续批次 | 开发者 |
 | [14-onboarding.md](14-onboarding.md) | 首次启动引导、系统检测、Chromium/模型下载流程 | 用户/开发者 |
+| [15-welearn.md](15-welearn.md) | WE Learn 练习页识别、答案数据回填与模型作答边界 | 模块开发者 |
+| [16-control-center.md](16-control-center.md) | 首页总控台、模块独立控制台窗口、日志分层与自动提交 | 前端/模块开发者 |
 | [09-decisions.md](09-decisions.md) | 关键架构决策记录（ADR） | 所有人 |
 
 建议阅读顺序：`README → 01 → 02 → 03 → 04 → 05/06 → mods → plugins → 08 → 10 → 11 → 12`。

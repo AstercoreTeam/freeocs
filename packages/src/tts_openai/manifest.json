@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "type": "plugin",
   "description": "调用 OpenAI 兼容 /audio/speech 生成 MP3/WAV。",
-  "author": "FreeOCS",
+  "author": "llmFWL",
   "license": "AGPL-3.0-only",
   "entry": "main:setup",
   "platform": "any",

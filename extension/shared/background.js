@@ -5,9 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-/* FreeOCS browser bridge - background service worker / event page. */
+/* llmFWL browser bridge - background service worker / event page. */
 const ext = globalThis.browser || globalThis.chrome;
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 const CLIENT_HEADER = "X-FreeOCS-Client";
 const CLIENT_VALUE = "browser-bridge";
 const DEFAULT_PORT = 8765;
@@ -46,7 +46,7 @@ async function loadConfig() {
     config.port = Number(stored.port) || DEFAULT_PORT;
     config.enabled = stored.enabled !== false;
   } catch (error) {
-    console.warn("[FreeOCS] storage unavailable", error);
+    console.warn("[llmFWL] storage unavailable", error);
   }
 }
 
@@ -109,6 +109,29 @@ async function sendToTab(tabId, message) {
     }
     return await ext.tabs.sendMessage(tabId, message);
   }
+}
+
+function captureTab(windowId) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (value, error) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve(value);
+    };
+    try {
+      const maybe = ext.tabs.captureVisibleTab(windowId, { format: "png" }, (data) => {
+        const error = ext.runtime.lastError;
+        done(data, error ? new Error(error.message || "截图失败") : null);
+      });
+      if (maybe && typeof maybe.then === "function") {
+        maybe.then((data) => done(data)).catch((error) => done(null, error));
+      }
+    } catch (error) {
+      done(null, error);
+    }
+  });
 }
 
 async function fetchAsBase64(url, options) {
@@ -206,6 +229,13 @@ async function dispatch(task) {
       method: args.method || "GET",
       headers: args.headers || {},
     });
+  }
+  if (action === "screenshot") {
+    const tab = await getTargetTab();
+    try { await ext.tabs.update(tab.id, { active: true }); } catch (error) { /* ignore */ }
+    await sleep(200);
+    const dataUrl = await captureTab(tab.windowId);
+    return { data_url: dataUrl, tab_id: tab.id };
   }
   if (action === "ping") {
     return { ok: true, version: VERSION };

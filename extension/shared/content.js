@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-/* FreeOCS content script: DOM bridge + trusted page-agent loader. */
+/* llmFWL content script: DOM bridge + trusted page-agent loader. */
 (() => {
   const ext = globalThis.browser || globalThis.chrome;
   const AGENT_TOKEN = `foc-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -185,7 +185,7 @@
       if (!response || !Array.isArray(response.agents)) return;
       for (const agent of response.agents) injectAgent(agent);
     } catch (error) {
-      console.warn("[FreeOCS] cannot load agents", error);
+      console.warn("[llmFWL] cannot load agents", error);
     }
   }
 

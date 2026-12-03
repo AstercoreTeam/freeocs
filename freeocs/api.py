@@ -317,9 +317,9 @@ class UiApi:
     def open_report_email(self) -> dict[str, Any]:
         try:
             email = "support@astercore.dpdns.org"
-            subject = quote("FreeOCS AI 报告提交")
+            subject = quote("llmFWL AI 报告提交")
             body = quote(
-                "请把 FreeOCS 生成的 AI 报告 zip 作为附件发送。\n\n"
+                "请把 llmFWL 生成的 AI 报告 zip 作为附件发送。\n\n"
                 "报告目录："
                 f"{self.app.paths.data_dir / 'package-data' / 'ucampus' / 'reports'}\n\n"
                 "请在邮件中简单描述页面和问题。"
@@ -497,7 +497,7 @@ class UiApi:
             result = windows[0].create_file_dialog(
                 webview.OPEN_DIALOG,
                 allow_multiple=False,
-                file_types=("FreeOCS 包 (*.focpkg;*.zip)", "所有文件 (*.*)"),
+                file_types=("llmFWL 包 (*.focpkg;*.zip)", "所有文件 (*.*)"),
             )
             if not result:
                 return self._ok(cancelled=True)
@@ -590,6 +590,24 @@ class UiApi:
             if self.app.modules is None:
                 raise ModuleError("模块系统未初始化")
             return self._ok(**self.app.modules.stop(str(module_id)))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def open_module_console(self, module_id: str) -> dict[str, Any]:
+        try:
+            return self._ok(**self.app.open_module_console(str(module_id)))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def list_module_consoles(self) -> dict[str, Any]:
+        try:
+            return self._ok(consoles=self.app.list_module_consoles())
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def close_module_console(self, module_id: str) -> dict[str, Any]:
+        try:
+            return self._ok(**self.app.close_module_console(str(module_id)))
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 

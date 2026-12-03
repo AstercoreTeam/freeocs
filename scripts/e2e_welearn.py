@@ -1,0 +1,323 @@
+# Copyright 2026 AstercoreTeam
+# Copyright 2026 qincnd <qincnd@qq.com>
+# Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""WE Learn page-agent end-to-end tests against local DOM fixtures.
+
+These tests do not touch the real course site: every page is served from a
+local fixture, and a stubbed ``__freeocs`` bridge returns deterministic
+answers.  They cover classic/AI courseware, matching, content-page skipping,
+auto submit/advance, listening transcript injection, KokoClone speaking and
+the floating panel/console page.
+
+Run with::
+
+    .venv\\Scripts\\python.exe scripts\\e2e_welearn.py
+
+Playwright and a Chromium/Edge browser are required (the same dependency as
+scripts/e2e_ucampus.py).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENT = ROOT / "packages" / "src" / "welearn" / "web" / "page-agent.js"
+CONSOLE = ROOT / "web" / "console.html"
+
+WAV_JS = r"""
+function wavB64(){const sr=16000,dur=0.6,n=Math.floor(sr*dur),buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
+const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);
+v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);
+v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+for(let i=0;i<n;i++){v.setInt16(44+i*2,Math.sin(2*Math.PI*440*i/sr)*12000,true);}
+let s='';const u=new Uint8Array(buf);for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s);}
+"""
+
+
+def poll_stub(*, active=True, auto_submit=False, auto_advance=True, extra=""):
+    active_js = "true" if active else "false"
+    advance_js = "true" if auto_advance else "false"
+    submit_js = "true" if auto_submit else "false"
+    return (
+        "window.__answers=[];window.__reqs=[];"
+        + extra
+        + "window.__freeocs={request:async(p,o)=>{window.__reqs.push(p.split('/').pop());"
+        + "if(p.endsWith('/poll')) return {active:"
+        + active_js
+        + ",lease:"
+        + active_js
+        + ",prefer_official_key:false,generic_fallback:true,auto_enter_task:false,"
+        + "auto_advance:"
+        + advance_js
+        + ",auto_speak:true,listening_asr:true,auto_submit:"
+        + submit_js
+        + ",fill_interval_ms:30,max_questions:10};"
+        + "if(p.endsWith('/transcribe-url')) return {text:'LISTENING TRANSCRIPT ABOUT ROBBIE'};"
+        + "if(p.endsWith('/tts')) return {audio_base64:wavB64(),mime:'audio/wav',ext:'wav',duration:0.6};"
+        + "if(p.endsWith('/answer')){window.__answers.push(o.body.question);"
+        + "const q=o.body.question||{};if(q.type==='fill'){const n=q.blanks||1;"
+        + "return {answers:Array.from({length:n},(_,i)=>'ans'+(i+1))};}"
+        + "return {answers:['B']};}return {ok:true};}};"
+    )
+
+
+def open_page(browser, name, html, stub, viewport=None):
+    page = browser.new_page(viewport=viewport or {"width": 1100, "height": 800})
+    page.add_init_script(stub)
+    page.route(
+        f"**/{name}",
+        lambda route, request, body=html: route.fulfill(
+            status=200, content_type="text/html; charset=utf-8", body=body
+        ),
+    )
+    page.goto(f"https://centercourseware.sflep.com/test/{name}")
+    page.wait_for_timeout(300)
+    page.add_script_tag(path=str(AGENT))
+    return page
+
+
+def case_cloze(browser):
+    html = """<html><body><div class="normal_filling"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p><p>Another sentence with a second blank here. <input type="text"></p></div></div></body></html>"""
+    page = open_page(browser, "cloze.html", html, poll_stub())
+    page.wait_for_timeout(3500)
+    values = page.evaluate("() => [...document.querySelectorAll('input[type=text]')].map(e=>e.value)")
+    page.close()
+    return values == ["ans1", "ans2"], values
+
+
+def case_choice(browser):
+    html = """<html><body><div class="subjective">
+    <div data-controltype="choice"><ul data-itemtype="options"><li>A. one</li><li>B. two</li></ul>
+    <div><span data-itemtype="stem">Choose two</span></div></div>
+    <div data-controltype="choice"><ul data-itemtype="options"><li>A. red</li><li>B. blue</li></ul>
+    <div><span data-itemtype="stem">Choose blue</span></div></div>
+    </div><script>
+    document.querySelectorAll('[data-itemtype=options] li').forEach(li=>li.addEventListener('click',()=>li.dataset.clicked='1'));
+    </script></body></html>"""
+    page = open_page(browser, "choice.html", html, poll_stub())
+    page.wait_for_timeout(4000)
+    clicked = page.evaluate("() => [...document.querySelectorAll('[data-itemtype=options] li')].map(e=>e.dataset.clicked||'')")
+    page.close()
+    return clicked == ["", "1", "", "1"], clicked
+
+
+def case_matching(browser):
+    html = """<html><body><div class="subjective">
+    <div class="matching_subject"><span data-itemtype="matching_click">?</span>
+      <span class="unittestresult"><input data-itemtype="input" data-solution="B" style="display:none"></span>
+      <span data-itemtype="sn">1.</span><span>statement one</span></div>
+    <div class="matching_subject"><span data-itemtype="matching_click">?</span>
+      <span class="unittestresult"><input data-itemtype="input" data-solution="C" style="display:none"></span>
+      <span data-itemtype="sn">2.</span><span>statement two</span></div>
+    </div><script>
+    document.querySelectorAll('[data-itemtype=matching_click]').forEach(btn=>btn.addEventListener('click',()=>{
+      document.querySelectorAll('.letters').forEach(x=>x.remove());
+      const box=document.createElement('div');box.className='letters';
+      ['A','B','C'].forEach(letter=>{const h=document.createElement('h5');h.textContent=letter;
+        h.onclick=()=>{btn.parentElement.querySelector('input').value=letter;box.remove();};box.appendChild(h);});
+      document.body.appendChild(box);
+    }));
+    </script></body></html>"""
+    page = open_page(browser, "matching.html", html, poll_stub())
+    page.wait_for_timeout(4500)
+    values = page.evaluate("() => [...document.querySelectorAll('.matching_subject input')].map(e=>e.value)")
+    page.close()
+    return values == ["B", "C"], values
+
+
+def case_word_skip(browser):
+    html = """<html><body><div class="subjective"><div class="word_card">infection</div>
+    <div class="word_card">insurance</div></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div></body></html>"""
+    page = open_page(browser, "word.html", html, poll_stub())
+    page.wait_for_timeout(6500)
+    data = page.evaluate("() => ({next:window.__next||0, answers:window.__answers.length})")
+    page.close()
+    return data == {"next": 1, "answers": 0}, data
+
+
+def case_submit_advance(browser):
+    html = """<html><body><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p></div>
+    <a class="cmd cmd_submit" onclick="window.__submitted=(window.__submitted||0)+1">Submit</a>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div></body></html>"""
+    page = open_page(browser, "submit.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(9000)
+    data = page.evaluate("() => ({submitted:window.__submitted||0,next:window.__next||0})")
+    page.close()
+    return data == {"submitted": 1, "next": 1}, data
+
+
+def case_submit_confirm(browser):
+    html = """<html><body><div class="normal_filling"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p></div></div>
+    <a class="cmd cmd_submit" id="submit">Submit</a>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>
+    document.getElementById('submit').addEventListener('click',()=>{
+      window.__submitted=(window.__submitted||0)+1;
+      const box=document.createElement('div');box.className='layui-layer-btn';
+      const yes=document.createElement('a');yes.textContent='是';yes.onclick=()=>{window.__yes=1;box.remove();};
+      const no=document.createElement('a');no.textContent='否';
+      box.append(yes,no);document.body.appendChild(box);
+    });
+    </script></body></html>"""
+    page = open_page(browser, "confirm.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(9000)
+    data = page.evaluate("() => ({submitted:window.__submitted||0,yes:window.__yes||0,next:window.__next||0})")
+    page.close()
+    return data == {"submitted": 1, "yes": 1, "next": 1}, data
+
+
+def case_media_not_skipped(browser):
+    html = """<html><body><div class="subjective"><video src="https://appcourse.sflep.com/test/movie.mp4"></video>
+    </div><div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div></body></html>"""
+    page = open_page(browser, "media.html", html, poll_stub())
+    page.wait_for_timeout(7000)
+    data = page.evaluate("() => ({next:window.__next||0, answers:window.__answers.length})")
+    page.close()
+    return data == {"next": 1, "answers": 0}, data
+
+
+def case_unfillable_skip(browser):
+    html = """<html><body><div class="normal_filling"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p></div></div>
+    <a class="cmd cmd_submit" id="submit">Submit</a>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>document.getElementById('submit').addEventListener('click',()=>window.__submitted=(window.__submitted||0)+1);</script>
+    </body></html>"""
+    stub = (
+        "window.__freeocs={request:async(p,o)=>{"
+        "if(p.endsWith('/poll')) return {active:true,lease:true,prefer_official_key:false,"
+        "generic_fallback:true,auto_enter_task:false,auto_advance:true,auto_speak:false,"
+        "listening_asr:false,auto_submit:true,fill_interval_ms:30,max_questions:5};"
+        "if(p.endsWith('/answer')) return {answers:[]};return {ok:true};}};"
+    )
+    page = open_page(browser, "unfillable.html", html, stub)
+    page.wait_for_timeout(6500)
+    data = page.evaluate("() => ({submitted:window.__submitted||0,next:window.__next||0})")
+    page.close()
+    return data == {"submitted": 0, "next": 1}, data
+
+
+def case_listening(browser):
+    html = """<html><body><div class="subjective"><video src="https://appcourse.sflep.com/test/movie.mp4"></video>
+    <div class="block_white"><p>Listen to the video and fill in the blank with the correct word. <input type="text"></p></div></div></body></html>"""
+    page = open_page(browser, "listening.html", html, poll_stub())
+    page.wait_for_timeout(5000)
+    data = page.evaluate("""() => ({value:document.querySelector('input').value,
+      material:(window.__answers[0]||{}).material||''})""")
+    page.close()
+    return data.get("value") == "ans1" and "LISTENING TRANSCRIPT" in data.get("material", ""), data
+
+
+def case_speaking(browser):
+    html = """<html><body><div class="subjective"><div class="block_white"><p>Describe your dream in English.</p></div>
+    <button class="record_voice">录制语音</button></div><script>
+    window.__size=0;let rec=null,chunks=[];
+    document.querySelector('.record_voice').onclick=async()=>{
+      if(rec){rec.stop();return;}
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      rec=new MediaRecorder(stream);chunks=[];
+      rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+      rec.onstop=()=>{window.__size=chunks.reduce((a,b)=>a+b.size,0);rec=null;};
+      rec.start();
+    };</script></body></html>"""
+    page = open_page(browser, "speaking.html", html, poll_stub(extra=WAV_JS))
+    page.wait_for_timeout(8000)
+    data = page.evaluate("() => ({size:window.__size||0, subjective:!!(window.__answers[0]||{}).subjective})")
+    page.close()
+    return data.get("size", 0) > 1000 and data.get("subjective") is True, data
+
+
+def case_panel_drag(browser):
+    html = """<html><body><div class="subjective"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p></div></div></body></html>"""
+    page = open_page(browser, "drag.html", html, poll_stub(active=False))
+    page.wait_for_timeout(1200)
+    head = page.evaluate("""() => { const r=document.querySelector('#freeocs-welearn-panel [data-role=head]').getBoundingClientRect();
+      return {x:r.left+r.width/2,y:r.top+r.height/2}; }""")
+    page.mouse.move(head["x"], head["y"])
+    page.mouse.down()
+    page.mouse.move(head["x"] - 160, head["y"] - 120, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    data = page.evaluate("""() => { const h=document.querySelector('#freeocs-welearn-panel');
+      return {left:h.style.left, top:h.style.top, saved:localStorage.getItem('freeocs:welearn:panelPosition')}; }""")
+    page.close()
+    return bool(data["left"]) and bool(data["saved"]), data
+
+
+def case_console(browser):
+    stub = """window.__saved=null;window.pywebview={api:{
+     get_module:async()=>({ok:true,module:{id:'welearn',name:'WE Learn',description:'test'}}),
+     get_settings_schema:async()=>({ok:true,sections:[{id:'welearn',title:'WE Learn',fields:[
+       {key:'auto_submit',type:'boolean',label:'自动提交',default:false},
+       {key:'fill_interval_ms',type:'integer',label:'填写间隔',default:600}]}]}),
+     get_settings_values:async()=>({ok:true,values:{welearn:{auto_submit:true,fill_interval_ms:700},ui:{theme:'dark'}}}),
+     get_module_state:async()=>({ok:true,state:{running:true,message:'已连接',stats:{filled:3}}}),
+     get_events:async()=>({ok:true,events:[{seq:1,ts:new Date().toISOString(),package:'welearn',level:'info',message:'测试日志'}],last_seq:1}),
+     module_start:async()=>({ok:true}),module_stop:async()=>({ok:true}),
+     close_module_console:async()=>({ok:true}),
+     save_settings:async(s,v)=>{window.__saved={s,v};return {ok:true};}
+    }};"""
+    page = browser.new_page(viewport={"width": 1100, "height": 800})
+    page.add_init_script(stub)
+    page.goto(CONSOLE.as_uri() + "?module=welearn")
+    page.wait_for_timeout(1200)
+    data = page.evaluate("""() => ({name:document.querySelector('#console-name').textContent,
+      auto:document.querySelector('[data-key=auto_submit]').checked,
+      logs:document.querySelectorAll('.console-log-row').length,
+      theme:document.documentElement.dataset.theme})""")
+    page.close()
+    return data.get("name") == "WE Learn" and data.get("auto") is True and data.get("logs") == 1, data
+
+
+CASES = [
+    ("ET 课件回填", None),  # covered by welearn_smoke.py separately
+    ("AI 填空", case_cloze),
+    ("AI 选择", case_choice),
+    ("AI 匹配", case_matching),
+    ("单词内容页跳过", case_word_skip),
+    ("无法填写题目跳过", case_unfillable_skip),
+    ("自动提交并下一节", case_submit_advance),
+    ("自动提交确认“是”", case_submit_confirm),
+    ("无题视频页也跳过", case_media_not_skipped),
+    ("听力转写材料", case_listening),
+    ("口语 TTS 录音", case_speaking),
+    ("悬浮窗拖动", case_panel_drag),
+    ("模块控制台", case_console),
+]
+
+
+def main() -> int:
+    failures = []
+    with sync_playwright() as playwright:
+        channel = "msedge" if sys.platform == "win32" else None
+        browser = playwright.chromium.launch(channel=channel, headless=True)
+        for name, fn in CASES:
+            if fn is None:
+                continue
+            try:
+                ok, detail = fn(browser)
+            except Exception as exc:  # noqa: BLE001
+                ok, detail = False, f"exception: {exc}"
+            print(("PASS" if ok else "FAIL"), name, json.dumps(detail, ensure_ascii=False)[:300])
+            if not ok:
+                failures.append(name)
+        browser.close()
+    print("FAILED:", failures if failures else "none")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

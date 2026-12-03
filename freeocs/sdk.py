@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Public SDK for FreeOCS packages.
+"""Public SDK for llmFWL packages.
 
 Only this module is stable across ``api_version`` 1.  Packages import types,
 protocols, the base ``Module`` class and ``PackageContext`` from here.
@@ -235,10 +235,15 @@ class AdbManager(Protocol):
 
 
 class ScopedSettings:
-    """Read-only view of a package's settings (``packages.<id>``)."""
+    """View of a package's settings (``packages.<id>``)."""
 
-    def __init__(self, getter: Callable[[], dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        getter: Callable[[], dict[str, Any]],
+        setter: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> None:
         self._getter = getter
+        self._setter = setter
 
     def all(self) -> dict[str, Any]:
         return dict(self._getter())
@@ -248,6 +253,13 @@ class ScopedSettings:
 
     def has(self, key: str) -> bool:
         return key in self._getter()
+
+    def set(self, key: str, value: Any) -> None:
+        if self._setter is None:
+            raise RuntimeError("当前设置不可写入")
+        values = self.all()
+        values[key] = value
+        self._setter(values)
 
 
 class CoreSettings:

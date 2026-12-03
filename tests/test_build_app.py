@@ -28,9 +28,9 @@ def test_windows_build_does_not_collect_gtk(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
     monkeypatch.setattr(build_app, "resolve_platform_tools", lambda _explicit=None: None)
 
-    output = build_app.build(onefile=False, clean=False, name="FreeOCS")
+    output = build_app.build(onefile=False, clean=False, name="llmFWL")
 
-    assert output == build_app.ROOT / "dist" / "FreeOCS"
+    assert output == build_app.ROOT / "dist" / "llmFWL"
     assert "--hidden-import=webview.platforms.gtk" not in commands[0]
     assert "--hidden-import=gi" not in commands[0]
     assert "--collect-submodules=webview" in commands[0]
@@ -47,7 +47,7 @@ def test_linux_build_collects_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
     monkeypatch.setattr(build_app, "resolve_platform_tools", lambda _explicit=None: None)
 
-    build_app.build(onefile=False, clean=False, name="FreeOCS")
+    build_app.build(onefile=False, clean=False, name="llmFWL")
 
     assert "--hidden-import=webview.platforms.gtk" in commands[0]
     assert "--hidden-import=gi.repository.WebKit2" in commands[0]
@@ -55,7 +55,7 @@ def test_linux_build_collects_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_windows_target_option_is_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(build_app.sys, "platform", "win32")
-    monkeypatch.setattr(build_app, "build", lambda **_: Path("FreeOCS.exe"))
+    monkeypatch.setattr(build_app, "build", lambda **_: Path("llmFWL.exe"))
 
     assert build_app.main(["--windows"]) == 0
 
@@ -119,7 +119,7 @@ def test_build_adds_bundled_platform_tools(
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
     monkeypatch.setattr(build_app, "TOOLS_STAGE", tmp_path / "stage")
 
-    build_app.build(onefile=False, clean=False, name="FreeOCS", platform_tools=source)
+    build_app.build(onefile=False, clean=False, name="llmFWL", platform_tools=source)
 
     add_data = [command for command in commands[0] if "stage" in command]
     assert any(value.endswith(";tools") for value in add_data)
@@ -144,7 +144,7 @@ def test_build_can_skip_platform_tools(
     build_app.build(
         onefile=False,
         clean=False,
-        name="FreeOCS",
+        name="llmFWL",
         platform_tools=source,
         bundle_platform_tools=False,
     )
@@ -156,13 +156,13 @@ def test_package_onedir_creates_zip(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(build_app, "ROOT", tmp_path)
-    build = tmp_path / "dist" / "FreeOCS"
+    build = tmp_path / "dist" / "llmFWL"
     build.mkdir(parents=True)
-    (build / "FreeOCS.exe").write_bytes(b"exe")
+    (build / "llmFWL.exe").write_bytes(b"exe")
 
-    archive = build_app.package_onedir("FreeOCS", "zip")
+    archive = build_app.package_onedir("llmFWL", "zip")
 
-    assert archive == tmp_path / "dist" / "FreeOCS.zip"
+    assert archive == tmp_path / "dist" / "llmFWL.zip"
     assert archive.is_file()
     output = capsys.readouterr().out
     assert "ZIP 链接" in output

@@ -28,10 +28,10 @@
 
 ## 合成方式
 
-FreeOCS 不把 torch 装进主程序，而是：
+llmFWL 不把 torch 装进主程序，而是：
 
 ```text
-FreeOCS TTS 能力
+llmFWL TTS 能力
   → 写请求 JSON（文本、语言、参考音频、输出路径）
   → 调用 KokoClone Python 的 core.cloner.KokoClone
   → 读取生成的 WAV

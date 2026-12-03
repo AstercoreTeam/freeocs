@@ -76,7 +76,7 @@ zip 根目录直接放 `manifest.json`，不要多套一层目录。
   "version": "1.0.0",
   "type": "module",
   "description": "U校园网页自动学习：识别题目、听力转写、作答与回填，不自动提交。",
-  "author": "FreeOCS",
+  "author": "llmFWL",
   "license": "AGPL-3.0-only",
   "homepage": "",
   "icon": "icon.png",
@@ -120,7 +120,7 @@ zip 根目录直接放 `manifest.json`，不要多套一层目录。
   "version": "1.0.0",
   "type": "plugin",
   "description": "使用操作系统自带 TTS 引擎生成 WAV，离线可用。",
-  "author": "FreeOCS",
+  "author": "llmFWL",
   "license": "AGPL-3.0-only",
   "entry": "main:setup",
   "platform": "any",
@@ -174,7 +174,7 @@ zip 根目录直接放 `manifest.json`，不要多套一层目录。
 | `optional_requires` | string[] | 否 | 可选能力；缺失不阻止加载，但运行时应处理 |
 | `provides` | object | 否 | 能力 ID → `{version,title,description}`；运行时必须实际注册 |
 | `dependencies` | string[] | 否 | PEP 508 Python 依赖；安装时展示，不自动静默安装 |
-| `min_app_version` | string | 否 | 最低 FreeOCS 版本 |
+| `min_app_version` | string | 否 | 最低 llmFWL 版本 |
 | `web.allowed_hosts` | string[] | 否 | 页面 Agent 允许的站点；用于本地 API 的 Origin 校验，支持 `*` 前缀 |
 | `page_agents` | object[] | 否 | 页面 Agent 列表（仅 module/bundle） |
 | `panels` | object[] | 否 | 模块面板列表（仅 module/bundle） |

@@ -10,20 +10,21 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FreeOCS - 学习助手</title>
+  <title>llmFWL - 学习助手</title>
+  <link rel="icon" type="image/x-icon" href="favicon.ico">
   <link rel="stylesheet" href="vendor/layui/css/layui.css">
-  <link rel="stylesheet" href="css/theme.css">
-  <link rel="stylesheet" href="css/app.css">
-  <link rel="stylesheet" href="css/onboarding.css">
+  <link rel="stylesheet" href="css/theme.css?v=20261202-7">
+  <link rel="stylesheet" href="css/app.css?v=20261202-7">
+  <link rel="stylesheet" href="css/onboarding.css?v=20261202-7">
 </head>
 <body>
 <div class="focs-app">
   <header class="focs-header">
     <div class="focs-brand">
-      <div class="focs-logo">F</div>
+      <img class="focs-logo" src="assets/logo.png" width="34" height="34" alt="llmFWL">
       <div class="focs-brand-text">
-        <strong>FreeOCS</strong>
-        <small>本地学习助手</small>
+        <strong>llmFWL</strong>
+        <small>老实刷课，很枯燥吧</small>
       </div>
     </div>
 
@@ -50,16 +51,13 @@
 
 <div class="license-gate" id="license-gate" hidden>
   <div class="license-card" role="dialog" aria-modal="true" aria-labelledby="license-title">
-    <h2 id="license-title">欢迎使用 FreeOCS</h2>
-    <p>欢迎使用FreeOCS,本软件旨在让学生自主分配学习时间，请勿因为本软件荒废学业，进入软件视为您同意AGPLv3协议。</p>
-    <p class="license-link-row">
-      <a href="https://spdx.org/licenses/AGPL-3.0-only.html" target="_blank" rel="noreferrer">
-        GNU Affero General Public License v3.0 only（AGPL-3.0-only）
-      </a>
-    </p>
+    <img class="license-art" src="assets/onboarding-hero.jpg" alt="">
+    <h2 id="license-title">欢迎使用 llmFWL</h2>
+    <p>本程序免费开源，用于减少重复的网页操作。使用前请先阅读
+      <button class="link-btn" id="license-open-doc" type="button">《用户许可协议》</button>。</p>
     <label class="license-agree">
       <input type="checkbox" id="license-check" autocomplete="off">
-      <span>我已阅读并同意 AGPL-3.0-only 许可协议</span>
+      <span>我已阅读并同意《用户许可协议》</span>
     </label>
     <div class="license-actions">
       <button class="btn" type="button" id="license-decline">不同意并退出</button>
@@ -70,6 +68,45 @@
       qincnd &lt;qincnd@qq.com&gt;<br>
       XueZicheng &lt;xuezicheng842@outlook.com&gt;
     </p>
+  </div>
+
+  <div class="license-doc" id="license-doc" hidden>
+    <div class="license-doc-inner" role="dialog" aria-modal="true" aria-labelledby="license-doc-title">
+      <header class="license-doc-head">
+        <div>
+          <h2 id="license-doc-title">用户许可协议</h2>
+          <p class="license-doc-sub">2026-12 版 · 使用本程序即表示你已完整阅读并接受以下条款</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="license-doc-close" type="button">返回</button>
+      </header>
+      <div class="license-doc-content">
+        <section>
+          <h3>一、禁止用于荒废学业</h3>
+          <p>llmFWL 是学习辅助工具，用来减少播放、听写、刷题这类重复操作。请保证你仍在正常参与课程学习，不得用本程序替考、代刷学分，也不得以其他方式规避学校要求的实质性学习过程。因使用本程序导致的成绩、学分或学籍问题，由使用者自行承担。</p>
+        </section>
+        <section>
+          <h3>二、禁止将本程序拿去卖钱</h3>
+          <p>本程序以 AGPL-3.0-only 免费发布，任何人不得将本程序或其修改版作为付费商品出售、捆绑销售，或以“代刷服务”等名义收费；也不得删除版权声明后冒充原创发布。分发修改版时同样必须开源并保留本协议。</p>
+        </section>
+        <section>
+          <h3>三、出任何问题概不负责</h3>
+          <p>本程序按“现状”提供，不附带任何明示或默示的担保。因使用或无法使用本程序造成的账号封禁、成绩异常、数据丢失、设备损坏或其他任何直接、间接损失，作者与贡献者均不承担责任。请自行评估风险并做好备份。</p>
+        </section>
+        <section>
+          <h3>四、遵守你所在高校的校规校纪</h3>
+          <p>各高校对在线课程、作业和考试的规定并不相同。使用前请自行确认学校的具体要求，包括是否允许使用自动化工具、是否允许代刷、作业与考试的提交规范等。本程序不构成任何合规承诺。</p>
+        </section>
+        <section>
+          <h3>五、开源协议</h3>
+          <p>本程序以 GNU Affero General Public License v3.0 only（AGPL-3.0-only）发布。你可以自由使用、修改和再分发，但分发时必须提供完整源代码并保留相同许可。完整协议文本见随附的 LICENSE 文件，或访问
+            <a href="https://spdx.org/licenses/AGPL-3.0-only.html" target="_blank" rel="noreferrer">spdx.org/licenses/AGPL-3.0-only.html</a>。</p>
+        </section>
+      </div>
+      <footer class="license-doc-foot">
+        <button class="btn" id="license-doc-back" type="button">返回</button>
+        <button class="btn btn-primary" id="license-doc-agree" type="button">我已阅读并同意</button>
+      </footer>
+    </div>
   </div>
 </div>
 
@@ -83,7 +120,7 @@
 <script src="js/components.js?v=20261125-1"></script>
 <script src="js/settings.js?v=20261125-1"></script>
 <script src="js/module.js?v=20261125-1"></script>
-<script src="js/onboarding.js?v=20261125-1"></script>
-<script src="js/app.js?v=20261128-4"></script>
+<script src="js/onboarding.js?v=20261202-3"></script>
+<script src="js/app.js?v=20261202-10"></script>
 </body>
 </html>

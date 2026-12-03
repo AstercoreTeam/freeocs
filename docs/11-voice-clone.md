@@ -26,7 +26,7 @@
 
 ## 运行方式
 
-FreeOCS 不把 torch/Kokoro/Kanade 装进主程序，而是：
+llmFWL 不把 torch/Kokoro/Kanade 装进主程序，而是：
 
 ```text
 TTS 能力

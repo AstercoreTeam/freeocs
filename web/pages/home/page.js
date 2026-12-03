@@ -107,10 +107,21 @@
         <div class="home-section-head">
           <div>
             <h2 class="card-title">1. 选择要执行的网页</h2>
-            <p class="card-subtitle">选择后展开常用配置；详细选项在模块详情和设置页。</p>
+            <p class="card-subtitle">选择后展开常用配置；模块专属设置和详细日志在对应的控制台窗口。</p>
           </div>
         </div>
         <div class="home-site-grid" id="home-site-grid"></div>
+      </section>
+
+      <section class="card home-section">
+        <div class="home-section-head">
+          <div>
+            <h2 class="card-title">2. 模块任务</h2>
+            <p class="card-subtitle">多个模块可以同时运行；每个模块都能单独打开控制台窗口。</p>
+          </div>
+          <button class="btn btn-sm" data-action="refresh-tasks">刷新状态</button>
+        </div>
+        <div class="home-task-list" data-role="module-tasks"></div>
       </section>
 
       <div id="home-flow"></div>
@@ -119,7 +130,7 @@
         <div class="home-section-head">
           <div>
             <h2 class="card-title">模型配置</h2>
-            <p class="card-subtitle">云端 API 与本地 Ollama 共用 FreeOCS 的模型接口。</p>
+            <p class="card-subtitle">云端 API 与本地 Ollama 共用 llmFWL 的模型接口。</p>
           </div>
           <button class="btn btn-sm" data-action="llm-models">下载本地模型</button>
         </div>
@@ -180,7 +191,7 @@
         </section>
         <section class="card home-section">
           <div class="home-section-head">
-            <h2 class="card-title">操作日志</h2>
+            <h2 class="card-title">全局运行日志</h2>
             <button class="btn btn-sm" data-action="logs">查看全部</button>
           </div>
           <ol class="home-log-list" data-role="logs" aria-live="polite"></ol>
@@ -192,6 +203,7 @@
     const statusRoot = target.querySelector('[data-role="status"]');
     const usageRoot = target.querySelector('[data-role="usage"]');
     const logsRoot = target.querySelector('[data-role="logs"]');
+    const tasksRoot = target.querySelector('[data-role="module-tasks"]');
 
     function siteById(siteId) {
       return sites.find((item) => item.id === siteId) || null;
@@ -208,9 +220,11 @@
     }
 
     function needsTts(module) {
-      return Boolean(
-        module && Array.isArray(module.requires) && module.requires.includes("media.tts")
-      );
+      if (!module) return false;
+      const dependencies = []
+        .concat(Array.isArray(module.requires) ? module.requires : [])
+        .concat(Array.isArray(module.optional_requires) ? module.optional_requires : []);
+      return dependencies.includes("media.tts");
     }
 
     const QUICK_SETTING_KEYS = [
@@ -261,7 +275,8 @@
           ].join("");
           return `
             <button type="button" class="home-site-card ${selected ? "is-selected" : ""}"
-              data-site="${UI.escapeHtml(site.id)}" aria-pressed="${selected ? "true" : "false"}">
+              data-site="${UI.escapeHtml(site.id)}" aria-pressed="${selected ? "true" : "false"}"
+              title="单击选择，双击打开模块控制台">
               <span class="home-site-name">${UI.escapeHtml(site.name)}</span>
               <span class="home-site-desc">${UI.escapeHtml(site.description || "")}</span>
               <span class="home-site-meta">
@@ -282,6 +297,10 @@
           writeSelectedSite(siteId);
           renderSites();
           renderFlow();
+        });
+        button.addEventListener("dblclick", () => {
+          const site = siteById(button.dataset.site);
+          if (site) void openConsole(siteModuleId(site));
         });
       });
     }
@@ -315,7 +334,7 @@
     function renderLogs() {
       const recent = events.slice()
         .sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0))
-        .slice(0, 8);
+        .slice(0, 50);
       logsRoot.innerHTML = recent.length ? recent.map((event) => {
         const level = ["error", "warn", "warning", "debug"].includes(event.level)
           ? event.level
@@ -324,10 +343,63 @@
           <li class="home-log-row">
             <time>${UI.escapeHtml(UI.formatDateTime(event.ts))}</time>
             <span class="home-log-level level-${level}">${UI.escapeHtml(event.level || "info")}</span>
-            <span class="home-log-source">${UI.escapeHtml(event.package || event.type || "FreeOCS")}</span>
+            <span class="home-log-source">${UI.escapeHtml(event.package || event.type || "llmFWL")}</span>
             <span class="home-log-message">${UI.escapeHtml(event.message || "")}</span>
           </li>`;
       }).join("") : '<li class="form-help">暂无操作日志。</li>';
+    }
+
+    function renderModuleTasks() {
+      if (!tasksRoot) return;
+      const modules = (home.modules && home.modules.items) || [];
+      tasksRoot.innerHTML = modules.length
+        ? modules.map((module) => {
+          const state = module.state || {};
+          const running = Boolean(state.running);
+          return `
+            <article class="home-task" data-task-module="${UI.escapeHtml(module.id)}">
+              <div class="home-task-main">
+                <strong>${UI.escapeHtml(module.name || module.id)}</strong>
+                <span class="home-task-state ${running ? "is-running" : ""}">
+                  ${UI.escapeHtml(statusLabel(state))}
+                </span>
+              </div>
+              <p class="home-task-message">${UI.escapeHtml(state.message || module.description || "等待开始")}</p>
+              <div class="home-task-actions">
+                <button class="btn btn-sm" data-task-action="start" ${running || module.available === false ? "disabled" : ""}>开始</button>
+                <button class="btn btn-sm" data-task-action="stop" ${running ? "" : "disabled"}>停止</button>
+                <button class="btn btn-sm btn-primary" data-task-action="console">控制台</button>
+              </div>
+            </article>`;
+        }).join("")
+        : '<p class="form-help">暂无已加载的模块。</p>';
+    }
+
+    if (tasksRoot) {
+      tasksRoot.addEventListener("click", async (event) => {
+        const button = event.target.closest("[data-task-action]");
+        if (!button) return;
+        const moduleCard = button.closest("[data-task-module]");
+        const moduleId = moduleCard && moduleCard.dataset.taskModule;
+        if (!moduleId) return;
+        const action = button.dataset.taskAction;
+        button.disabled = true;
+        try {
+          if (action === "start") await API.must("module_start", moduleId);
+          else if (action === "stop") await API.must("module_stop", moduleId);
+          else if (action === "console") {
+            const result = await API.must("open_module_console", moduleId);
+            UI.toast(result.focused ? "已切换到模块控制台" : "已打开模块控制台", "success");
+            button.disabled = false;
+            return;
+          }
+          await refreshHome();
+        } catch (error) {
+          UI.toast(error.message || "操作失败", "error", 6000);
+        } finally {
+          button.disabled = false;
+        }
+      });
     }
 
     function updateSiteStates() {
@@ -597,13 +669,14 @@
         <section class="card home-section">
           <div class="home-flow-head">
             <div>
-              <h2 class="card-title">2. ${UI.escapeHtml(site.name)} 操作</h2>
+              <h2 class="card-title">3. ${UI.escapeHtml(site.name)} 操作</h2>
               <p class="card-subtitle">${UI.escapeHtml((module && module.description) || site.description || "")}</p>
             </div>
             <div class="home-flow-actions">
               <button class="btn btn-primary" data-action="launch">打开 ${UI.escapeHtml(site.name)}</button>
               <button class="btn" data-action="start" ${!module || module.available === false || state.running ? "disabled" : ""}>启动模块</button>
               <button class="btn" data-action="stop" ${!module || !state.running ? "disabled" : ""}>停止</button>
+              <button class="btn btn-sm btn-primary" data-action="console" ${module ? "" : "disabled"}>打开控制台</button>
               <button class="btn btn-sm" data-action="details" ${module ? "" : "disabled"}>模块详情</button>
               <button class="btn btn-sm btn-ghost" data-action="module-settings" ${module ? "" : "disabled"}>更多配置</button>
             </div>
@@ -635,6 +708,16 @@
         values = result.values || {};
       } catch (error) {
         UI.toast(error.message || "无法刷新设置", "error");
+      }
+    }
+
+    async function openConsole(moduleId) {
+      if (!moduleId) return;
+      try {
+        const result = await API.must("open_module_console", moduleId);
+        UI.toast(result.focused ? "已切换到模块控制台" : "已打开模块控制台", "success");
+      } catch (error) {
+        UI.toast(error.message || "无法打开模块控制台", "error", 6000);
       }
     }
 
@@ -679,6 +762,11 @@
           updateFlowState();
         }
       });
+
+      const consoleButton = flow.querySelector('[data-action="console"]');
+      if (consoleButton) {
+        consoleButton.addEventListener("click", () => void openConsole(siteModuleId(site)));
+      }
 
       const details = flow.querySelector('[data-action="details"]');
       if (details) {
@@ -901,10 +989,11 @@
         if (latestEvents.length) {
           const bySeq = new Map(events.map((item) => [item.seq, item]));
           latestEvents.forEach((item) => bySeq.set(item.seq, item));
-          events = Array.from(bySeq.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-30);
+          events = Array.from(bySeq.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-200);
           renderLogs();
         }
         updateSiteStates();
+        renderModuleTasks();
         renderStatusCards();
         renderUsage();
       } catch (error) {
@@ -918,16 +1007,19 @@
       for (const item of incoming) {
         if (!seqs.has(item.seq)) events.push(item);
       }
-      events = events.slice(-30);
+      events = events.slice(-200);
       renderLogs();
     }
 
     target.querySelector('[data-action="guide"]').addEventListener("click", () => App.navigate("guide"));
     target.querySelector('[data-action="usage-settings"]').addEventListener("click", () => App.navigate("settings", { section: "usage" }));
+    const refreshTasks = target.querySelector('[data-action="refresh-tasks"]');
+    if (refreshTasks) refreshTasks.addEventListener("click", () => void refreshHome());
     target.querySelector('[data-action="refresh"]').addEventListener("click", () => void refreshHome());
     target.querySelector('[data-action="logs"]').addEventListener("click", () => App.navigate("logs"));
 
     renderSites();
+    renderModuleTasks();
     renderFlow();
     setupLlm();
     renderStatusCards();

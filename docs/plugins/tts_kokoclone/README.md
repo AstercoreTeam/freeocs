@@ -31,7 +31,7 @@ media.tts
 ## 流程
 
 ```text
-FreeOCS
+llmFWL
   → 校验参考音频和模型文件
   → 内置依赖直接加载 Kokoro + Kanade
   → 用参考音频克隆音色

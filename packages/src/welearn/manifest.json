@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "id": "welearn",
+  "name": "WE Learn",
+  "version": "0.2.7",
+  "type": "module",
+  "description": "WE Learn 随行课堂适配：目录自动进入任务；经典课件按答案数据回填，AI 课件用模型回填选择、判断、填空、问答与匹配；听力用 faster-whisper 转写，口语用 KokoClone 合成，连线题用虚拟鼠标。",
+  "author": "llmFWL",
+  "license": "AGPL-3.0-only",
+  "entry": "main:setup",
+  "platform": "web",
+  "requires": [
+    "llm.chat",
+    "web.bridge"
+  ],
+  "optional_requires": [
+    "media.asr",
+    "media.tts"
+  ],
+  "provides": {},
+  "dependencies": [],
+  "min_app_version": "0.2.0",
+  "web": {
+    "allowed_hosts": [
+      "sflep.com",
+      "*.sflep.com"
+    ]
+  },
+  "page_agents": [
+    {
+      "id": "welearn",
+      "matches": [
+        "*://welearn.sflep.com/*",
+        "*://course.sflep.com/*",
+        "*://wetest.sflep.com/*",
+        "*://centercourseware.sflep.com/*"
+      ],
+      "entry": "web/page-agent.js"
+    }
+  ],
+  "panels": [
+    {
+      "id": "welearn_console",
+      "title": "WE Learn 状态",
+      "entry": "web/panel.js",
+      "styles": [
+        "web/panel.css"
+      ],
+      "order": 100
+    }
+  ],
+  "settings": [
+    {
+      "id": "welearn",
+      "title": "WE Learn",
+      "order": 330,
+      "fields": [
+        {
+          "key": "auto_enter_task",
+          "type": "boolean",
+          "label": "从目录自动进入未完成任务",
+          "default": true,
+          "help": "在课程目录页点“开始”后，自动打开第一个未完成的任务；关闭后只在面板提示下一个任务。"
+        },
+        {
+          "key": "auto_submit",
+          "type": "boolean",
+          "label": "自动提交",
+          "default": false,
+          "help": "默认关闭；勾选后答完直接点击提交，不再弹确认。请确认勾选风险。"
+        },
+        {
+          "key": "auto_advance",
+          "type": "boolean",
+          "label": "提交后自动进入下一节",
+          "default": true,
+          "help": "自动提交成功后点击课件里的“下节”，继续下一个任务；没有“下节”时保持当前页。"
+        },
+        {
+          "key": "prefer_official_key",
+          "type": "boolean",
+          "label": "优先使用课程答案数据",
+          "default": true,
+          "help": "从课程课件自带的答案数据文件读取标答；关闭后只用模型作答。"
+        },
+        {
+          "key": "fill_interval_ms",
+          "type": "integer",
+          "label": "填写间隔（毫秒）",
+          "default": 600,
+          "min": 100,
+          "max": 5000,
+          "step": 100
+        },
+        {
+          "key": "answer_timeout",
+          "type": "number",
+          "label": "模型答题超时（秒）",
+          "default": 180,
+          "min": 10,
+          "max": 900,
+          "step": 10
+        },
+        {
+          "key": "answer_temperature",
+          "type": "number",
+          "label": "模型温度",
+          "default": 0.2,
+          "min": 0,
+          "max": 1,
+          "step": 0.1
+        },
+        {
+          "key": "max_questions",
+          "type": "integer",
+          "label": "每次最多处理题数",
+          "default": 120,
+          "min": 1,
+          "max": 500,
+          "step": 1
+        },
+        {
+          "key": "subjective_rewrite",
+          "type": "boolean",
+          "label": "主观题改写并压缩",
+          "default": true,
+          "help": "问答、翻译、写作和口语稿不照抄标答，用学生口吻改写；过长答案压缩，允许少量不影响理解的小瑕疵。"
+        },
+        {
+          "key": "subjective_max_words",
+          "type": "integer",
+          "label": "主观题最长词数",
+          "default": 120,
+          "min": 30,
+          "max": 400,
+          "step": 10
+        },
+        {
+          "key": "generic_fallback",
+          "type": "boolean",
+          "label": "无标答时让模型作答",
+          "default": true,
+          "help": "课程没有答案数据时，用模型根据页面文字作答；听力题可能因缺少音频而无法保证正确。"
+        },
+        {
+          "key": "listening_asr",
+          "type": "boolean",
+          "label": "听力题自动转写音频",
+          "default": true,
+          "help": "把课件里的视频/音频下载后交给语音转写（与 U校园 相同的 faster-whisper 模型），转写文本作为答题材料。"
+        },
+        {
+          "key": "asr_language",
+          "type": "text",
+          "label": "转写语言",
+          "default": "",
+          "placeholder": "留空自动检测；例如 en"
+        },
+        {
+          "key": "transcribe_timeout",
+          "type": "number",
+          "label": "转写下载超时（秒）",
+          "default": 600,
+          "min": 30,
+          "max": 1800,
+          "step": 30
+        },
+        {
+          "key": "auto_speak",
+          "type": "boolean",
+          "label": "口语题自动合成并录音",
+          "default": true,
+          "help": "用 KokoClone 合成语音，替换浏览器麦克风输入后完成网页录音控件。仅对网页可录音的题目生效；提示用 APP 的题目无法处理。"
+        },
+        {
+          "key": "tts_voice",
+          "type": "text",
+          "label": "口语合成 voice",
+          "default": "",
+          "placeholder": "留空使用全局 TTS 默认"
+        },
+        {
+          "key": "tts_format",
+          "type": "select",
+          "label": "口语合成格式",
+          "default": "mp3",
+          "options": [
+            {
+              "value": "mp3",
+              "label": "MP3"
+            },
+            {
+              "value": "wav",
+              "label": "WAV"
+            }
+          ]
+        },
+        {
+          "key": "log_questions",
+          "type": "boolean",
+          "label": "把题干写入日志",
+          "default": false
+        }
+      ]
+    }
+  ]
+}

@@ -20,6 +20,13 @@
       </div>`).join("");
   }
 
+  function heroBanner() {
+    return `
+      <figure class="brand-hero brand-hero-page">
+        <img src="assets/onboarding-hero.jpg" alt="">
+      </figure>`;
+  }
+
   function renderGuide(root, data, bridge, devices) {
     const browsers = data.browsers || [];
     const modules = data.modules || [];
@@ -42,6 +49,8 @@
           <button class="btn btn-sm" id="guide-refresh">刷新状态</button>
         </div>
       </div>
+
+      ${heroBanner()}
 
       <div class="grid grid-3">
         <div class="card stat-card">
@@ -91,7 +100,7 @@
           <div class="card">
             <h3 class="card-title">Firefox</h3>
             <div class="card-subtitle">Firefox 使用临时加载，浏览器重启后需重新加载。</div>
-            <div class="form-help">如果 Firefox 是 snap 版，扩展目录必须在非隐藏路径（本程序默认 <span class="mono">~/FreeOCS/extensions</span>）；放在 <span class="mono">~/.local/...</span> 会导致 background.js 加载失败。</div>
+            <div class="form-help">如果 Firefox 是 snap 版，扩展目录必须在非隐藏路径（本程序默认 <span class="mono">~/llmFWL/extensions</span>）；放在 <span class="mono">~/.local/...</span> 会导致 background.js 加载失败。</div>
             ${steps([
               { title: "打开扩展目录", text: "点击下方“打开 Firefox 扩展目录”。", code: data.firefox_dir || "" },
               { title: "进入调试页", text: "在地址栏打开 about:debugging#/runtime/this-firefox。" },
@@ -173,7 +182,7 @@
       <div class="tab-panel" data-panel="llm">
         <div class="card">
           <h3 class="card-title">配置全局文本模型</h3>
-          <p class="form-help">FreeOCS 默认只有一套文本模型配置，供答题、总结等场景使用。支持任意 OpenAI 兼容的 <code>/chat/completions</code> 服务。</p>
+          <p class="form-help">llmFWL 默认只有一套文本模型配置，供答题、总结等场景使用。支持任意 OpenAI 兼容的 <code>/chat/completions</code> 服务。</p>
           ${steps([
             { title: "填写 API 地址", text: "例如 https://api.deepseek.com 或 https://api.openai.com/v1。", code: "https://api.deepseek.com" },
             { title: "填写 API Key", text: "在设置 → 大模型中填写，保存后只显示“已配置”。" },

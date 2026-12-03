@@ -1,8 +1,8 @@
 # 贡献指南
 
-感谢你愿意为 FreeOCS 做出贡献。
+感谢你愿意为 llmFWL 做出贡献。
 
-FreeOCS 是一个本地优先、插件化的学习助手。提交代码、文档、测试或插件包前，请先阅读本指南。
+llmFWL 是一个本地优先、插件化的学习助手。提交代码、文档、测试或插件包前，请先阅读本指南。
 
 ## 许可
 
@@ -24,7 +24,7 @@ FreeOCS 是一个本地优先、插件化的学习助手。提交代码、文档
 - `uv` 管理虚拟环境（推荐）
 
 ```bash
-cd FreeOCS
+cd llmFWL
 uv venv --python /usr/bin/python3.12 .venv
 export UV_CACHE_DIR="$PWD/.uv-cache"
 uv pip install --python .venv/bin/python -r requirements.txt

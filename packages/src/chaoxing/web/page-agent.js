@@ -23,6 +23,7 @@
     keepPlaybackRate: true,
     autoNextChapter: true,
     autoSubmit: false,
+    ocrQuestions: true,
     allowShortAnswer: true,
     maxQuestions: 100,
     answerTimeoutMs: 180000,
@@ -980,6 +981,112 @@
   /* ------------------------------------------------------------------ */
   /* 向模型要答案并写入页面                                             */
   /* ------------------------------------------------------------------ */
+  function loadImage(url) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('截图解码失败'));
+      image.src = url;
+    });
+  }
+
+  // 题目常在 iframe 里，getBoundingClientRect 是 iframe 内坐标；截图是顶层视口，
+  // 需要把每一层 iframe 的位置累加进来。
+  function frameOffset(win) {
+    let x = 0;
+    let y = 0;
+    let current = win;
+    while (current && current !== window.top) {
+      let frame = null;
+      try { frame = current.frameElement; } catch (error) { frame = null; }
+      if (!frame) break;
+      const rect = frame.getBoundingClientRect();
+      x += rect.left + (frame.clientLeft || 0);
+      y += rect.top + (frame.clientTop || 0);
+      let parent = null;
+      try { parent = current.parent; } catch (error) { parent = null; }
+      if (!parent) break;
+      current = parent;
+    }
+    return { x, y };
+  }
+
+  // 学习通用 font-cxsecret 把真字映射成生僻替换字，DOM 文本对模型没有意义。
+  // 浏览器截图是字体渲染后的真实文字，所以截取题目区域交给本地 OCR。
+  async function captureElement(el) {
+    if (!el || !el.getBoundingClientRect) return null;
+    const panel = document.getElementById(PANEL_ID);
+    const previous = panel ? panel.style.display : '';
+    let hider = null;
+    try {
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (error) { /* ignore */ }
+      await sleep(450);
+      if (panel) panel.style.display = 'none';
+      // 弹窗/遮罩会盖住题目，截图前临时隐藏（保留布局，避免页面跳动）。
+      hider = document.createElement('style');
+      hider.id = 'freeocs-ocr-hide';
+      hider.textContent = '.maskDiv,.popDiv,.layui-layer,.layui-layer-shade{visibility:hidden !important}';
+      document.documentElement.appendChild(hider);
+      await sleep(180);
+      const shot = await moduleRequest('screenshot', {});
+      const dataUrl = shot && shot.data_url;
+      if (!dataUrl) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 12) return null;
+      const offset = frameOffset(el.ownerDocument?.defaultView || window);
+      const image = await loadImage(dataUrl);
+      const ratio = image.width / Math.max(1, window.innerWidth);
+      const pad = Math.max(2, Math.round(6 * ratio));
+      const sx = Math.max(0, Math.round((offset.x + rect.left) * ratio) - pad);
+      const sy = Math.max(0, Math.round((offset.y + rect.top) * ratio) - pad);
+      const sw = Math.min(image.width - sx, Math.round(rect.width * ratio) + pad * 2);
+      const sh = Math.min(image.height - sy, Math.round(rect.height * ratio) + pad * 2);
+      if (sw < 20 || sh < 12) return null;
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(sw * scale);
+      canvas.height = Math.round(sh * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/png');
+    } finally {
+      if (hider) hider.remove();
+      if (panel) panel.style.display = previous;
+    }
+  }
+
+  async function ocrQuestionPayload(question, context) {
+    const image = await captureElement(question.root);
+    if (!image) return null;
+    const letters = question.options.map((option) => option.key).filter(Boolean);
+    const result = await moduleRequest('read-question', {
+      image,
+      type: question.type,
+      blanks: question.blanks,
+      letters,
+    });
+    if (!result || !result.stem) return null;
+    const options = Array.isArray(result.options) ? result.options : [];
+    if (!options.length && question.type !== 'fill' && question.type !== 'short') return null;
+    const type = ['single', 'multiple', 'judge', 'fill', 'short'].includes(result.type)
+      ? result.type
+      : question.type;
+    return {
+      id: question.id,
+      type,
+      stem: String(result.stem).slice(0, 4000),
+      options: options.slice(0, 12).map((option, index) => ({
+        key: String(option.key || letters[index] || ''),
+        text: String(option.text || '').slice(0, 1000),
+      })),
+      blanks: Number(result.blanks) || question.blanks,
+      context,
+    };
+  }
+
   async function askModel(question) {
     const context = question.context || '';
     setStatus(`请求模型：${question.type}`);
@@ -1151,19 +1258,18 @@
 
   async function solveQuiz() {
     if (isReviewPage()) {
-      log('当前是已提交的作业/答案查看页，跳过作答', true);
+      log('当前是已提交的作业/答案查看页，跳过作答');
       setStatus('答案查看页，跳过');
-      reportEvent('finished', { message: '答案查看页' });
-      return false;
+      return 'review';
     }
     const roots = questionRoots();
     if (!roots.length) {
       log('当前页没有识别到题目', true);
-      return false;
+      return 'empty';
     }
     let processed = 0;
     for (let index = 0; index < roots.length && index < CFG.maxQuestions; index++) {
-      if (S.stopped) return false;
+      if (S.stopped) return 'stopped';
       const question = buildQuestion(roots[index], index + 1);
       if (!question) continue;
       if (question.answered) {
@@ -1174,14 +1280,28 @@
         log('主观题已禁用，停在当前题等待人工处理', true);
         setStatus('主观题已禁用，等待人工处理');
         reportEvent('stopped', { message: '主观题已禁用' });
-        return false;
+        return 'stopped';
       }
       setStatus(`答题：第 ${index + 1} 题（${question.type}）`);
       log(`第 ${index + 1} 题：${question.type} / ${question.options.length} 个选项 / ${question.blanks} 个空`);
       try {
         const context = pageContext(question);
-        const answers = await askModel({ ...question, context });
-        if (S.stopped) return false;
+        let ask = { ...question, context };
+        if (CFG.ocrQuestions) {
+          try {
+            const fromOcr = await ocrQuestionPayload(question, context);
+            if (fromOcr) {
+              ask = fromOcr;
+              log(`截图 OCR：${fromOcr.type} / ${fromOcr.options.length} 个选项 / ${fromOcr.stem.slice(0, 60)}`);
+            } else {
+              log('截图 OCR 没有识别出完整题目，回退 DOM 文本');
+            }
+          } catch (error) {
+            log(`截图 OCR 失败，回退 DOM 文本：${error.message || error}`, true);
+          }
+        }
+        const answers = await askModel(ask);
+        if (S.stopped) return 'stopped';
         if (question.type === 'fill' || question.type === 'short') {
           await applyFill(question, answers);
         } else {
@@ -1193,8 +1313,7 @@
         S.errors++;
         log(`第 ${index + 1} 题失败：${error.message || error}`, true);
         setStatus('答题失败，已停止');
-        reportEvent('stopped', { message: '答题失败' });
-        return false;
+        return 'stopped';
       }
       await sleep(250);
     }
@@ -1205,17 +1324,31 @@
       const submitted = await submitQuiz();
       if (submitted) {
         S.completedSets++;
-        reportEvent('finished', { message: '已自动提交' });
+        log('答题完成并已提交');
+        return 'submitted';
       }
-    } else {
-      setStatus('答题完成，已停在提交前');
-      log('答题完成；自动提交关闭，等待人工核对和提交');
-      reportEvent('finished', { message: '等待手动提交' });
+      log('自动提交未完成，停在当前页', true);
+      return 'submit-failed';
     }
-    return true;
+    setStatus('答题完成，已停在提交前');
+    log('答题完成；自动提交关闭，等待人工核对和提交');
+    return 'waiting';
   }
 
   function findSubmitButton() {
+    // 优先使用作业页真实的提交控件，避免点到顶层的弹窗模板或 <span> 文本。
+    for (const doc of allDocs()) {
+      const preferred = doc.querySelectorAll(
+        'a.btnSubmit, .btnSubmit, a.workBtnIndex, input[type="submit"], button[type="submit"]'
+      );
+      for (const el of preferred) {
+        if (!rendered(el)) continue;
+        if (el.closest('#cx-auto-panel-host')) continue;
+        // 同一行的“暂时保存”也有 workBtnIndex，必须按文字排除。
+        if (!/^(提交作业|提交试卷|提交答案|交卷|提交)/.test(textOf(el))) continue;
+        return el;
+      }
+    }
     for (const doc of allDocs()) {
       const nodes = doc.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"], div, span');
       for (const el of nodes) {
@@ -1224,6 +1357,7 @@
         if (!text || text.length > 24) continue;
         if (!/^(提交作业|提交试卷|提交答案|交卷|提交)\s*(\(\d+\))?$/.test(text)) continue;
         if (el.closest('.questionLi')) continue;
+        if (el.closest('#cx-auto-panel-host')) continue;
         return el;
       }
     }
@@ -1237,26 +1371,66 @@
       return false;
     }
     await humanClick(button, textOf(button));
+    log(`提交按钮：${button.tagName}.${String(button.className || '').slice(0, 40)}`);
     await sleep(900);
-    for (let i = 0; i < 10; i++) {
-      const confirm = findButton(/^(确定|确认|确认提交|继续提交)$/);
+    // 学习通会先请求 /work/validate，再在顶层页面弹 workPop 确认框，慢的时候要 5-10 秒。
+    for (let i = 0; i < 30; i++) {
+      // 学习通的确认框是 .popDiv.Marking：提示 / 确认提交？ / 提交 / 取消。
+      // 必须在弹窗内部找“提交”，不能再用全局文字匹配，否则会重复点主提交按钮。
+      const confirm = findSubmitConfirm();
       if (confirm) {
-        await humanClick(confirm, textOf(confirm));
+        await humanClick(confirm.el, confirm.label || '提交');
         break;
       }
-      await sleep(400);
+      const legacy = findButton(/^(确定|确认|确认提交|继续提交)$/);
+      if (legacy) {
+        await humanClick(legacy, textOf(legacy));
+        break;
+      }
+      await sleep(500);
     }
-    const done = await waitFor(
-      () => /已提交|提交成功|成绩|得分|已完成|待批阅/.test(textOf(document.body)),
-      15000,
-      500
-    );
+    const done = await waitFor(() => submissionConfirmed(), 25000, 500);
     if (done) {
       log('提交成功');
       return true;
     }
     log('未能确认提交结果，请人工检查', true);
     return false;
+  }
+
+  function findSubmitConfirm() {
+    for (const doc of allDocs()) {
+      const boxes = doc.querySelectorAll(
+        '.popDiv, .maskDiv, .layui-layer, [class*="dialog"], [class*="popup"], [class*="pop-box"]'
+      );
+      for (const box of boxes) {
+        if (!rendered(box)) continue;
+        const text = textOf(box);
+        if (!/确认提交|确认交卷|确认发布|是否提交/.test(text)) continue;
+        const buttons = [...box.querySelectorAll('a, button, div, span, input[type="button"]')]
+          .filter((el) => rendered(el) && /^(提交|确定|确认)$/.test(textOf(el)));
+        if (!buttons.length) continue;
+        const target = buttons[buttons.length - 1];
+        return { el: target, label: textOf(target) || '提交' };
+      }
+    }
+    return null;
+  }
+
+  // 提交成功后学习通会把作业 iframe 换成“查看已批阅/已完成”页，结果只在子页面里，
+  // 所以必须遍历所有 frame，不能只看顶层 document.body。
+  function submissionConfirmed() {
+    for (const doc of allDocs()) {
+      let href = '';
+      try { href = doc.location.href; } catch (error) { continue; }
+      const text = doc.body ? textOf(doc.body) : '';
+      if (/selectWorkQuestionYiPiYue|selectWorkQuestion/i.test(href) && /已完成|本次成绩|待批阅|重新作答/.test(text)) {
+        return true;
+      }
+      if (/提交成功|本次成绩|待批阅|作业已完成|测验已完成/.test(text)) return true;
+      if (/第\s*\d+\s*次作答/.test(text) && /成绩/.test(text)) return true;
+    }
+    return !findSubmitButton() && /已完成|成绩/.test(textOf(document.body));
   }
 
   /* ------------------------------------------------------------------ */
@@ -1379,6 +1553,9 @@
         }
       }
       log('未识别到章节列表，请确认已进入课程“章节”页', true);
+      if (/mooc2-ans\.chaoxing\.com/i.test(location.host) && /\/mycourse\/stu/i.test(location.href)) {
+        log('课程首页的章节列表 iframe 设置了不同的 document.domain，顶层页面无法读取；请直接打开任意章节学习页后点“开始”', true);
+      }
       reportEvent('stopped', { message: '未识别到章节列表' });
       return false;
     }
@@ -1417,6 +1594,17 @@
   /* 章节学习页                                                         */
   /* ------------------------------------------------------------------ */
   function nextTaskControl() {
+    // mooc2 章节页顶部固定有 #prevNextFocusNext（onclick=PCount.next），
+    // 这是最可靠的“下一节”入口；它不在 iframe 里，切换任务点时不会失效。
+    for (const doc of allDocs()) {
+      for (const selector of ['#prevNextFocusNext', 'a.nextChapter', '.nextChapter']) {
+        const el = doc.querySelector(selector);
+        if (!el || !rendered(el)) continue;
+        const label = textOf(el) || '下一节';
+        if (!/^下一/.test(label)) continue;
+        return { el, label };
+      }
+    }
     const pattern = /^(下一节|下一章|下一个|下一任务|下一节内容|继续学习|下一页)$/;
     for (const doc of allDocs()) {
       const nodes = doc.querySelectorAll('button, a, div, span, [role="button"]');
@@ -1430,6 +1618,25 @@
       }
     }
     return null;
+  }
+
+  async function advanceNextSection() {
+    const next = await waitFor(() => nextTaskControl(), 6000, 400);
+    if (!next) return false;
+    await humanClick(next.el, next.label);
+    await sleep(2400);
+    return true;
+  }
+
+  // 当前题目页的指纹：题目所在文档 + 题干。切换任务点或换章后指纹会变，
+  // 用来避免在同一页反复作答，同时允许下一个任务点再次触发作答。
+  function quizPageKey() {
+    const roots = questionRoots();
+    if (!roots.length) return '';
+    const docs = [...new Set(roots.map((root) => {
+      try { return root.doc.location.href; } catch (error) { return '?'; }
+    }))];
+    return hash(`${docs.join('|')}|${roots.length}|${norm(textOf(roots[0].el)).slice(0, 200)}`);
   }
 
   function nextTaskCard() {
@@ -1449,8 +1656,10 @@
   async function runChapter() {
     log('进入章节学习页');
     const played = new WeakSet();
+    const handledQuizzes = new Set();
     let lastNext = null;
     let sameNext = 0;
+    let sameQuiz = 0;
     for (let i = 0; i < CFG.maxTasksPerRun; i++) {
       if (S.stopped) return false;
       // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
@@ -1468,8 +1677,44 @@
         continue;
       }
       if (questionRoots().length) {
-        log('检测到章节内题目');
-        return await solveQuiz();
+        const key = quizPageKey();
+        if (key && !handledQuizzes.has(key)) {
+          log('检测到章节内题目');
+          const outcome = await solveQuiz();
+          if (outcome === 'stopped') return false;
+          if (outcome === 'waiting') {
+            reportEvent('finished', { message: '等待手动提交' });
+            return true;
+          }
+          if (outcome === 'submit-failed') {
+            reportEvent('stopped', { message: '自动提交未完成' });
+            return false;
+          }
+          handledQuizzes.add(key);
+          sameQuiz = 0;
+        } else {
+          sameQuiz += 1;
+          if (sameQuiz >= 3) {
+            log('题目页已处理，但页面连续多次没有进入下一节，已停止', true);
+            reportEvent('stopped', { message: '题目页无法继续' });
+            return false;
+          }
+        }
+        if (!CFG.autoNextChapter) {
+          setStatus('本节题目已完成，等待人工进入下一节');
+          log('设置中已关闭“完成一节后自动进入下一节”');
+          reportEvent('finished', { message: '答题完成，等待人工进入下一节' });
+          return true;
+        }
+        // 关键：题目答完/已提交后继续点“下一节”，否则整个流程会停在这一节。
+        if (!(await advanceNextSection())) {
+          log('本节题目已完成，但未找到“下一节”入口', true);
+          reportEvent('finished', { message: '本节已完成，未找到下一节' });
+          return true;
+        }
+        lastNext = null;
+        sameNext = 0;
+        continue;
       }
       const video = findVideo(played);
       if (video && CFG.playVideo) {
@@ -1546,7 +1791,16 @@
           else await playVideoToEnd(video);
         }
       } else if (S.mode === 'quiz') {
-        await solveQuiz();
+        const outcome = await solveQuiz();
+        if (outcome === 'submitted') {
+          reportEvent('finished', { message: '已自动提交' });
+        } else if (outcome === 'waiting' || outcome === 'submit-failed') {
+          reportEvent('finished', { message: '等待手动提交' });
+        } else if (outcome === 'review') {
+          reportEvent('finished', { message: '答案查看页' });
+        } else if (outcome === 'empty') {
+          reportEvent('stopped', { message: '当前页没有识别到题目' });
+        }
       } else if (S.mode === 'review') {
         log('当前是已提交的作业/答案查看页，不自动作答', true);
         setStatus('答案查看页，不自动作答');
@@ -1606,6 +1860,7 @@
     CFG.keepMouseActive = settings.keep_mouse_active !== false;
     CFG.keepPlaybackRate = settings.keep_playback_rate !== false;
     CFG.autoNextChapter = settings.auto_next_chapter !== false;
+    CFG.ocrQuestions = settings.ocr_questions !== false;
     CFG.allowShortAnswer = settings.allow_short_answer !== false;
     const rate = Number(settings.playback_rate);
     CFG.playbackRate = Number.isFinite(rate) ? Math.min(4, Math.max(0.5, rate)) : 1;
@@ -1660,6 +1915,31 @@
   /* ------------------------------------------------------------------ */
   /* 诊断                                                               */
   /* ------------------------------------------------------------------ */
+  async function testOcr() {
+    const roots = questionRoots();
+    if (!roots.length) return { ok: false, error: '当前页没有识别到题目' };
+    const question = buildQuestion(roots[0], 1);
+    if (!question) return { ok: false, error: '题目解析失败' };
+    const image = await captureElement(question.root);
+    if (!image) return { ok: false, error: '题目截图失败' };
+    const result = await moduleRequest('read-question', {
+      image,
+      type: question.type,
+      blanks: question.blanks,
+      letters: question.options.map((option) => option.key).filter(Boolean),
+    });
+    return {
+      ok: true,
+      image_bytes: image.length,
+      dom: {
+        type: question.type,
+        stem: question.stem.slice(0, 400),
+        options: question.options.map((option) => `${option.key}. ${option.text}`).slice(0, 10),
+      },
+      ocr: result,
+    };
+  }
+
   async function diagnose() {
     const docs = allDocs();
     const info = {
@@ -1736,6 +2016,7 @@
     start,
     stop,
     diagnose,
+    testOcr,
     detectMode,
     chapterRows,
     questionRoots,

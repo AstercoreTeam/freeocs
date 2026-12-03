@@ -94,6 +94,8 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  max-height: 380px;
+  overflow-y: auto;
 }
 .home-log-row {
   display: grid;
@@ -272,3 +274,35 @@
 
 .home-thinking-group { grid-column: 1 / -1; }
 .home-thinking-group .form-inline { margin-top: 4px; }
+
+
+/* Module task overview */
+.home-task-list { display: grid; gap: 8px; }
+.home-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+.home-task-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.home-task-main strong { font-size: 13px; }
+.home-task-state { color: var(--muted); font-size: 11px; }
+.home-task-state.is-running { color: var(--success); }
+.home-task-message {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-task-actions { display: flex; gap: 6px; justify-content: flex-end; }
+@media (max-width: 860px) {
+  .home-task { grid-template-columns: 1fr; }
+  .home-task-actions { justify-content: flex-start; }
+  .home-task-message { white-space: normal; }
+}

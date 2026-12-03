@@ -1,0 +1,65 @@
+<!doctype html>
+<!--
+ Copyright 2026 AstercoreTeam
+ Copyright 2026 qincnd <qincnd@qq.com>
+ Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+ SPDX-License-Identifier: AGPL-3.0-only
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>模块控制台 - llmFWL</title>
+  <link rel="icon" href="favicon.ico" />
+  <link rel="stylesheet" href="css/theme.css?v=20261202-2" />
+  <link rel="stylesheet" href="css/app.css?v=20261202-7" />
+  <link rel="stylesheet" href="css/console.css?v=20261202-3" />
+</head>
+<body class="console-body">
+  <header class="console-head">
+    <div class="console-title">
+      <span class="console-kicker">模块控制台</span>
+      <h1 id="console-name">加载中…</h1>
+      <p id="console-message" class="console-message">正在连接 llmFWL…</p>
+    </div>
+    <div class="console-head-actions">
+      <span class="badge" id="console-state">未运行</span>
+      <button class="btn btn-primary btn-sm" id="btn-start">开始</button>
+      <button class="btn btn-sm" id="btn-stop">停止</button>
+      <button class="btn btn-ghost btn-sm" id="btn-close">关闭窗口</button>
+    </div>
+  </header>
+
+  <main class="console-main">
+    <section class="card console-settings">
+      <div class="console-section-head">
+        <div>
+          <h2 class="card-title">专属设置</h2>
+          <p class="card-subtitle" id="console-section-title">只影响当前模块的选项</p>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-save">保存设置</button>
+      </div>
+      <div id="settings-form" class="console-form">
+        <p class="muted">正在读取设置…</p>
+      </div>
+      <p class="form-help" id="save-hint"></p>
+    </section>
+
+    <section class="card console-logs">
+      <div class="console-section-head">
+        <div>
+          <h2 class="card-title">模块运行日志</h2>
+          <p class="card-subtitle">只显示本模块的详细记录；全局大日志在首页。</p>
+        </div>
+        <label class="form-inline console-filter">
+          <input type="checkbox" id="only-module" checked /> 只看本模块
+        </label>
+      </div>
+      <div class="console-stats" id="console-stats"></div>
+      <ol class="console-log-list" id="log-list" aria-live="polite"></ol>
+    </section>
+  </main>
+
+  <script src="js/console.js?v=20261202-2"></script>
+</body>
+</html>

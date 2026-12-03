@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlparse
 
 from . import APP_NAME, __version__
 from .ai_calls import AICallStore
@@ -102,8 +103,9 @@ class Application:
         self.modules: ModuleHost | None = None
         self._ui_api: Any = None
         self._window: Any = None
+        self._module_windows: dict[str, Any] = {}
         self._prepare_extensions()
-        logger.info("FreeOCS %s 启动，数据目录 %s", __version__, self.paths.data_dir)
+        logger.info("llmFWL %s 启动，数据目录 %s", __version__, self.paths.data_dir)
 
     @staticmethod
     def _select_paths(portable: bool, *, announce: bool = True) -> AppPaths:
@@ -125,7 +127,7 @@ class Application:
         if fallback_ok:
             if announce:
                 print(
-                    f"[FreeOCS] 默认数据目录不可写，已改用 {fallback.data_dir}",
+                    f"[llmFWL] 默认数据目录不可写，已改用 {fallback.data_dir}",
                     file=sys.stderr,
                 )
             return fallback
@@ -135,7 +137,7 @@ class Application:
         ).ensure()
         if announce:
             print(
-                f"[FreeOCS] 数据目录不可写，已改用临时目录 {temp_paths.data_dir}",
+                f"[llmFWL] 数据目录不可写，已改用临时目录 {temp_paths.data_dir}",
                 file=sys.stderr,
             )
         return temp_paths
@@ -211,7 +213,7 @@ class Application:
         # module.js/app.js after a source update or restart.
         index_url = f"{web_dir / 'index.html'}?v={int(time.time())}"
         self._window = webview.create_window(
-            "FreeOCS - 学习助手",
+            "llmFWL - 学习助手",
             index_url,
             js_api=api,
             width=1240,
@@ -238,6 +240,72 @@ class Application:
         finally:
             self.shutdown()
 
+    def open_module_console(self, module_id: str) -> dict[str, Any]:
+        """Open (or focus) a dedicated pywebview console window for a module."""
+        import webview
+
+        if self.modules is None:
+            raise RuntimeError("模块系统未初始化")
+        public = self.modules.public(str(module_id))
+        if not public:
+            raise RuntimeError(f"模块不存在：{module_id}")
+        existing = self._module_windows.get(module_id)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.restore()
+                return {"ok": True, "module": module_id, "focused": True}
+            except Exception:
+                self._module_windows.pop(module_id, None)
+        main = self._window
+        base = ""
+        if main is not None:
+            base = str(getattr(main, "real_url", "") or "")
+            if not base:
+                try:
+                    base = str(main.get_current_url() or "")
+                except Exception:
+                    base = ""
+        parsed = urlparse(base)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise RuntimeError("主窗口尚未就绪，无法打开模块控制台")
+        url = (
+            f"{parsed.scheme}://{parsed.netloc}/console.html"
+            f"?module={quote(str(module_id))}&v={int(time.time())}"
+        )
+        index = len(self._module_windows)
+        window = webview.create_window(
+            f"{APP_NAME} - {public.get('name') or module_id} 控制台",
+            url,
+            js_api=self._ui_api,
+            x=110 + index * 36,
+            y=90 + index * 36,
+            width=1440,
+            height=980,
+            min_size=(980, 680),
+            background_color="#f6f8fc",
+        )
+        self._module_windows[str(module_id)] = window
+        try:
+            window.events.closed += lambda: self._module_windows.pop(str(module_id), None)
+        except Exception:
+            pass
+        logger.info("已打开模块控制台：%s", module_id)
+        return {"ok": True, "module": module_id, "url": url}
+
+    def list_module_consoles(self) -> list[str]:
+        return sorted(self._module_windows.keys())
+
+    def close_module_console(self, module_id: str) -> dict[str, Any]:
+        window = self._module_windows.pop(str(module_id), None)
+        if window is None:
+            return {"ok": True, "closed": False}
+        try:
+            window.destroy()
+        except Exception:
+            pass
+        return {"ok": True, "closed": True}
+
     def shutdown(self) -> None:
         try:
             self.model_downloads.close()
@@ -260,12 +328,12 @@ class Application:
             self.server.stop()
         except Exception:
             logger.exception("关闭本地服务失败")
-        logger.info("FreeOCS 已退出")
+        logger.info("llmFWL 已退出")
 
     # -- info --------------------------------------------------------------
     def app_info(self) -> dict[str, Any]:
         return {
-            "name": "FreeOCS",
+            "name": "llmFWL",
             "version": __version__,
             "python": sys.version.split()[0],
             "platform": sys.platform,

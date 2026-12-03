@@ -23,7 +23,7 @@
 | 纯视频 | 只有 `<video>` | 播放到结束，再进入下一子模块 | ⚠️ 依赖编解码 |
 | 口语上传 | `input[type=file]` + Speaking task / 录音上传 | 生成 TTS 音频写入上传框，停在提交前 | ✅ 依赖 TTS |
 | 讨论区 | “全部评论” + 编辑器 | 填入回答，不点发布 | ⚠️ 需手动发布 |
-| 朗读评分/dubbing | `.button-record` / `.record-icon` | 逐句 TTS → 模拟麦克风 → 录音并读分，停在提交前 | ✅ 依赖 TTS |
+| 朗读评分/dubbing | `.button-record` / `.record-icon`；单词朗读页可能是 `.dialog-follow-question-wrapper > .question-reply-content` | 逐句 TTS → 模拟麦克风 → 录音并读分，停在提交前 | ✅ 依赖 TTS |
 | 角色扮演/roleplay | `Start role-play` | 合成整段回答 → 模拟麦克风录制；均分 <75 停止 | ✅ 依赖 TTS |
 | Word bank/纯内容 | 无输入、无题目 | 无题内容页返回 content，自动切下一个 Tab | ✅ 源码 |
 | 登录页/门户页 | 密码框 / sso / portal | 提示先登录后停止 | ✅ |

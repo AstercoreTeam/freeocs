@@ -4,7 +4,7 @@
  * Copyright 2026 AstercoreTeam
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Adapted from the Zhihuishu Tampermonkey project for the FreeOCS page-agent bridge.
+ * Adapted from the Zhihuishu Tampermonkey project for the llmFWL page-agent bridge.
  */
 (() => {
   'use strict';
@@ -442,7 +442,7 @@
     return String(label || el.tagName || '').slice(0, 40);
   }
 
-  // 按“间隔 ± 误差”等待后再点击，并把操作上报给 FreeOCS
+  // 按“间隔 ± 误差”等待后再点击，并把操作上报给 llmFWL
   async function humanClick(el, label) {
     const delay = nextClickDelay();
     const wait = PACING.lastAt + delay - now();
@@ -785,7 +785,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* FreeOCS module bridge and answer requests                           */
+  /* llmFWL module bridge and answer requests                           */
   /* ------------------------------------------------------------------ */
   async function requestJson(url, payload) {
     const path = new URL(url, location.href).pathname;
@@ -914,7 +914,7 @@
       S.backendOnline = res?.ok !== false;
       S.backendInfo = res || {};
       applyClickSettings(res?.click || res?.config);
-      if (!silent) log('FreeOCS 智慧树模块在线');
+      if (!silent) log('llmFWL 智慧树模块在线');
     } catch (e) {
       S.backendOnline = false;
       S.backendInfo = { error: e.message };

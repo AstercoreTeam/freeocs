@@ -102,6 +102,10 @@ class BrowserBridge:
     def set_target(self, tab_id: int | str, *, timeout: float = 5.0) -> dict[str, Any]:
         return self.enqueue("tabs.target", {"tab_id": tab_id}, timeout=timeout) or {}
 
+    def screenshot(self, *, timeout: float = 20.0) -> dict[str, Any]:
+        """Capture the visible viewport of the target tab as a PNG data URL."""
+        return self.enqueue("screenshot", {}, timeout=timeout) or {}
+
     # -- status ------------------------------------------------------------
     @property
     def connected(self) -> bool:

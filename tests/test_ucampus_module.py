@@ -367,7 +367,7 @@ def test_page_agent_has_no_auto_submit() -> None:
     assert "isUnsafeActionLabel" in code
     assert "pageContextForModel" in code
     assert "正确答案：" in code
-    assert "await dragSortable" not in code
+    assert "await dragSortable(list[from], list[target]" in code
     assert "window.confirm" in code
     assert "save-page" in code
     assert "radioGroups" in code
@@ -402,6 +402,146 @@ def test_page_agent_skips_quiz_summary_question() -> None:
     assert "跳过当前题目" in section
     assert "summaryAction.click();" in section
     assert "skippedSummaryKey" in section
+
+
+def test_page_agent_waits_for_dropdown_options() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    start = code.index("function optionDropdowns")
+    end = code.index("function wordFromMediaUrl", start)
+    section = code[start:end]
+    # Empty wrappers must survive detection; U校园 mounts them before options.
+    assert "needsOptions" in section
+    assert ".filter((item) => item.trigger);" in section
+    assert "item.options.length >= 2" not in section
+    assert "function hydrateDropdown" in code
+    assert "function hydrateDropdowns" in code
+    assert "await hydrateDropdowns(controls);" in code
+    assert "题目控件仍在加载" in code
+    assert "下拉选项尚未加载完成" in code
+
+
+def test_ucampus_coverage_writes_jsonl(ucampus_host) -> None:
+    import json
+
+    host, _registry, _manager = ucampus_host
+    result = host.handle_agent_request(
+        "ucampus",
+        "coverage",
+        {
+            "phase": "leave",
+            "step_key": "page-1",
+            "url": "https://ucontent.unipus.cn/practice/1",
+            "question_type": "dropdown",
+            "classification": "answerable",
+            "status": "skipped",
+            "reason": "测试",
+        },
+    )
+    path = Path(result["path"])
+    assert path.is_file()
+    record = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+    assert record["phase"] == "leave"
+    assert record["step_key"] == "page-1"
+    assert record["status"] == "skipped"
+    assert record["ts"]
+
+
+def test_page_agent_reports_page_coverage() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function coverageSnapshot()" in code
+    assert "function beginCoveragePage(" in code
+    assert "function finishCoveragePage(" in code
+    assert "async function processQuestion()" in code
+    assert "processQuestionInner()" in code
+    assert 'request("/api/module/ucampus/coverage"' in code
+    assert "coverageObserve();" in code
+    assert "answered:" in code
+    assert "skipped" in code
+    assert "question_unrecognized" in code
+    assert "const snapshot = coverageSnapshot();" in code
+    assert "finishCoveragePage(record, outcome)" in code
+    assert "}, record.snapshot);" in code
+
+
+def test_page_agent_read_aloud_items_use_reply_container() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert ".question-reply-content" in code
+    assert ".dialog-follow-question-wrapper" in code
+    assert "depth < 6" in code
+    assert "回放" in code
+
+
+def test_page_agent_waits_for_dubbing_recorder_to_start() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function dubbingRecordState(item)" in code
+    assert "async function waitDubbingRecordingStarted(" in code
+    assert "录音未启动" in code
+    assert "完整度为 0" in code
+    assert "stroke-dashoffset" in code
+    assert "state.progress > 0.02" in code
+    assert "if (dubbingRecordState(item).started)" in code
+
+
+def test_page_agent_retries_dubbing_below_sixty_and_cleans_text() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "DUBBING_PASS_SCORE = 60" in code
+    assert "Number(score) < DUBBING_PASS_SCORE" in code
+    assert "低于 ${DUBBING_PASS_SCORE}" in code
+    assert "function cleanDubbingText(" in code
+    assert "function dubbingItemText(" in code
+    assert "Your browser does not support the" in code
+    assert "dubbingItemText(item)" in code
+    assert "先跳过该词" in code
+    assert "听写已填入" in code
+
+
+def test_page_agent_batches_table_dropdowns_with_cell_context() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert 'const cell = wrapper.closest("td, th");' in code
+    assert "划线部分：" in code
+    assert "所有题目共用同一组选项" in code
+    assert "每行只输出选项文本" in code
+    assert '.replace(/^\\d+\\s*[.、)]\\s*/, "")' in code
+
+
+def test_page_agent_skips_discussion_when_account_already_posted() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function currentUserPostedDiscussion()" in code
+    assert "function currentUserName()" in code
+    assert "function discussionAuthor(item)" in code
+    assert "当前账号在本讨论区已有发布" in code
+    assert "aria-label*='删除'" in code
+    assert 'return "published"' in code
+    assert "讨论答案已发布" in code
+
+
+def test_page_agent_does_not_reanswer_submitted_pages() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function alreadySubmittedPage()" in code
+    assert ".course-page-tip-time" in code
+    assert "提交时间\\s*[:：]" in code
+    assert "提交平均分|作答详情" in code
+    assert "跳过重复作答" in code
+
+
+def test_page_agent_uses_virtual_mouse_for_controls() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function virtualClick(element)" in code
+    assert "pointerdown" in code and "mousedown" in code
+    assert "virtualClick(pending.trigger)" in code
+    assert "virtualClick(matched.input)" in code
+    assert "virtualClick(item.button)" in code
+    assert "virtualClick(action.element)" in code
+    assert "if (visible(element)) virtualClick(element);" in code
+
+
+def test_page_agent_drags_matching_meanings() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "async function dragMatchingOptions(" in code
+    assert "sequence-reply-view-item-text" in code
+    assert "matchingDragged" in code
+    assert "已用虚拟鼠标完成匹配拖拽" in code
+    assert "async function dragSortable(source, target, after = false)" in code
 
 
 def test_page_agent_control_panel_is_draggable() -> None:

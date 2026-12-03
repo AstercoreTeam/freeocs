@@ -94,6 +94,7 @@ class ModuleHost:
             "status": package.status,
             "load_error": package.load_error,
             "requires": manifest.requires,
+            "optional_requires": manifest.optional_requires,
             "provides": manifest.provides,
             "web": manifest.web,
             "page_agents": manifest.page_agents,

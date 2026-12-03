@@ -3,11 +3,11 @@
 > 状态：进行中（第一批已落地）
 >
 > 目标：把 [UnipusAI-Helper](https://github.com/YSJohnson/UnipusAI-Helper) 的 U校园
-> 题型实战经验并入 FreeOCS 的 `ucampus` 模块，**以 FreeOCS 架构为主**，取两者并集。
+> 题型实战经验并入 llmFWL 的 `ucampus` 模块，**以 llmFWL 架构为主**，取两者并集。
 
 ## 1. 为什么可以合并
 
-| 项 | FreeOCS | UnipusAI-Helper |
+| 项 | llmFWL | UnipusAI-Helper |
 | --- | --- | --- |
 | 协议 | AGPL-3.0-only | AGPL-3.0-only |
 | 架构 | 浏览器扩展 + 页面 Agent + Python 模块 | Selenium + PySide6/QML |
@@ -21,7 +21,7 @@ Driver 管理**不**引入，只移植题型契约、DOM 选择器和提示词�
 
 ## 2. 已合并（v0.6.0）
 
-| FreeOCS 题型 | 来源类型 | 页面识别 | 答案格式 |
+| llmFWL 题型 | 来源类型 | 页面识别 | 答案格式 |
 | --- | --- | --- | --- |
 | `banked` 选词填空 | `BANKED_CLOZE` | `.fe-scoop` 输入 + `.banked-options` / `.option-wrapper .option(-placeholder)` 词库 | 按空序每行一词，允许词形变化 |
 | `paragraph` 段落信息匹配 | `PARAGRAPH_MATCH` | `.question-common-abs-textmatch .input-wrapper input.textbox` + `.layout-material-container ol > li` | 每行一个段落字母，可重复 |
@@ -50,7 +50,7 @@ Driver 管理**不**引入，只移植题型契约、DOM 选择器和提示词�
 - 字母类答案统一大写，每空一个字母。
 - 词汇题只在“单词/释义”形态下识别，普通选择题不会被误判。
 - Self-check 每轮重新查询行元素，避免 React 重渲染后的失效句柄；已勾选项跳过。
-- 仍然遵守 FreeOCS 安全模式：只回填，不点击提交/发布。
+- 仍然遵守 llmFWL 安全模式：只回填，不点击提交/发布。
 
 ## 3. 后续可选（非本次范围）
 
@@ -63,8 +63,8 @@ Driver 管理**不**引入，只移植题型契约、DOM 选择器和提示词�
 
 - Selenium / EdgeDriver / msedgedriver 与浏览器启动逻辑。
 - PySide6 / QML 工作台。
-- 自动提交、按题组自动交卷（与 FreeOCS 默认安全策略冲突）。
-- 其配置存储方式；统一使用 FreeOCS 的 `settings.json` 与设置页 schema。
+- 自动提交、按题组自动交卷（与 llmFWL 默认安全策略冲突）。
+- 其配置存储方式；统一使用 llmFWL 的 `settings.json` 与设置页 schema。
 
 ### 4.1 ipublish 的处理范围
 

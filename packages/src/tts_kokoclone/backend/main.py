@@ -5,13 +5,14 @@
 
 """Local KokoClone TTS provider.
 
-KokoClone keeps torch / Kokoro / Kanade in a separate environment.  FreeOCS only
+KokoClone keeps torch / Kokoro / Kanade in a separate environment.  llmFWL only
 passes text, the reference voice sample and an output path to that environment,
 so the main application stays lightweight.
 """
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -27,6 +28,9 @@ from freeocs.sdk import AudioResult, PackageContext, ProviderError
 class KokoCloneTTS:
     def __init__(self, api: PackageContext) -> None:
         self.api = api
+        self._cloner = None
+        self._cloner_key: tuple[str, ...] = ()
+        self._synth_count = 0
 
     def _settings(self) -> dict[str, Any]:
         get = self.api.settings.get
@@ -332,6 +336,9 @@ class KokoCloneTTS:
                 cwd=str(project),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 timeout=settings["timeout"],
                 check=False,
             )
@@ -369,64 +376,94 @@ class KokoCloneTTS:
         output_path: Path,
     ) -> AudioResult:
         try:
+            # KokoClone/Kokoro and phonemizer print IPA symbols.  On Windows
+            # the frozen app has no UTF-8 console and a GBK stdout raises
+            # "'gbk' codec can't encode ..." in the middle of synthesis.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
             torch_home = settings.get("torch_home", "")
             if torch_home:
                 os.environ["TORCH_HOME"] = torch_home
-            import torch
-            from kanade_tokenizer import KanadeModel, load_vocoder
-
-            from .kokoclone_core.cloner import KokoClone
-
-            cloner = KokoClone.__new__(KokoClone)
-            cloner.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            cloner.hf_repo = ""
-            cloner.kanade = (
-                KanadeModel.from_pretrained(
-                    config_path=settings["kanade_config"],
-                    weights_path=settings["kanade_weights"],
-                )
-                .to(cloner.device)
-                .eval()
+            key = (
+                settings["kokoro_model"],
+                settings["voices_file"],
+                settings["kanade_config"],
+                settings["kanade_weights"],
+                settings["vocoder_dir"],
+                settings["vocab_config"],
+                settings["project_dir"],
             )
-            if settings["vocoder_dir"]:
-                from vocos import Vocos
-                from vocos.feature_extractors import EncodecFeatures
+            if self._cloner is None or self._cloner_key != key:
+                import torch
+                from kanade_tokenizer import KanadeModel, load_vocoder
 
-                vocoder_dir = Path(settings["vocoder_dir"])
-                model = Vocos.from_hparams(str(vocoder_dir / "config.yaml"))
-                state = torch.load(
-                    vocoder_dir / "pytorch_model.bin",
-                    map_location="cpu",
-                    weights_only=True,
-                )
-                if isinstance(model.feature_extractor, EncodecFeatures):
-                    state.update(
-                        {
-                            "feature_extractor.encodec." + key: value
-                            for key, value in model.feature_extractor.encodec.state_dict().items()
-                        }
+                from .kokoclone_core.cloner import KokoClone
+
+                cloner = KokoClone.__new__(KokoClone)
+                cloner.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+                cloner.hf_repo = ""
+                cloner.kanade = (
+                    KanadeModel.from_pretrained(
+                        config_path=settings["kanade_config"],
+                        weights_path=settings["kanade_weights"],
                     )
-                model.load_state_dict(state)
-                cloner.vocoder = model.eval().to(cloner.device)
-            else:
-                cloner.vocoder = load_vocoder(cloner.kanade.config.vocoder_name).to(cloner.device)
-            cloner.sample_rate = cloner.kanade.config.sample_rate
-            cloner.kokoro_cache = {}
+                    .to(cloner.device)
+                    .eval()
+                )
+                if settings["vocoder_dir"]:
+                    from vocos import Vocos
+                    from vocos.feature_extractors import EncodecFeatures
 
-            def ensure_model(folder: str, filename: str) -> str:
-                if folder == "model":
-                    return settings["kokoro_model"]
-                if folder == "voice":
-                    return settings["voices_file"]
-                return str(Path(settings["project_dir"] or ".") / folder / filename)
+                    vocoder_dir = Path(settings["vocoder_dir"])
+                    model = Vocos.from_hparams(str(vocoder_dir / "config.yaml"))
+                    state = torch.load(
+                        vocoder_dir / "pytorch_model.bin",
+                        map_location="cpu",
+                        weights_only=True,
+                    )
+                    if isinstance(model.feature_extractor, EncodecFeatures):
+                        state.update(
+                            {
+                                "feature_extractor.encodec." + key: value
+                                for key, value in model.feature_extractor.encodec.state_dict().items()
+                            }
+                        )
+                    model.load_state_dict(state)
+                    cloner.vocoder = model.eval().to(cloner.device)
+                else:
+                    cloner.vocoder = load_vocoder(cloner.kanade.config.vocoder_name).to(cloner.device)
+                cloner.sample_rate = cloner.kanade.config.sample_rate
+                cloner.kokoro_cache = {}
 
-            cloner._ensure_file = ensure_model
-            if settings["vocab_config"]:
-                cloner._get_vocab_config = lambda _lang: settings["vocab_config"]
+                def ensure_model(folder: str, filename: str) -> str:
+                    if folder == "model":
+                        return settings["kokoro_model"]
+                    if folder == "voice":
+                        return settings["voices_file"]
+                    return str(Path(settings["project_dir"] or ".") / folder / filename)
+
+                cloner._ensure_file = ensure_model
+                if settings["vocab_config"]:
+                    cloner._get_vocab_config = lambda _lang: settings["vocab_config"]
+                self._cloner = cloner
+                self._cloner_key = key
+            cloner = self._cloner
             cloner.generate(text, lang, str(reference), str(output_path))
             if not output_path.is_file() or output_path.stat().st_size <= 44:
                 raise ProviderError("KokoClone 内置合成未生成有效 WAV", provider="tts_kokoclone")
-            return AudioResult(data=output_path.read_bytes(), mime="audio/wav", ext="wav")
+            data = output_path.read_bytes()
+            self._synth_count += 1
+            # Torch/Kokoro can retain large temporary CPU buffers.  Recycle the
+            # in-process model periodically so a 15-word page cannot exhaust
+            # memory halfway through.
+            if self._synth_count % 6 == 0:
+                self._cloner = None
+                self._cloner_key = ()
+            gc.collect()
+            return AudioResult(data=data, mime="audio/wav", ext="wav")
         except ProviderError:
             raise
         except Exception as exc:  # noqa: BLE001

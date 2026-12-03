@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Build the FreeOCS desktop app with PyInstaller (onedir by default)."""
+"""Build the llmFWL desktop app with PyInstaller (onedir by default)."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ _SOURCE_ITEMS = (
     ".env.example",
     "build.bat",
     "freeocs",
+    "assets",
     "web",
     "packages",
     "extension",
@@ -197,6 +198,9 @@ def build(
         str(work_dir),
         "--collect-submodules=webview",
     ]
+    icon = ROOT / "assets" / "app.ico"
+    if sys.platform == "win32" and icon.is_file():
+        cmd.extend(["--icon", str(icon)])
     if sys.platform.startswith("linux"):
         cmd.extend(
             [
@@ -331,10 +335,10 @@ def package_onedir(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="构建 FreeOCS 桌面应用")
+    parser = argparse.ArgumentParser(description="构建 llmFWL 桌面应用")
     parser.add_argument("--onefile", action="store_true", help="单文件模式（不推荐，启动慢）")
     parser.add_argument("--no-clean", action="store_true", help="不清理 PyInstaller 缓存")
-    parser.add_argument("--name", default="FreeOCS")
+    parser.add_argument("--name", default="llmFWL")
     parser.add_argument("--tar", action="store_true", help="Linux 下额外生成 tar.gz")
     parser.add_argument("--zip", action="store_true", help="额外生成 zip（Windows 发布用）")
     parser.add_argument(

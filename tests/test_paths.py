@@ -42,7 +42,7 @@ def test_app_root_uses_executable_dir_when_frozen(
     monkeypatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(paths_module.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(paths_module.sys, "executable", str(tmp_path / "FreeOCS.exe"))
+    monkeypatch.setattr(paths_module.sys, "executable", str(tmp_path / "llmFWL.exe"))
 
     assert paths_module.app_root() == tmp_path
 
@@ -50,14 +50,14 @@ def test_app_root_uses_executable_dir_when_frozen(
 def test_non_portable_paths_have_expected_names() -> None:
     paths = build_paths(portable=False)
     assert paths.settings_file.name == "settings.json"
-    assert paths.log_file.name == "freeocs.log"
+    assert paths.log_file.name == "llmFWL.log"
     assert paths.packages_src_dir.name == "src"
 
 
 def test_extension_dir_is_not_hidden() -> None:
     paths = build_paths(portable=False)
     assert paths.extension_dir.name == "extensions"
-    assert paths.extension_dir.parent.name == "FreeOCS"
+    assert paths.extension_dir.parent.name == "llmFWL"
     assert not paths.extension_dir.name.startswith(".")
 
 

@@ -1,6 +1,6 @@
 # 平台实现文档（mods）
 
-本目录记录每个学习平台在 FreeOCS 中的**实际实现方式**，不写产品愿望，只写：
+本目录记录每个学习平台在 llmFWL 中的**实际实现方式**，不写产品愿望，只写：
 
 - 页面/控件结构
 - 自动化流程与状态机
@@ -15,6 +15,7 @@
 | 平台 | 接入方式 | 模块包 | 实现文档 |
 | --- | --- | --- | --- |
 | U校园 | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/ucampus` | [ucampus/README.md](ucampus/README.md) |
+| WE Learn | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/welearn` | [../15-welearn.md](../15-welearn.md) |
 | 智慧树 | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/wisdomtree` | [wisdomtree/README.md](wisdomtree/README.md) |
 | 学习通 | 浏览器扩展 + 本地中继 + 页面 Agent | `packages/src/chaoxing` | [chaoxing/README.md](chaoxing/README.md) |
 

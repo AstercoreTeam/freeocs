@@ -3,10 +3,10 @@
   "api_version": 1,
   "id": "chaoxing",
   "name": "学习通",
-  "version": "0.1.3",
+  "version": "0.1.5",
   "type": "module",
   "description": "学习通（超星）网页自动学习：自动播放课程视频、处理视频弹题、识别并作答章节测验/作业/考试，默认停在提交前。",
-  "author": "FreeOCS",
+  "author": "llmFWL",
   "license": "AGPL-3.0-only",
   "entry": "main:setup",
   "platform": "web",
@@ -14,7 +14,9 @@
     "llm.chat",
     "web.bridge"
   ],
-  "optional_requires": [],
+  "optional_requires": [
+    "media.ocr"
+  ],
   "provides": {},
   "dependencies": [],
   "min_app_version": "0.2.0",
@@ -105,6 +107,13 @@
           "label": "自动提交作业/考试",
           "default": false,
           "help": "默认关闭：答完题后停在提交页等待人工核对。开启后会点击提交及确认按钮。"
+        },
+        {
+          "key": "ocr_questions",
+          "type": "boolean",
+          "label": "题目截图 OCR 识别",
+          "default": true,
+          "help": "学习通用字体反爬混淆题干；开启后截取题目区域并本地 OCR，再把识别出的文字交给模型。OCR 不可用时自动回退 DOM 文本。"
         },
         {
           "key": "allow_short_answer",

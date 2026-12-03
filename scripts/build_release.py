@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""One-command Windows/Linux release build for FreeOCS.
+"""One-command Windows/Linux release build for llmFWL.
 
 The individual build scripts still work on their own; this script only chains
 them in the right order and bundles the optional local assets that a complete
@@ -372,9 +372,9 @@ def build_release(args: argparse.Namespace) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="FreeOCS 一键发布构建（内置包 + 扩展 + PyInstaller + 可选资源 + zip）"
+        description="llmFWL 一键发布构建（内置包 + 扩展 + PyInstaller + 可选资源 + zip）"
     )
-    parser.add_argument("--name", default="FreeOCS", help="应用/压缩包名称")
+    parser.add_argument("--name", default="llmFWL", help="应用/压缩包名称")
     parser.add_argument(
         "--output-dir",
         type=Path,

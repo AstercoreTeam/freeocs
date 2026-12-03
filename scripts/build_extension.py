@@ -39,7 +39,7 @@ def build() -> list[Path]:
                 shutil.copy2(item, target / item.name)
         shutil.copy2(source_manifest, target / "manifest.json")
         version = json.loads(source_manifest.read_text(encoding="utf-8")).get("version", "0.0.0")
-        archive = DIST / f"freeocs-bridge-{browser}-{version}.zip"
+        archive = DIST / f"llmFWL-bridge-{browser}-{version}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
             for path in sorted(target.rglob("*")):
                 if path.is_file():

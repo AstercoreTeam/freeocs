@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Terminal UI for building a FreeOCS release.
+"""Terminal UI for building a llmFWL release.
 
 Arrow keys move, Left/Right or Space toggles, Enter confirms.  The first item
 can select every available component at once, including all local models.
@@ -159,7 +159,7 @@ class MenuState:
         rows.append(
             Row(
                 "zip",
-                "生成 FreeOCS.zip 发布压缩包" if not self.onefile else "zip（单文件模式不生成）",
+                "生成 llmFWL.zip 发布压缩包" if not self.onefile else "zip（单文件模式不生成）",
                 enabled=not self.onefile,
                 checked=self.make_zip,
             )
@@ -285,7 +285,7 @@ def _clip(text: str, width: int) -> str:
 def render_lines(state: MenuState, width: int = 88) -> list[str]:
     rows = state.rows()
     lines = [
-        f"{BOLD}FreeOCS 打包工具{RESET}",
+        f"{BOLD}llmFWL 打包工具{RESET}",
         f"{DIM}↑/↓ 移动   ←/→ 或空格 切换   Enter 确认   a 全选   n 全不选   q 退出{RESET}",
         "",
     ]
@@ -470,7 +470,7 @@ def run_build(state: MenuState) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FreeOCS 终端打包工具")
+    parser = argparse.ArgumentParser(description="llmFWL 终端打包工具")
     parser.add_argument("--demo", action="store_true", help="只打印菜单，不进入交互")
     parser.add_argument(
         "--output-dir", type=Path, default=None, help="输出目录（默认 dist/）"

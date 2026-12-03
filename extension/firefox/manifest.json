@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "FreeOCS Browser Bridge",
-  "version": "0.2.0",
-  "description": "FreeOCS 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
+  "name": "llmFWL Browser Bridge",
+  "version": "0.2.1",
+  "description": "llmFWL 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
   "permissions": [
     "tabs",
     "scripting",
@@ -17,7 +17,7 @@
     ]
   },
   "action": {
-    "default_title": "FreeOCS Bridge"
+    "default_title": "llmFWL Bridge"
   },
   "options_ui": {
     "page": "options.html",

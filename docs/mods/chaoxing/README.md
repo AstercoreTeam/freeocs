@@ -1,6 +1,6 @@
 # 学习通（超星）实现
 
-学习通模块通过 FreeOCS 浏览器扩展运行：页面 Agent 负责读取页面、播放视频、处理弹题和回填答案；Python 模块负责页面租约、跨子域状态与模型调用。
+学习通模块通过 llmFWL 浏览器扩展运行：页面 Agent 负责读取页面、播放视频、处理弹题和回填答案；Python 模块负责页面租约、跨子域状态与模型调用。
 
 ## 文件地图
 
@@ -9,7 +9,7 @@ packages/src/chaoxing/
   manifest.json             模块声明、域名、页面 Agent、设置
   backend/module.py         租约、Agent 事件、模型作答、跨页状态
   web/page-agent.js         页面识别、视频/弹题、题目抽取与回填
-  web/panel.js / panel.css  FreeOCS 应用内状态面板
+  web/panel.js / panel.css  llmFWL 应用内状态面板
 ```
 
 ## 页面层级
@@ -53,7 +53,7 @@ packages/src/chaoxing/
 `ananas/modules/video/index.html`
 
 - 使用 video.js 7.2.2，播放器会生成标准 `<video>` 元素，Agent 直接查找 `video`。
-- **编解码限制**：FreeOCS 默认内置 **Thorium 138**（带 H.264/AAC）。如果手动换回标准 Chromium 快照，`canPlayType` 对 H.264/AAC 都为空，学习通 MP4 视频会退回“请安装 Flash”；Flash 在 Chromium 157 已无法安装，改 UA 也不会补编解码器。
+- **编解码限制**：llmFWL 默认内置 **Thorium 138**（带 H.264/AAC）。如果手动换回标准 Chromium 快照，`canPlayType` 对 H.264/AAC 都为空，学习通 MP4 视频会退回“请安装 Flash”；Flash 在 Chromium 157 已无法安装，改 UA 也不会补编解码器。
 - 倍速：设置项 `playback_rate` 支持 0.5–4×；`keep_playback_rate` 开启时，会覆盖 `video.playbackRate` 属性并每 2 秒校验，播放器改回 1× 会被恢复。过高倍速可能不被学习通计入有效时长。
 - 视频弹题容器为 `.ans-videoquiz`，选项为 `li.ans-videoquiz-opt`，内部是 `input[type=radio|checkbox]`，文本形如 `A、1260`。
 - 提交按钮为 `a.ans-videoquiz-submit`（`#videoquiz-submitting`），初始 `display:none`，选中选项后才显示。

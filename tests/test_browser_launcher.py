@@ -97,7 +97,9 @@ def test_windows_prefers_edge_before_chrome(
 def test_supported_websites_cover_builtin_modules() -> None:
     sites = {site["id"]: site for site in supported_websites()}
 
-    assert set(sites) == {"ucampus", "zhihuishu", "chaoxing"}
+    assert set(sites) == {"ucampus", "welearn", "zhihuishu", "chaoxing"}
+    assert sites["welearn"]["url"] == "https://welearn.sflep.com/"
+    assert sites["welearn"]["module_id"] == "welearn"
     assert sites["zhihuishu"]["url"] == "https://www.zhihuishu.com/"
     assert sites["zhihuishu"]["module_id"] == "wisdomtree"
     assert sites["chaoxing"]["url"] == "https://i.chaoxing.com/"

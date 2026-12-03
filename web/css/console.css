@@ -1,0 +1,202 @@
+/**
+ * Copyright 2026 AstercoreTeam
+ * Copyright 2026 qincnd <qincnd@qq.com>
+ * Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+/* 模块独立控制台窗口 */
+
+.console-body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg, #f4f7fc);
+  color: var(--text, #172033);
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  overflow-x: hidden;
+}
+
+.console-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  background: var(--surface, #fff);
+  border-bottom: 1px solid var(--border, #e3e8f0);
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.console-kicker {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #8a94a6;
+  text-transform: uppercase;
+}
+
+.console-title h1 {
+  margin: 2px 0 0;
+  font-size: 20px;
+}
+
+.console-message {
+  margin: 4px 0 0;
+  color: var(--muted, #68748a);
+  font-size: 13px;
+  max-width: 56vw;
+}
+
+.console-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.console-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 16px 18px;
+  align-items: start;
+}
+
+.console-settings,
+.console-logs {
+  min-width: 0;
+  padding: 12px 14px;
+}
+
+.console-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.console-form {
+  display: grid;
+  gap: 8px;
+}
+
+.console-form .input {
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+  width: 100%;
+}
+
+.console-form select.input {
+  height: 30px;
+}
+
+.console-field {
+  display: grid;
+  gap: 3px;
+}
+
+.console-field > label {
+  font-size: 12px;
+  color: var(--text-soft, #46536a);
+}
+
+.console-field .form-help {
+  margin: 0;
+  font-size: 11px;
+}
+
+.console-field-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.console-logs {
+  display: flex;
+  flex-direction: column;
+  min-height: 420px;
+}
+
+.console-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.console-stats span {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-soft, #f1f5fb);
+  color: var(--text-soft, #46536a);
+  font-size: 12px;
+}
+
+.console-stats b {
+  color: var(--text, #172033);
+}
+
+.console-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  max-height: calc(100vh - 290px);
+  overflow: auto;
+  border: 1px solid var(--border, #e3e8f0);
+  border-radius: 10px;
+  background: var(--surface, #fbfcff);
+}
+
+.console-log-row {
+  display: grid;
+  grid-template-columns: 66px 54px minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border, #eef2f8);
+  font-size: 12px;
+}
+
+.console-log-row:last-child {
+  border-bottom: none;
+}
+
+.console-log-time {
+  color: var(--muted, #98a2b3);
+  font-variant-numeric: tabular-nums;
+}
+
+.console-log-level {
+  color: var(--muted, #68748a);
+  font-size: 11px;
+}
+
+.console-log-row.warn .console-log-level { color: #b45309; }
+.console-log-row.error .console-log-level { color: #dc2626; }
+.console-log-row.success .console-log-level { color: #15803d; }
+
+.console-log-message {
+  overflow-wrap: anywhere;
+  color: var(--text, #2d3a4f);
+}
+
+.console-empty {
+  padding: 18px;
+  color: var(--muted, #98a2b3);
+  text-align: center;
+}
+
+.console-filter {
+  font-size: 12px;
+  color: #68748a;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .console-main { grid-template-columns: 1fr; }
+  .console-message { max-width: none; }
+}

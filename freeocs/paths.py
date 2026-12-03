@@ -65,7 +65,7 @@ class AppPaths:
 
     @property
     def log_file(self) -> Path:
-        return self.log_dir / "freeocs.log"
+        return self.log_dir / "llmFWL.log"
 
     @property
     def default_model_download_dir(self) -> Path:
@@ -162,7 +162,7 @@ def build_paths(
 
     # Keep the extension outside XDG hidden directories: snap-packaged Firefox
     # cannot read hidden paths such as ~/.local/share via its home interface.
-    public_extension_dir = Path.home() / "FreeOCS" / "extensions"
+    public_extension_dir = Path.home() / "llmFWL" / "extensions"
 
     return AppPaths(
         repo=root,

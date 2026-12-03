@@ -43,6 +43,12 @@ SUPPORTED_WEBSITES = (
         "https://ucloud.unipus.cn/",
     ),
     SupportedWebsite(
+        "welearn",
+        "WE Learn",
+        "随行课堂练习与测试；按课件答案数据回填，默认停在提交页等待人工确认。",
+        "https://welearn.sflep.com/",
+    ),
+    SupportedWebsite(
         "zhihuishu",
         "智慧树",
         "课程目录、章节测验与练习；默认停在提交页等待人工确认。",

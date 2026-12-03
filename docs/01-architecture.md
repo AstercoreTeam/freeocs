@@ -2,7 +2,7 @@
 
 ## 1. 目标
 
-FreeOCS v1 要交付一个能在 Linux 桌面上直接运行的 pywebview 应用：
+llmFWL v1 要交付一个能在 Linux 桌面上直接运行的 pywebview 应用：
 
 1. 打开即见统一控制台，能配置大模型、安装/启用插件与模块。
 2. 能通过浏览器扩展操作 U校园网页，完成识别题目、听力转写、作答、回填、连续学习，但**停在提交前**。
@@ -81,7 +81,7 @@ v1 的 API 面很小（十几条路由），`http.server.ThreadingHTTPServer` �
 ## 5. 分层与目标目录
 
 ```text
-FreeOCS/
+llmFWL/
 ├── main.py                     # 入口：初始化路径/配置/包/服务，创建窗口
 ├── pyproject.toml
 ├── README.md
@@ -275,14 +275,14 @@ FreeOCS/
 
 | 类型 | Linux | Windows |
 | --- | --- | --- |
-| 配置 | `~/.config/FreeOCS/settings.json` | `%APPDATA%\FreeOCS\settings.json` |
-| 数据 | `~/.local/share/FreeOCS/` | `%LOCALAPPDATA%\FreeOCS\` |
+| 配置 | `~/.config/llmFWL/settings.json` | `%APPDATA%\llmFWL\settings.json` |
+| 数据 | `~/.local/share/llmFWL/` | `%LOCALAPPDATA%\llmFWL\` |
 | 包 | `<data>/packages/<id>/` | 同左 |
 | 内置包缓存 | `<data>/builtin/<id>-<version>/` | 同左 |
 | 模型 | `<data>/models/<name>/` | 同左 |
 | TTS 输出 | `<data>/audio/` | 同左 |
-| 日志 | `<data>/logs/freeocs.log` | 同左 |
-| 扩展 | `~/FreeOCS/extensions/{chromium,firefox}/` | `%USERPROFILE%\FreeOCS\extensions\` |
+| 日志 | `<data>/logs/llmFWL.log` | 同左 |
+| 扩展 | `~/llmFWL/extensions/{chromium,firefox}/` | `%USERPROFILE%\llmFWL\extensions\` |
 
 支持 `--portable`：上述路径改为可执行文件旁的 `./data/`，便于 U 盘携带。
 

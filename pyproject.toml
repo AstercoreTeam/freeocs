@@ -8,9 +8,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "freeocs"
+name = "llmFWL"
 version = "0.2.0"
-description = "FreeOCS - local-first, plugin-based study assistant desktop app"
+description = "llmFWL - local-first, plugin-based study assistant desktop app"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "AGPL-3.0-only" }
@@ -30,7 +30,7 @@ asr = ["faster-whisper>=1.2,<2", "av>=15,<16", "imageio-ffmpeg>=0.4"]
 ocr = ["rapidocr-onnxruntime>=1.4", "pillow>=10"]
 tts = ["pyttsx3>=2.90,<3", "edge-tts>=6.1"]
 dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6", "pyinstaller>=6.6", "playwright>=1.48"]
-all = ["freeocs[asr,ocr,tts]"]
+all = ["llmFWL[asr,ocr,tts]"]
 packaging = ["pyinstaller>=6.6"]
 
 [tool.setuptools.packages.find]

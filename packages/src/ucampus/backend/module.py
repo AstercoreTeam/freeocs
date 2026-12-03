@@ -215,6 +215,7 @@ class UcampusModule(Module):
             "listen": self._listen,
             "tts": self._tts,
             "unrecognized": self._unrecognized,
+            "coverage": self._coverage,
             "finish": self._finish,
             "state": lambda _payload: self.status(),
             "release": self._release,
@@ -408,6 +409,47 @@ class UcampusModule(Module):
         self.ctx.log(level, message, page_url=entry["url"])
         return {"ok": True}
 
+    _COVERAGE_FIELDS = (
+        "phase", "seq", "at", "url", "title", "task", "practice", "question",
+        "question_type", "classification", "status", "result_type", "answered",
+        "duration_ms", "reason", "error", "audio_count", "has_video",
+        "has_submit", "has_quiz_shell", "completed", "client_id", "frame",
+        "visit", "step_key",
+    )
+
+    def _coverage(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Append one page-coverage observation as JSONL for offline analysis."""
+        record: dict[str, Any] = {}
+        for key in self._COVERAGE_FIELDS:
+            if key not in payload:
+                continue
+            value = payload.get(key)
+            if key in {"question", "reason", "error", "status"}:
+                value = str(value or "")[:2000]
+            elif key == "step_key":
+                value = str(value or "")[:4000]
+            elif key in {"url", "title"}:
+                value = str(value or "")[:2048]
+            elif isinstance(value, list):
+                value = [str(item)[:500] for item in value[:50]]
+            elif isinstance(value, dict):
+                value = {
+                    str(key)[:80]: str(item)[:500]
+                    for key, item in list(value.items())[:50]
+                }
+            record[key] = value
+        if not record.get("phase"):
+            record["phase"] = "observed"
+        record["ts"] = _now()
+        folder = self.ctx.data_dir / "coverage"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{datetime.now():%Y-%m-%d}.jsonl"
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with self._lock:
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+        return {"ok": True, "path": str(path)}
+
     def _answer(self, payload: dict[str, Any]) -> dict[str, Any]:
         question = str(payload.get("question", "") or "").strip()
         if not question:
@@ -525,7 +567,7 @@ class UcampusModule(Module):
             }
 
         lines = [
-            "你是给 FreeOCS 开发者写页面分析报告的助手。请分析这个 U校园 页面，告诉开发者它是什么页面、DOM 如何组织、为什么自动识别失败、应该怎样适配。",
+            "你是给 llmFWL 开发者写页面分析报告的助手。请分析这个 U校园 页面，告诉开发者它是什么页面、DOM 如何组织、为什么自动识别失败、应该怎样适配。",
             f"页面：{title} {url}",
             f"失败原因：{reason}",
             f"当前题目文本：{question or '(未提取到题目文本)'}",
@@ -626,7 +668,7 @@ class UcampusModule(Module):
     def _ai_report_text(payload: dict[str, Any], result: dict[str, Any]) -> str:
         actions = result.get("actions") or []
         lines = [
-            "# FreeOCS U校园页面分析报告（供开发者）",
+            "# llmFWL U校园页面分析报告（供开发者）",
             "",
             f"- 页面：{payload.get('title', '')}",
             f"- URL：{payload.get('url', '')}",
@@ -665,7 +707,7 @@ class UcampusModule(Module):
         reason = str(payload.get("reason", "") or "")
         reason = re.sub(r"[\\/:*?\"<>|\s]+", "_", reason).strip("_")[:16]
         suffix = f"_{reason}" if reason else ""
-        target = folder / f"FreeOCS_AI报告_{stamp}_{title}{suffix}_{digest[:6]}.zip"
+        target = folder / f"llmFWL_AI报告_{stamp}_{title}{suffix}_{digest[:6]}.zip"
         meta = {
             "saved_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "url": url,

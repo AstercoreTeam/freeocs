@@ -1,12 +1,12 @@
 # 12 模型下载与配置
 
-FreeOCS 安装包只包含运行时依赖，默认**不包含模型权重**（构建时可用 `--models` 一并打入）。本文列出可选模型的下载地址、目录结构和设置页对应关系。
+llmFWL 安装包只包含运行时依赖，默认**不包含模型权重**（构建时可用 `--models` 一并打入）。本文列出可选模型的下载地址、目录结构和设置页对应关系。
 
-模型体积较大，请先确认磁盘空间。模型文件统一放在**数据目录**的 `models/`（默认 `%LOCALAPPDATA%\FreeOCS\models`，
+模型体积较大，请先确认磁盘空间。模型文件统一放在**数据目录**的 `models/`（默认 `%LOCALAPPDATA%\llmFWL\models`，
 便携模式为 `data/models`）；模型不进入 git，也不要求放在程序安装目录。
 
-> 不要把 `data/models` 或 `data/chromium` 做成指向 `dist/FreeOCS/_internal/...` 的目录链接（junction）。
-> 重新打包会先删除 `dist/FreeOCS`，链接会失效，看起来就像模型或 Chromium“消失”了。
+> 不要把 `data/models` 或 `data/chromium` 做成指向 `dist/llmFWL/_internal/...` 的目录链接（junction）。
+> 重新打包会先删除 `dist/llmFWL`，链接会失效，看起来就像模型或 Chromium“消失”了。
 > 数据目录应保持为真实目录，和打包输出目录相互独立。
 
 ## 0. 应用内下载
@@ -27,7 +27,7 @@ FreeOCS 安装包只包含运行时依赖，默认**不包含模型权重**（�
 不使用这里的下载源。
 
 模型下载页还提供 Ollama 模型拉取；Ollama 管理其模型存储位置，此操作不使用上方的保存目录。
-请先安装并启动 Ollama，再拉取推荐模型 `qwen2.5vl:7b`。文件模型许可与 FreeOCS 许可相互独立；
+请先安装并启动 Ollama，再拉取推荐模型 `qwen2.5vl:7b`。文件模型许可与 llmFWL 许可相互独立；
 下载前请查看对应模型仓库的许可。云端大模型和本地 Ollama 的连接配置位于首页。
 
 ## 0.1 查看已安装模型
@@ -278,7 +278,7 @@ ollama run modelscope.cn/unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M
 ```
 
 魔搭会自动带上 `mmproj` 投影文件。拉取后在 `ollama list` 里确认模型名，
-再到 FreeOCS「首页 → 大模型配置」把模型名改成对应值即可；若想保持 `qwen2.5vl:7b` 这个名字，
+再到 llmFWL「首页 → 大模型配置」把模型名改成对应值即可；若想保持 `qwen2.5vl:7b` 这个名字，
 也可以下载 GGUF 和 `mmproj-F16.gguf` 后用 `ollama create` 自建。
 
 ### 8.3 手动放置
@@ -305,11 +305,11 @@ ollama run modelscope.cn/unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M
 
 ## 10. 模型与许可
 
-模型文件不随 FreeOCS 分发，使用前请阅读对应模型仓库的许可条款：
+模型文件不随 llmFWL 分发，使用前请阅读对应模型仓库的许可条款：
 
 - faster-whisper：Systran/faster-whisper-base
 - Kokoro：hexgrad/Kokoro-82M 及 KokoClone 模型仓库
 - Kanade：frothywater/kanade-12.5hz
 - Vocos：charactr/vocos-mel-24khz
 
-模型许可与 FreeOCS 的 AGPL-3.0-only 许可相互独立。
+模型许可与 llmFWL 的 AGPL-3.0-only 许可相互独立。

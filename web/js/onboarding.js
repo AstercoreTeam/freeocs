@@ -25,19 +25,59 @@
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
+  const STEPS = ["准备组件", "下载", "大模型", "完成"];
+
+  function stepper(active) {
+    return `<ol class="onboarding-steps">${STEPS.map((label, index) => {
+      const state = index < active ? "done" : index === active ? "active" : "";
+      return `<li class="onboarding-step ${state}">
+        <span class="onboarding-step-index">${index < active ? "✓" : index + 1}</span>
+        <span class="onboarding-step-label">${escapeHtml(label)}</span>
+      </li>`;
+    }).join("")}</ol>`;
+  }
+
+  function heroBanner() {
+    return `
+      <figure class="brand-hero onboarding-hero">
+        <img src="assets/onboarding-hero.jpg" alt="">
+      </figure>`;
+  }
+
+  function card(options) {
+    const withHero = options.hero !== false;
+    return `
+      <div class="onboarding-card${options.className ? ` ${options.className}` : ""}" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+        ${withHero ? heroBanner() : ""}
+        <div class="onboarding-inner">
+          ${stepper(options.step || 0)}
+          <div class="onboarding-head">
+            <div>
+              <h2 id="onboarding-title">${options.title}</h2>
+              <p class="onboarding-sub">${options.subtitle}</p>
+            </div>
+            ${options.badge ? `<div class="onboarding-platform">${options.badge}</div>` : ""}
+          </div>
+          ${options.body || ""}
+          ${options.footer ? `<div class="onboarding-actions">${options.footer}</div>` : ""}
+          ${options.footnote ? `<p class="onboarding-footnote">${options.footnote}</p>` : ""}
+        </div>
+      </div>`;
+  }
+
   function platformLabel() {
     const name = info.system || info.platform || "未知";
     return info.release ? `${name} ${info.release}` : name;
   }
 
-  function optionRow(id, title, description, checked, installed, disabled, note) {
+  function optionRow(id, title, description, checked, installed, disabled, note, sizeMb) {
     const locked = installed || disabled;
     let hint = description;
     if (installed) hint = "已安装，无需重复下载。";
     else if (disabled) hint = "当前平台不支持自动安装。";
     return `
       <label class="onboarding-option${locked ? " disabled" : ""}">
-        <input type="checkbox" id="onboarding-${id}" ${checked && !locked ? "checked" : ""} ${locked ? "disabled" : ""}>
+        <input type="checkbox" id="onboarding-${id}" data-size="${Number(sizeMb) || 0}" ${checked && !locked ? "checked" : ""} ${locked ? "disabled" : ""}>
         <span class="onboarding-option-body">
           <span class="onboarding-option-title">
             <strong>${escapeHtml(title)}</strong>
@@ -46,6 +86,29 @@
           ${note ? `<span class="onboarding-note">${escapeHtml(note)}</span>` : ""}
         </span>
       </label>`;
+  }
+
+  function bindSummary() {
+    const summary = gate().querySelector("#onboarding-summary");
+    const boxes = gate().querySelectorAll(".onboarding-options input[type=checkbox]");
+    if (!summary || !boxes.length) return;
+    const update = () => {
+      let count = 0;
+      let total = 0;
+      boxes.forEach((box) => {
+        if (!box.checked) return;
+        count += 1;
+        total += Number(box.dataset.size || 0);
+      });
+      if (!count) {
+        summary.textContent = "未选择组件，将直接进入大模型配置。";
+        return;
+      }
+      const size = total >= 1024 ? `${(total / 1024).toFixed(1)} GB` : `${total} MB`;
+      summary.textContent = `已选 ${count} 项 · 约 ${size}`;
+    };
+    boxes.forEach((box) => box.addEventListener("change", update));
+    update();
   }
 
   function renderOptions() {
@@ -61,19 +124,20 @@
       ? ""
       : "下载后优先用于自动加载浏览器扩展，无需安装；未下载时会使用系统 Edge / Chrome。";
     const ttsName = tts.name || "文字转语音（Kokoro 英文 + 中文）";
-    gate().innerHTML = `
-      <div class="onboarding-card" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
-        <div class="onboarding-head">
-          <div>
-            <h2 id="onboarding-title">初始化 FreeOCS</h2>
-            <p class="onboarding-sub">第一次启动，先选择要准备的组件。全部可以稍后在「模型下载」和「操作指南」里补装。</p>
-          </div>
-          <div class="onboarding-platform">${systemBadge}</div>
-        </div>
+    gate().innerHTML = card({
+      step: 0,
+      badge: systemBadge,
+      title: "欢迎使用 llmFWL",
+      subtitle: "三步就能跑起来：准备组件、配置大模型、开始使用。每一步都可以跳过，之后在「模型下载」和「操作指南」里随时补。",
+      body: `
         <div class="onboarding-system">
-          <div>检测到系统：<strong>${escapeHtml(platformLabel())}</strong></div>
-          <div class="mono">数据目录：${escapeHtml(info.data_dir || "")}</div>
-          ${info.is_windows ? "" : '<div class="form-help">内置 Chromium 在非 Windows 上也能使用，本引导的默认选项主要面向 Windows。</div>'}
+          <div class="onboarding-system-row"><span>系统</span><strong>${escapeHtml(platformLabel())}</strong></div>
+          <div class="onboarding-system-row"><span>数据目录</span><code class="mono">${escapeHtml(info.data_dir || "")}</code></div>
+          ${info.is_windows ? "" : '<div class="onboarding-system-row"><span>提示</span><span>内置 Chromium 在非 Windows 上也能使用，本引导默认选项主要面向 Windows。</span></div>'}
+        </div>
+        <div class="onboarding-section-head">
+          <h3>准备组件</h3>
+          <p id="onboarding-summary"></p>
         </div>
         <div class="onboarding-options">
           ${optionRow(
@@ -82,34 +146,38 @@
             chromiumDescription,
             Boolean(defaults.chromium),
             Boolean(chromium.installed),
-            chromium.supported === false
+            chromium.supported === false,
+            "",
+            360
           )}
           ${optionRow(
             "asr",
             asr.name || "语音转文字（faster-whisper base）",
-            `约 140 MB。${asr.installed ? "" : "下载后用于把课程音频转成文字。"}`,
+            "约 140 MB。下载后用于把课程音频转成文字。",
             Boolean(defaults.asr),
             Boolean(asr.installed),
             false,
-            "英语课程需要使用"
+            "英语课程需要使用",
+            140
           )}
           ${optionRow(
             "tts",
             ttsName,
-            `约 290 MB。${tts.installed ? "" : "下载后用于朗读和克隆语音。"}`,
+            "约 290 MB。下载后用于朗读和克隆语音。",
             Boolean(defaults.tts),
             Boolean(tts.installed),
             false,
-            "英语课程需要使用"
+            "英语课程需要使用",
+            290
           )}
-        </div>
-        <div class="onboarding-actions">
-          <button class="btn" id="onboarding-skip" type="button">以后再说</button>
-          <button class="btn btn-primary" id="onboarding-start" type="button">开始初始化</button>
-        </div>
-        <p class="onboarding-footnote">下载会从国内可访问的镜像自动选择较快的源，过程中可以关闭窗口，已完成的文件会保留。</p>
-      </div>`;
+        </div>`,
+      footer: `
+        <button class="btn" id="onboarding-skip" type="button">以后再说</button>
+        <button class="btn btn-primary" id="onboarding-start" type="button">开始初始化</button>`,
+      footnote: "下载会从国内可访问的镜像自动选择较快的源，过程中可以关闭窗口，已完成的文件会保留。",
+    });
 
+    bindSummary();
     document.getElementById("onboarding-skip").addEventListener("click", () => void skip());
     document.getElementById("onboarding-start").addEventListener("click", () => void start());
   }
@@ -128,17 +196,18 @@
   }
 
   function renderProgress(tasks) {
-    gate().innerHTML = `
-      <div class="onboarding-card" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
-        <div class="onboarding-head">
-          <div>
-            <h2 id="onboarding-title">正在初始化</h2>
-            <p class="onboarding-sub">正在下载所选组件，请保持窗口打开。已完成或失败的项目会保留已有文件。</p>
-          </div>
-        </div>
+    gate().innerHTML = card({
+      step: 1,
+      title: "正在准备组件",
+      subtitle: "下载会从镜像自动选源。已完成或失败的项目都会保留文件，之后可以在「模型下载」里续传。",
+      body: `
         <div class="onboarding-system">
-          <div>系统：<strong>${escapeHtml(platformLabel())}</strong></div>
-          <div class="mono">保存位置：${escapeHtml(info.default_model_dir || info.data_dir || "")}</div>
+          <div class="onboarding-system-row"><span>系统</span><strong>${escapeHtml(platformLabel())}</strong></div>
+          <div class="onboarding-system-row"><span>保存位置</span><code class="mono">${escapeHtml(info.default_model_dir || info.data_dir || "")}</code></div>
+        </div>
+        <div class="onboarding-overall">
+          <div class="onboarding-overall-head"><strong>总体进度</strong><span id="onboarding-overall-text">0 / ${tasks.length}</span></div>
+          <div class="onboarding-progress-track"><span id="onboarding-overall-bar" style="width:0%"></span></div>
         </div>
         <div class="onboarding-task-list">
           ${tasks.map((task) => `
@@ -150,11 +219,22 @@
               <div class="onboarding-progress-track"><span style="width:0%"></span></div>
               <div class="onboarding-task-detail form-help"></div>
             </div>`).join("")}
-        </div>
-        <div class="onboarding-actions">
-          <span class="form-help">下载期间请勿关闭应用。</span>
-        </div>
-      </div>`;
+        </div>`,
+      footer: `<span class="onboarding-wait form-help">下载期间请勿关闭应用。</span>`,
+    });
+  }
+
+  function updateOverall() {
+    const rows = gate().querySelectorAll(".onboarding-task");
+    if (!rows.length) return;
+    let done = 0;
+    rows.forEach((row) => {
+      if (row.classList.contains("done")) done += 1;
+    });
+    const bar = document.getElementById("onboarding-overall-bar");
+    const text = document.getElementById("onboarding-overall-text");
+    if (bar) bar.style.width = `${Math.round((done / rows.length) * 100)}%`;
+    if (text) text.textContent = `${done} / ${rows.length}`;
   }
 
   function updateTask(key, percent, state, detail) {
@@ -178,6 +258,7 @@
     }
     const detailEl = row.querySelector(".onboarding-task-detail");
     if (detailEl) detailEl.textContent = detail || "";
+    updateOverall();
   }
 
   async function runChromium(taskKey) {
@@ -284,24 +365,23 @@
           <span class="form-help">${escapeHtml(llmLabel)}</span>
         </div>`
       : "";
-    gate().innerHTML = `
-      <div class="onboarding-card" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
-        <div class="onboarding-head">
-          <div>
-            <h2 id="onboarding-title">${skipped ? "已跳过初始化" : "初始化完成"}</h2>
-            <p class="onboarding-sub">${skipped
-              ? "之后可以在「模型下载」和「操作指南」里随时准备这些组件。"
-              : "可以进入 FreeOCS 了；失败的项目可以在「模型下载」里重试，大模型配置可在首页修改。"}</p>
-          </div>
-          <div class="onboarding-platform">
-            <span class="badge ${info.is_windows ? "success" : "warning"}">${escapeHtml(platformLabel())}</span>
-          </div>
-        </div>
+    gate().innerHTML = card({
+      step: 3,
+      badge: `<span class="badge ${info.is_windows ? "success" : "warning"}">${escapeHtml(platformLabel())}</span>`,
+      title: skipped ? "已跳过初始化" : "初始化完成",
+      subtitle: skipped
+        ? "之后可以在「模型下载」和「操作指南」里随时准备这些组件。"
+        : "可以进入 llmFWL 了；失败的项目可以在「模型下载」里重试，大模型配置可在首页修改。",
+      body: `
         <div class="onboarding-results">${rows}${llmRow || (!rows ? '<p class="form-help">没有选择需要下载的组件。</p>' : "")}</div>
-        <div class="onboarding-actions">
-          <button class="btn btn-primary" id="onboarding-enter" type="button">进入 FreeOCS</button>
-        </div>
-      </div>`;
+        <div class="onboarding-section-head"><h3>接下来</h3></div>
+        <ol class="onboarding-next">
+          <li>打开内置浏览器，登录学习通 / U校园 / 智慧树。</li>
+          <li>回到首页选择要执行的网页，展开常用配置后再启动模块。</li>
+          <li>需要排错时看「操作指南」和「日志」，也可以在这里重新运行引导。</li>
+        </ol>`,
+      footer: `<button class="btn btn-primary" id="onboarding-enter" type="button">进入 llmFWL</button>`,
+    });
     document.getElementById("onboarding-enter").addEventListener("click", () => {
       close();
       if (finish) finish();
@@ -391,15 +471,12 @@
     const initialMode = llm.provider_mode === "ollama"
       ? "ollama"
       : (hasKey ? "cloud" : (llm.recommended === "ollama" ? "ollama" : "cloud"));
-    gate().innerHTML = `
-      <div class="onboarding-card" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
-        <div class="onboarding-head">
-          <div>
-            <h2 id="onboarding-title">配置大语言模型</h2>
-            <p class="onboarding-sub">最后一步：选择模型来源。保存后可在首页随时修改，也可以暂时跳过。</p>
-          </div>
-          <div class="onboarding-platform">${llmStatusBadge(llm)}</div>
-        </div>
+    gate().innerHTML = card({
+      step: 2,
+      badge: llmStatusBadge(llm),
+      title: "配置大语言模型",
+      subtitle: "最后一步：选择模型来源。保存后可在首页随时修改，也可以暂时跳过。",
+      body: `
         <div class="onboarding-llm-status">
           <div><strong>Ollama</strong> ${llmStatusBadge(llm)}</div>
           <div><strong>DeepSeek API</strong> ${hasKey ? '<span class="badge success">已配置 Key</span>' : '<span class="badge warning">未配置 Key</span>'}</div>
@@ -414,13 +491,12 @@
             <span><strong>DeepSeek API</strong><small>填写 API Key 即可使用，适合不想本地部署的用户。</small></span>
           </label>
         </div>
-        <div id="onboarding-llm-panel"></div>
-        <div class="onboarding-actions">
-          <button class="btn" id="onboarding-llm-skip" type="button">稍后设置</button>
-          <button class="btn btn-primary" id="onboarding-llm-save" type="button">保存并继续</button>
-        </div>
-        <p class="onboarding-footnote">保存后可在「首页 → 模型配置」测试连接。Ollama 服务未启动时会保存配置但暂不可用。</p>
-      </div>`;
+        <div id="onboarding-llm-panel"></div>`,
+      footer: `
+        <button class="btn" id="onboarding-llm-skip" type="button">稍后设置</button>
+        <button class="btn btn-primary" id="onboarding-llm-save" type="button">保存并继续</button>`,
+      footnote: "保存后可在「首页 → 模型配置」测试连接。Ollama 服务未启动时会保存配置但暂不可用。",
+    });
     const radios = gate().querySelectorAll('input[name="onboarding-llm"]');
     const refreshPanel = () => {
       const mode = gate().querySelector('input[name="onboarding-llm"]:checked')?.value || "cloud";
@@ -521,7 +597,7 @@
       return;
     }
     element.hidden = false;
-    element.innerHTML = '<div class="onboarding-card"><div class="page-loading"><span class="spinner"></span> 正在读取系统信息…</div></div>';
+    element.innerHTML = '<div class="onboarding-card"><div class="onboarding-loading page-loading"><span class="spinner"></span> 正在读取系统信息…</div></div>';
     try {
       const result = await API.must("get_onboarding");
       if (!result.required) {
@@ -534,11 +610,13 @@
     } catch (error) {
       element.innerHTML = `
         <div class="onboarding-card" role="dialog" aria-modal="true">
-          <h2>无法初始化</h2>
-          <p class="onboarding-sub">${escapeHtml(error.message || "无法读取系统信息")}</p>
-          <div class="onboarding-actions">
-            <button class="btn" id="onboarding-retry" type="button">重试</button>
-            <button class="btn btn-primary" id="onboarding-skip-error" type="button">跳过</button>
+          <div class="onboarding-inner">
+            <h2>无法初始化</h2>
+            <p class="onboarding-sub">${escapeHtml(error.message || "无法读取系统信息")}</p>
+            <div class="onboarding-actions">
+              <button class="btn" id="onboarding-retry" type="button">重试</button>
+              <button class="btn btn-primary" id="onboarding-skip-error" type="button">跳过</button>
+            </div>
           </div>
         </div>`;
       document.getElementById("onboarding-retry").addEventListener("click", () => void show(finish));

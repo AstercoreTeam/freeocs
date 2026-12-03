@@ -258,3 +258,81 @@ Practice 最后一题的底部按钮通常不再是“下一题”，而是“�
 - 拖动过程中不会触发页面文本选择或点击穿透。
 
 控制器只在顶层页面注入；iframe 内的页面不会重复显示。
+
+## 14. 控件晚挂载与“通解”边界
+
+U校园的部分 Practice 页面会先渲染题目外壳，再异步填充下拉选项。典型 DOM 是：
+
+```html
+<span class="fe-scoop">
+  <span class="scoop-select-wrapper">
+    <div style="visibility: hidden">...选项...</div>
+    <span class="ant-dropdown-trigger user-answer empty">
+      <div class="user-answer-text">点击选择</div>
+    </span>
+  </span>
+</span>
+```
+
+如果 Agent 在选项填充前扫描，会看到 `scoop-select-wrapper` 但读不到选项。旧逻辑要求“至少两个选项”才认这个下拉，于是整页被判定为 `unsupported`。现在的处理：
+
+1. 先保留只有 trigger、暂时没有选项的 `.scoop-select-wrapper`，不再整页丢弃；
+2. 页面出现 `.fe-scoop`、`.question-common-abs-choice` 等题目外壳但控件未就绪时，最多等待约 7 秒重新识别；
+3. 下拉题在请求模型前调用 `hydrateDropdowns()`，等待隐藏选项列表填好；必要时点开 trigger 从 portal 读取可见选项，再关闭；
+4. 如果选项始终没有出现，停止并提示“下拉选项尚未加载完成”，而不是把该页当无题页跳过；
+5. `isContentOnlyPage()` 只有在页面没有题目外壳时才允许按内容页继续。
+
+这解决了“先挂壳、后填数据”这一类页面，但不存在适用于所有页面的单一选择器：
+
+- 不同 U校园题型/版本仍可能使用完全不同的 DOM；
+- 纯 Canvas、图片题、跨域 iframe 或需要真实鼠标轨迹的交互无法靠 DOM 规则覆盖；
+- 完全未知的页面仍应使用面板的“生成兼容性报告”，由模型基于保存的 HTML 和可交互元素给出适配建议，而不是自动猜测点击。
+
+因此这里采用的是“通用加载/安全规则 + 已知题型适配”，不是无条件的全页面通解。
+
+## 15. 页面覆盖率监控
+
+页面 Agent 现在会把每次页面观察写入 JSONL，而不是只把结果留在面板日志里：
+
+```text
+<数据目录>/package-data/ucampus/coverage/YYYY-MM-DD.jsonl
+```
+
+每次记录包含：
+
+- `phase`：`observed` / `enter` / `leave`；
+- `step_key`：用于把同一页面的进入、离开事件归并；
+- `task`、`practice`、`url`、`title`；
+- `question`、`question_type`、`classification`；
+- `status`：`answered` / `skipped` / `unsupported` / `error` / `stopped` / `incomplete` / `content` / `video`；
+- `answered`、`duration_ms`、`reason`、`error`；
+- 音频数量、视频/提交按钮/题目外壳等信号。
+
+两层采样保证“尽量每个页面都被看到”：
+
+1. `processQuestion()` 外包一层监控：进入页面记 `enter`，返回或异常记 `leave`，因此跳过/停止也有结果；
+2. `pollController()` 每次轮询做 `observed` 采样，页面 key 变化时记录，因此即使某页没有进入 `processQuestion()`（例如导航目标或空内容页）也能留下痕迹。
+
+配套脚本：
+
+```bash
+# 默认读取 data/package-data/ucampus/coverage
+python scripts/monitor_ucampus.py
+
+# 持续刷新
+python scripts/monitor_ucampus.py --follow
+
+# 生成 Markdown 报告 + JSON
+python scripts/monitor_ucampus.py --report coverage-report.md
+python scripts/monitor_ucampus.py --json
+```
+
+如果当前运行的是旧版模块后端，尚未加载 `/coverage` 接口，可以先用**外部实时监控**，它通过运行中的 `/call` 桥轮询页面，不需要重启应用：
+
+```bash
+python scripts/monitor_ucampus_live.py --interval 1.5
+```
+
+脚本会把每次页面切换写成 `coverage/live-YYYY-MM-DD.jsonl`，并标记 `answered / skipped / error / incomplete`。它和页面内埋点互补：页面内埋点能抓到快速跳转，外部轮询不需要重启即可先跑起来。
+
+汇总会区分“已作答 / 已跳过 / 未识别停止 / 出错中止 / 进入后未完成”，并列出需要关注的页面、题目和原因。`skipped`、`unsupported`、`error`、`stopped` 以及进入后没有 `leave` 的 `incomplete` 页面会被标为关注项。

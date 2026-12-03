@@ -62,7 +62,7 @@ def _file_candidates(log_file: Path) -> list[Path]:
     return [
         log_file,
         Path.cwd() / "logs" / log_file.name,
-        Path(tempfile.gettempdir()) / "FreeOCS" / log_file.name,
+        Path(tempfile.gettempdir()) / "llmFWL" / log_file.name,
     ]
 
 

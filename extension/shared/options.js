@@ -42,9 +42,9 @@ async function test() {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/health`, { cache: "no-store" });
     const data = await response.json();
-    setStatus(`已连接 FreeOCS ${data.version || ""}（${data.name || "服务"}），端口 ${port}`, "ok");
+    setStatus(`已连接 llmFWL ${data.version || ""}（${data.name || "服务"}），端口 ${port}`, "ok");
   } catch (error) {
-    setStatus(`无法连接 127.0.0.1:${port}\n请确认 FreeOCS 正在运行、端口一致。\n${error.message || error}`, "bad");
+    setStatus(`无法连接 127.0.0.1:${port}\n请确认 llmFWL 正在运行、端口一致。\n${error.message || error}`, "bad");
   }
 }
 

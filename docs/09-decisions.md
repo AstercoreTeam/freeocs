@@ -247,7 +247,7 @@
 
 **决策**：
 
-- 配置存 `~/.config/FreeOCS/settings.json`（Windows `%APPDATA%`）。
+- 配置存 `~/.config/llmFWL/settings.json`（Windows `%APPDATA%`）。
 - 文件权限 `0600`（Windows 依赖用户目录 ACL）。
 - API Key 明文存储；UI 不回显；日志脱敏。
 - 提供“打开配置目录”；文档明确风险。

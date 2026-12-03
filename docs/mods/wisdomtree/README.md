@@ -1,6 +1,6 @@
 # 智慧树浏览器模块
 
-智慧树模块现通过 FreeOCS 浏览器扩展运行，不再使用 Android、ADB 或 `uiautomator`。页面 Agent 负责读取智慧树页面、执行页面交互；Python 模块负责状态管理和模型调用。
+智慧树模块现通过 llmFWL 浏览器扩展运行，不再使用 Android、ADB 或 `uiautomator`。页面 Agent 负责读取智慧树页面、执行页面交互；Python 模块负责状态管理和模型调用。
 
 ## 组成
 
@@ -9,16 +9,16 @@ packages/src/wisdomtree/
   manifest.json                 Web 平台、站点权限、设置和 Agent 声明
   backend/module.py              页面 API、标签页租约、状态与 LLM 答案
   web/page-agent.js              页面识别、课程流程和题目交互
-  web/panel.js                   FreeOCS 模块状态面板
+  web/panel.js                   llmFWL 模块状态面板
 ```
 
-模块依赖 `web.bridge` 与 `llm.chat`。模型由 FreeOCS 的全局设置和能力绑定提供，不在智慧树模块中单独保存模型密钥。
+模块依赖 `web.bridge` 与 `llm.chat`。模型由 llmFWL 的全局设置和能力绑定提供，不在智慧树模块中单独保存模型密钥。
 
 ## 使用流程
 
-1. 在 FreeOCS 中配置文本模型并安装/启用浏览器扩展。
+1. 在 llmFWL 中配置文本模型并安装/启用浏览器扩展。
 2. 在扩展所在的浏览器中登录智慧树，打开智慧树课程或测验页面。
-3. 从 FreeOCS “应用与插件”启动智慧树模块。
+3. 从 llmFWL “应用与插件”启动智慧树模块。
 4. 检查智慧树模块面板中的连接状态、当前页面和题目状态。
 5. 默认在提交页停止；检查答案后由用户决定是否提交。
 
@@ -36,7 +36,7 @@ packages/src/wisdomtree/
 
 ## 状态持久化
 
-页面端通过模块 API 读取和保存脚本状态，后端文件位于 FreeOCS 数据目录下 `package-data/wisdomtree/agent-state.json`。文件使用格式标记和版本号，保存采用同目录临时文件原子替换；格式未知或损坏时会报告错误，不覆盖原文件。
+页面端通过模块 API 读取和保存脚本状态，后端文件位于 llmFWL 数据目录下 `package-data/wisdomtree/agent-state.json`。文件使用格式标记和版本号，保存采用同目录临时文件原子替换；格式未知或损坏时会报告错误，不覆盖原文件。
 
 ## 测试
 

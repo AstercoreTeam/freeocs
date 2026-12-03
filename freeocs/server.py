@@ -107,7 +107,7 @@ class LocalServer:
     def health(self) -> dict[str, Any]:
         return {
             "ok": True,
-            "name": "FreeOCS",
+            "name": "llmFWL",
             "version": __version__,
             "uptime": round(time.time() - self.started_at, 1),
             "extension_connected": self.extension_connected(),

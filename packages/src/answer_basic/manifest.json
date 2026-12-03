@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "type": "plugin",
   "description": "基于大模型的选择题辅助：题干 + 选项 → 一个选项。",
-  "author": "FreeOCS",
+  "author": "llmFWL",
   "license": "AGPL-3.0-only",
   "entry": "main:setup",
   "platform": "any",

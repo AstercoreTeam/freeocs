@@ -1,10 +1,10 @@
 # 学习通模块
 
-学习通（超星）通过浏览器扩展连接已登录的网页，由页面 Agent 自动播放课程视频、处理视频弹题，并识别章节测验/作业/考试题目交给 FreeOCS 配置的文本模型作答。
+学习通（超星）通过浏览器扩展连接已登录的网页，由页面 Agent 自动播放课程视频、处理视频弹题，并识别章节测验/作业/考试题目交给 llmFWL 配置的文本模型作答。
 
 ## 使用前
 
-1. 安装 FreeOCS 浏览器扩展（设置 → 操作指南 → 浏览器扩展），并使用该浏览器登录学习通。
+1. 安装 llmFWL 浏览器扩展（设置 → 操作指南 → 浏览器扩展），并使用该浏览器登录学习通。
 2. 配置全局文本模型（设置 → 大模型）。
 3. 打开学习通课程页，在“应用与插件”中启动“学习通”，或直接点页面右下角的悬浮面板“开始”。
 
@@ -19,12 +19,15 @@
 
 - 课程目录：扫描同源 iframe 里的 `div.chapter_item[id^="cur"]`（章节列表异步加载在 `studentcourse`），识别 `.icon_yiwanc` 完成标记，打开第一个未完成章节。
 - 章节学习：在同源 iframe 中查找视频并播放到结束；处理视频弹题；遇到题目进入答题。
+- 章节推进：每个任务点处理完后点击顶层页面的 `#prevNextFocusNext`（mooc2 的“下一节”，`PCount.next`）；同一章有多个任务点时按视频 → 测验 → 下一章推进。已提交的答案查看页只跳过、不停止，继续点“下一节”。
 - 作业/测验：点击 `li[onclick="addChoice"]`；若合成点击被忽略，直接把答案写入隐藏字段 `#answer<qid>` 并标记选中。
+- 提交确认：学习通的确认框是 `.popDiv.Marking`（提示 / 确认提交？ / 提交 / 取消），只在弹窗内部点“提交”；提交成功后通过作业 iframe 的 `selectWorkQuestionYiPiYue` / “本次成绩” / “已完成” 判断结果，确认后再继续下一节。
 - 视频：静音播放（可设置），按设定倍速；播放中反复检查弹题。
-- 编解码：FreeOCS 默认内置 Thorium 138（Chromium 分支，带 H.264/AAC）；如果换回标准 Chromium 快照，学习通 MP4 视频会提示安装 Flash。修改 UA 不会补编解码器。
+- 编解码：llmFWL 默认内置 Thorium 138（Chromium 分支，带 H.264/AAC）；如果换回标准 Chromium 快照，学习通 MP4 视频会提示安装 Flash。修改 UA 不会补编解码器。
 - 视频弹题：读取 `.ans-videoquiz` 题干和 `.ans-videoquiz-opt` 选项，交给模型作答，再点 `a.ans-videoquiz-submit`；无法作答时尝试“跳过”，否则暂停等待人工。
 - 测验/作业/考试：按 `.TiMu` 识别单选、多选、判断、填空、简答；逐题作答。
-- 字体反爬：自动还原 `font-cxsecret` 的常见替换字（如“共呣国”→“共和国”）。
+- 题目识别：默认截取题目区域（`captureVisibleTab` + 按元素位置裁剪、2× 放大）交给本地 OCR（`media.ocr` / RapidOCR），把识别出的干净文字发给模型。学习通的 `font-cxsecret` 只在“做题页”把真字替换成生僻字，截图是字体渲染后的真实文字，因此 OCR 能绕开反爬。OCR 不可用或识别不完整时自动回退 DOM 文本。
+- 字体反爬：关闭 `ocr_questions` 时，仍使用内置的少量 `font-cxsecret` 替换字表还原；未收录的替换字会保留生僻字，答题准确率会下降。
 - 鼠标离开保护：拦截播放器的 `mouseout` 暂停，并在播放期间定时派发合成鼠标事件；鼠标移出页面不会暂停视频。
 - 答案查看页（`selectWorkQuestionYiPiYue` 或含 `.newAnswerBx`）不会重复作答。
 - 页面跳转页（`/mycourse/transfer`）会等待，不会误判为“不支持”。
@@ -46,6 +49,7 @@
 - `keep_playback_rate`：强制保持倍速（默认开启），播放器把倍速改回 1× 时会自动恢复。
 - `auto_next_chapter`：完成一节后尝试进入下一节。
 - `auto_submit`：自动提交（默认关闭）。
+- `ocr_questions`：题目截图 OCR 识别（默认开启）。关闭后只用 DOM 文本，遇到未解码的 `font-cxsecret` 替换字会明显降低准确率。
 - `allow_short_answer`：是否处理主观题。
 - `max_questions_per_page`：单页最多处理题数。
 - `answer_timeout` / `answer_temperature`：模型超时与温度。
@@ -58,11 +62,15 @@
 - 弹题结构随播放器版本变化；无法识别时会暂停，等待人工处理。
 - 连线、排序、口语等复杂题型暂不自动作答；会停在提交前。
 - 视频与题目页面必须能通过同源 iframe 访问；跨域播放器需要单独适配。
+- `mooc2-ans.chaoxing.com/.../mycourse/stu` 的章节列表在 `studentcourse` iframe 中，该 iframe 不设置 `document.domain`，而外层页面设置了 `document.domain=chaoxing.com`，顶层 Agent 无法读取。请直接在任意章节学习页（`/mycourse/studentstudy?...`）点“开始”，不要在课程首页启动。
+- 字体反爬：默认用截图 OCR 规避；关闭 `ocr_questions` 时只内置少量替换字，准确率会下降。
+- 截图 OCR 依赖浏览器窗口可见（`captureVisibleTab` 只能截当前活动标签页）；浏览器最小化或目标标签页不在前台时会退回 DOM 文本。
 
 ## 测试
 
 ```bash
 .venv/Scripts/python.exe -m pytest tests/test_chaoxing.py -q
+.venv/Scripts/python.exe scripts/smoke_chaoxing_nav.py   # 需要 data/chromium/thorium.exe
 ```
 
-测试使用 fake 浏览器桥和 fake LLM，不需要真实学习通账号。
+`smoke_chaoxing_nav.py` 用 mock 章节页验证：已提交作业页跳过作答后仍会点“下一节”，并连续推进到下一章。

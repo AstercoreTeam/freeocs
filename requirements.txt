@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-# FreeOCS core runtime requirements
+# llmFWL core runtime requirements
 # Python 3.12
 
 pywebview[gtk]>=5,<6; sys_platform == "linux"

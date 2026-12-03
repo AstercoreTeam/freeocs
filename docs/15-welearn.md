@@ -1,0 +1,247 @@
+# 15 · WE Learn 模块
+
+> 状态：v0.2.2（目录、课件、听力转写、口语合成、匹配、自动提交、主观题改写）
+>
+> 模块包：[`packages/src/welearn`](../packages/src/welearn)（`id: welearn`）
+
+## 1. 目标与边界
+
+WE Learn（外教社随行课堂）目前有两代课件：经典 `et-*` 自定义元素课件，以及
+AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `data-controltype`）。
+模块做的事情：
+
+1. 课程目录页（`course_info.aspx`）展开单元，进入第一个未完成任务；
+2. 识别当前页是 AI 课件、经典课件、测试/作业，还是普通页面；
+3. 经典课件优先读取课件自带的答案数据文件，按题型顺序回填；
+4. AI 课件按选择题、填空、问答、匹配题分组处理；
+5. 听力题用与 U校园 相同的 faster-whisper 转写视频/音频，转写文本作为答题材料；
+6. 口语题用 KokoClone 合成语音并替换麦克风输入，驱动网页录音控件；
+7. 始终停在提交前，不点击提交、交卷或发布。
+
+不在范围内：手机 APP 专属题目（页面出现二维码/“请在 APP 完成录音”）、
+排序题、口语自动评分、自动提交。
+
+## 2. 接入方式
+
+与 U校园、智慧树一致：浏览器扩展 + 本地中继 + 页面 Agent。
+
+| 项 | 值 |
+| --- | --- |
+| manifest `platform` | `web` |
+| `requires` | `llm.chat`、`web.bridge` |
+| `optional_requires` | `media.asr`（听力转写）、`media.tts`（口语合成） |
+| 页面匹配 | `welearn.sflep.com`、`course.sflep.com`、`wetest.sflep.com`、`centercourseware.sflep.com` |
+| 面板 | `welearn_console`（模块详情页） |
+| 设置节 | `welearn` |
+
+课件本身在 `centercourseware.sflep.com` 的 iframe 里，所以页面 Agent 会在子帧单独注入。
+模块按 `client_id` 和 `has_content` 分配租约：有题目的内容帧优先于外层门户页。
+
+## 3. 页面识别
+
+`web/page-agent.js :: detectPage()`：
+
+| 条件 | 模式 | 处理 |
+| --- | --- | --- |
+| `/student/course_info.aspx` | `catalog` | 展开单元，进入第一个未完成任务 |
+| 存在可见的 `et-*` 元素 | `et` | 读取答案数据并回填 |
+| 课件含 `.normal_choice` / `.normal_filling` / `.subjective` | `ai` | AI 增强版课件，用模型回填 |
+| 存在 `.itemDiv` | `exam` | 用模型逐题作答 |
+| 存在按 `name` 分组的单选/多选 | `generic` | 用模型逐组作答 |
+| 存在 `[data-solution]` | `solution` | 暂不自动回填 |
+| 其他 sflep 页面 | `none` | 只上报状态 |
+
+## 4. 课程目录（`course_info.aspx`）
+
+目录页是 Bootstrap 面板 + Vue 渲染：
+
+```html
+<div class="panel panel-default">
+  <div class="panel-title"><a>B1U1 The Pursuit of Dreams</a></div>
+  <div class="panel-collapse">
+    <ul class="stu_testlist">
+      <li class="stu_testlist_2" onclick="javascript:StartSCO('m-1-1-1');">
+        <i class="fa fa-circle"></i> Theme Exploration
+      </li>
+    </ul>
+  </div>
+</div>
+```
+
+- 未完成：`i.fa-circle`；已完成：`i.fa-check-circle-o`。
+- 任务只出现在展开的面板里，所以点“开始”后先展开所有单元面板（`expandCatalog()`）。
+- 取第一个未完成 `li`，`click()` 触发 `StartSCO` 跳到
+  `/student/StudyCourse.aspx?cid=…&classid=…&sco=<scoid>`。
+- 设置 `auto_enter_task` 关闭时只提示下一个任务，不跳转。
+
+## 5. AI 增强版课件
+
+新版（`…AI/unit_01/main6.html?m-1-1-6`）不使用 `et-*`，而是普通 HTML：
+
+| 控件 | 结构 | 回填 |
+| --- | --- | --- |
+| 选择题/判断题 | `div[data-controltype="choice"|"multichoice"]`，`[data-itemtype="stem"]` + `[data-itemtype="options"] > li` | `jQuery(li).trigger('click')`，每题重新查询，避免重渲染后句柄失效 |
+| 填空题 | `.normal_filling` 内的 `input[type="text"]` | 按容器取带 `【n】` 标记的文本，请求 `fill`，逐空写入并触发事件 |
+| 问答/翻译/写作 | `.subjective` 内的 `textarea` | 同一容器合并成一次 `fill` 请求，按答案数组依次写入 |
+
+没有可填写控件的页面（单词表、阅读页、无题视频）会自动点“下节”跳过；有题目但模型没有给出答案、或处理出错时，也会跳到下一节，不再停在当前页。
+
+悬浮窗可拖动标题栏移动，位置按站点保存在 `localStorage`；双击标题栏复位。
+
+`data-restoremodel="first"` 的题默认选中第一项，回填前不依赖该状态；点击前会重新读取
+`data-choiced`，只点目标选项。
+
+课件自身会把作答存到 `localStorage`（键形如
+`<uid>_<bookid>_<sco>_<questionid>`），刷新后可恢复；Agent 只写不提交。
+
+## 6. 答案数据
+
+课件答案数据是课件包里的静态 HTML，节点形如：
+
+```html
+<et-choice key="B"> ... </et-choice>
+<et-blank>answer|备用答案</et-blank>
+<et-tof key="T"> ... </et-tof>
+```
+
+地址按以下顺序尝试（均在 `centercourseware.sflep.com`，与课件同源）：
+
+1. `https://centercourseware.sflep.com/<课程目录>/data/<hash 标识>.html`
+   （hash 形如 `#/1/1-1-1`，取 `#` 后到 `?` 前的一段）；
+2. `https://centercourseware.sflep.com/<课程目录>/data.html`；
+3. `resource/manifest.xml`：按 `identifier` 找到 `file` 的 `href`，再取该文件。
+
+解析时按题型分组，跳过 `et-mobile-only` 里的移动端副本（桌面端网页只渲染网页副本）。
+回填时按同题型的可见元素顺序对齐；数量不一致会记录警告，仍按顺序填较少的数量，
+不会盲填到别的题目上。
+
+## 7. 回填契约
+
+| 题型 | 页面控件 | 回填方式 |
+| --- | --- | --- |
+| `et-choice` | `li` 或直接子 `span` | 按 key（字母或数字）点击对应选项；多选逐个点击 |
+| `et-tof` | `span.controls span`（T/F 两个） | 按 key 点击第 1/2 个 |
+| `et-blank` | `span.blank` 或 `textarea` | 写入文本并触发 `input/keyup/change/blur`，尝试 `angular.$apply` |
+| `et-select` | `select` | 设值为 `choice<key>`，找不到时按选项文本匹配 |
+
+每次填写之间等待设置里的「填写间隔」，避免 Angular 还没完成渲染就操作下一个控件。
+
+## 8. 模型路径
+
+- 练习页没有答案数据、且设置允许时：逐题把最近的题干容器文字和选项交给
+  `llm.chat`，只回填选择题；填空题保持原样，避免把上下文猜错。
+- 测试/作业页（`.itemDiv`）：单选/多选按 `input` 分组，题干取整题文字并去掉选项文本，
+  填空取 `textarea` / `input[type=text]`。
+- 新版网页题组（`generic`）：按 `name` 分组，容器需匹配 `.question` / `.item` / `fieldset`
+  等语义节点且文字足够长；没有明确容器或只有单个选项的组会跳过，避免误点页面其他控件。
+- 模型返回值必须是 `{"answers":["..."]}`；首次格式错误会重试一次。
+
+模型只负责给答案，点击和填写仍由页面 Agent 在浏览器里完成。
+
+### 主观题改写
+
+问答、简答、翻译、写作、口语稿默认不照抄标答/原文：
+
+- 用学生自己的话改写，保留关键点；
+- 过长的答案主动压缩，英文最多 120 词、中文最多 180 字（可调）；
+- 允许少量不影响理解的小瑕疵，但不故意写错、不改变原意；
+- 选择题、填空题等客观题仍按标准答案回填。
+
+设置项 `subjective_rewrite`（默认开）、`subjective_max_words`（默认 120）。
+
+### 自动提交
+
+- 专属设置 `auto_submit`，默认关闭；面板、控制台、首页快捷配置都能勾选。
+- 打开后，Agent 在回填/录音/匹配完成后直接点击提交按钮
+  （`#spSubmit`、`input[type=submit]`、`.cmd_submit` 或文字“提交/交卷”），
+  出现二次确认框会自动点“确定/确认/是”。
+- 关闭时保持停在提交前，不替用户提交。
+- 勾选后没有二次确认，提交前请确认页面内容。
+- 新增 `auto_advance`（默认开）：提交成功后等待结果，自动点击课件里的“下节”
+  （`.nextcmd`），继续下一个任务；没有“下节”时停留在当前页。
+
+## 9. 听力转写
+
+与 U校园 共用 `media.asr`（faster-whisper）与 `transcribe-url` 逻辑：
+
+1. `mediaSources()` 收集可见的 `<video>` / `<audio>` 的 http(s) 地址；
+2. 过滤 UI 音效 `t.mp3`、`f.mp3`、`empty.mp3`，最多转写 2 个来源；
+3. 页面 Agent 调 `/api/module/welearn/transcribe-url`，Python 端带 `Referer` 下载，
+   用同一个 ASR 模型转写；
+4. 结果按 URL 缓存（页面内 `TRANSCRIPT_CACHE` + 模块内 20 条缓存）；
+5. 转写文本作为 `material` 附加到填空/选择/问答请求里。
+
+真实验证：B1U1 `Viewing & Listening` 的 `u1-1-movie.mp4`（122 秒）转写出 1846 字符，
+耗时约 36 秒；`t.mp3` 这类音效返回空文本属正常。
+
+## 10. 口语合成
+
+复用 `media.tts`（默认 KokoClone）：
+
+1. 找到网页录音控件（`[data-xbindclick="record"]`、`.record_voice` 或“录制语音”按钮）；
+2. 页面上出现“请在 WE Learn APP 完成录音”时直接跳过并记录限制（AI 增强版口语页属于此类）；
+3. 请求模型生成一段可直接朗读的英文答案；
+4. 调 `/api/module/welearn/tts` 合成 MP3（KokoClone WAV 会经 ffmpeg 转 MP3）；
+5. 用 `AudioContext.createMediaStreamDestination()` 生成 MediaStream，
+   临时替换 `navigator.mediaDevices.getUserMedia`；
+6. 点击录音 → 播放合成音频 → 再点一次结束，录音控件会正常拿到波形并上传。
+
+该流程只对“网页可录音”的题目有效；要求 APP 录音的页面无法在浏览器里完成。
+
+## 11. 匹配题
+
+### 11.1 AI 课件（点击匹配）
+
+`Self Test` 的匹配题结构：
+
+```html
+<div class="matching_subject" data-id="d_9_1">
+  <span data-itemtype="matching_click">?</span>
+  <span class="unittestresult"><input data-itemtype="input" data-solution="G" hidden></span>
+  <span data-itemtype="sn">1.</span><span>题干…</span>
+</div>
+```
+
+- 标答直接在隐藏 input 的 `data-solution` 上，不需要模型；
+- 点“?”弹出 A–I 的 `<h5>`，点对应字母即写入；
+- 多部分试卷（Part I/II/III）先逐个点击 `li` 标签切换，再处理当前部分；
+- 实测 `m-1-1-34` 的 10 个匹配项全部写入成功。
+
+### 11.2 连线题（虚拟鼠标）
+
+- 经典 `et-matching` 的 SVG 圆圈分左右两列，答案键形如 `1-2,2-5`；
+- `virtualDrag(from, to)` 依次派发 `pointerdown → mousemove(8 段) → pointerup/click`，
+  坐标取元素中心，并用 `elementFromPoint` 找到实际接收事件的节点；
+- 拖拽只操作页面控件，不涉及提交。
+
+真实连线页面尚未在本课程中出现；实现基于 U校园 已验证的同类 SVG 交互。
+
+## 12. 安全约定
+
+- 不点击提交、交卷、发布、评分提交、结束等按钮。
+- 目录页“进入未完成任务”只做导航，不代替提交；可在设置 `auto_enter_task` 关闭。
+- 用户点“下一题”后，Agent 检测到 URL/题量变化会重新回填。
+- 同一页面只回填一次；重复轮询不会重复点击。
+- 页面 Agent 只在 `*.sflep.com` 上运行，模块接口拒绝其他来源。
+
+## 13. 已知限制
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 页面要求用 APP 扫码 | 官方限制，题目只在 APP 内渲染 | 无法处理 |
+| 排序题不填 | 需要专用拖拽库 | 手动完成 |
+| APP 专属口语 | 页面明确要求 APP 录音 | 无法处理 |
+| 经典课件答案数据 404 | 课程不在可解析范围内 | 模型只处理选择题 |
+| 听力题答案不准 | 模型拿不到音频 | 建议保留答案数据路径 |
+| 回填后没有触发保存 | 个别控件未响应合成事件 | 手动点一下输入框再切题 |
+
+已验证的真实页面：AI 增强版 B1U1 的填空（8 空）、判断/选择（5 题）、问答（5 空）
+均可回填，课件会把这些作答存到 `localStorage` 作为草稿，但不会提交。
+新版本课件如果改了 `et-*` 或 `data-controltype` 结构，需要同步更新选择器。
+
+## 14. 来源
+
+`et-*` 题型布局与答案数据地址约定参考
+[WELearnHelper](https://github.com/SSmJaE/WELearn)（SSmJaE，GPL-3.0-only）。
+GPL-3.0-only 与 AGPL-3.0-only 可以合并（GPLv3 §13 / AGPLv3 §13），合并结果按
+AGPL-3.0-only 分发。页面 Agent、自动化循环和模型接入为 llmFWL 自身实现。

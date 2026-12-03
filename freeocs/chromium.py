@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Download and locate the browser build used to load the FreeOCS extension.
+"""Download and locate the browser build used to load the llmFWL extension.
 
 The default bundled browser is Thorium (a Chromium fork with H.264/AAC
 proprietary codecs) from https://github.com/Alex313031/Thorium-Win.  Vanilla
@@ -146,7 +146,7 @@ def _download(url: str, target: Path, progress: Progress | None, *, timeout: flo
     """Download with HTTP Range resume; restart when the server ignores Range."""
     target.parent.mkdir(parents=True, exist_ok=True)
     existing = target.stat().st_size if target.is_file() else 0
-    headers = {"User-Agent": "FreeOCS/1.0"}
+    headers = {"User-Agent": "llmFWL/1.0"}
     if existing:
         headers["Range"] = f"bytes={existing}-"
     request = urllib.request.Request(url, headers=headers)
@@ -187,7 +187,7 @@ def _chunk_spans(total: int, chunk_size: int = 8 * 1024 * 1024) -> list[tuple[in
 
 def _probe(url: str, *, timeout: float) -> tuple[int, bool]:
     """Return (content length, supports byte ranges)."""
-    headers = {"User-Agent": "FreeOCS/1.0"}
+    headers = {"User-Agent": "llmFWL/1.0"}
     request = urllib.request.Request(url, method="HEAD", headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -227,7 +227,7 @@ def _fetch_chunk(
         try:
             request = urllib.request.Request(
                 url,
-                headers={"Range": f"bytes={pos}-{end}", "User-Agent": "FreeOCS/1.0"},
+                headers={"Range": f"bytes={pos}-{end}", "User-Agent": "llmFWL/1.0"},
             )
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 if getattr(response, "status", 200) != 206:
@@ -356,7 +356,7 @@ def probe_mirror_speed(
         request = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "FreeOCS/1.0",
+                "User-Agent": "llmFWL/1.0",
                 "Range": f"bytes=0-{max(0, sample_bytes - 1)}",
             },
         )

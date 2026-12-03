@@ -1,4 +1,8 @@
-# FreeOCS
+# llmFWL
+
+<p align="center">
+  <img src="assets/logo.png" alt="llmFWL" width="128" height="128">
+</p>
 
 本地优先、插件化的学习助手桌面应用。pywebview 界面，网页应用通过浏览器扩展中继。
 
@@ -10,7 +14,7 @@
 - 浏览器扩展：Chromium MV3 + Firefox，页面 Agent 注入、DOM 操作、模块 API 代理
 - Android ADB：保留通用传输支持；当前内置模块不依赖它
 - 内置插件：LLM、选择题、TTS、ASR、OCR
-- 内置模块：**U校园（网页）**、**智慧树（网页）**、**学习通（网页）**
+- 内置模块：**U校园（网页）**、**WE Learn（网页）**、**智慧树（网页）**、**学习通（网页）**
 - 内置浏览器：**Thorium 138.0.7204.303**（Chromium 分支，带 H.264/AAC，项目：https://github.com/Alex313031/Thorium-Win）
 - 安全：默认关闭自动提交；U校园、智慧树与学习通面板可显式开启
 
@@ -72,9 +76,9 @@ Windows 桌面运行需要 WebView2 Runtime（Windows 10/11 通常已安装）�
 如果使用 Microsoft Store 版 Python，写入 `%APPDATA%` / `%LOCALAPPDATA%` 可能被系统拒绝。
 程序启动时会探测数据目录，不需要任何固定路径：
 
-1. 默认使用系统用户目录（Windows 为 `%LOCALAPPDATA%\FreeOCS`）；
+1. 默认使用系统用户目录（Windows 为 `%LOCALAPPDATA%\llmFWL`）；
 2. 不可写时回退到**程序所在目录**的 `data/`（源码运行时就是仓库下的 `data/`，打包后是 exe 旁边）；
-3. 仍然不可写时回退到系统临时目录下的 `FreeOCS/data`。
+3. 仍然不可写时回退到系统临时目录下的 `llmFWL/data`。
 
 日志跟随数据目录；也可用 `python main.py --portable` 直接强制第 2 种。
 
@@ -82,12 +86,14 @@ Windows 桌面运行需要 WebView2 Runtime（Windows 10/11 通常已安装）�
 
 0. 首次启动：完成许可协议后，初始化向导会检测系统是否为 Windows，并询问是否下载内置 Chromium、语音转文字和文字转语音模型（后两项标注「英语课程需要使用」）；下载完成后进入大语言模型配置，可检测本机 Ollama、填写 DeepSeek API Key，也可以跳过。之后可在对应页面补装或修改。
 1. 首页 → 大模型配置：选择云端 API 或本地 Ollama，保存并测试连接；本地推荐 `qwen2.5vl:7b`。
-2. 操作指南 → 浏览器扩展：加载 `~/FreeOCS/extensions/chromium`（或 Firefox 临时加载 manifest.json）。
+2. 操作指南 → 浏览器扩展：加载 `~/llmFWL/extensions/chromium`（或 Firefox 临时加载 manifest.json）。
 3. 打开 U校园 目录页，在页面右下角的可拖动悬浮控制器点“开始”，会自动扫描未完成任务并进入。
-4. 模型下载：下载 Kokoro / Kanade 语音模型，或在同一页面拉取 Ollama 模型；页面顶部的「已安装模型」会列出当前可用模型和体积。下载源默认「自动」，开始前会对候选镜像测速并优先使用最快的，也可以固定某个镜像；默认语音提供者为 KokoClone。
-5. 首页：选择要执行的网页，上传或录制样本音频、调整点击节奏后打开网页并启动模块；详细选项在模块详情和设置页。
-6. 遇到提交/交卷/发布页面会停止，请人工确认；单元信息弹窗会自动关闭，视频不支持时会记录警告并继续。
-7. 无法识别的题型会保存页面并尝试 AI 操作网页兜底；页面保存在 `<数据目录>/package-data/ucampus/unsupported_pages/`。
+4. WE Learn：在「支持网站」打开 [WE Learn](https://welearn.sflep.com/) 并登录，进入练习页后点右下角悬浮窗的“开始”。模块优先读取课件自带的答案数据回填选择、判断、填空与下拉题，停在提交前；没有答案数据时按设置交给模型作答。
+5. 模型下载：下载 Kokoro / Kanade 语音模型，或在同一页面拉取 Ollama 模型；页面顶部的「已安装模型」会列出当前可用模型和体积。下载源默认「自动」，开始前会对候选镜像测速并优先使用最快的，也可以固定某个镜像；默认语音提供者为 KokoClone。
+6. 首页是总控台：通用配置（大模型、KokoClone 音色样本、Token、全局运行日志）都在首页；下方“模块任务”可分别开始/停止多个模块，点“控制台”会为每个模块打开独立的 pywebview 子窗口，里面放该模块的专属设置、小日志和自动提交开关。
+7. 默认在提交/交卷/发布前停止；WE Learn 可在面板、控制台或首页快捷配置勾选“自动提交”，勾选后会直接提交且不再确认。
+8. 单元信息弹窗会自动关闭，视频不支持时会记录警告并继续。
+9. 无法识别的题型会保存页面并尝试 AI 操作网页兜底；页面保存在 `<数据目录>/package-data/ucampus/unsupported_pages/`。
 
 ## 目录
 
@@ -132,19 +138,19 @@ Kokoro/Kanade、PyTorch CPU、ffmpeg 等）。单步 `build_app.py` 默认**不�
 默认不勾选「单文件 exe」，而是生成“源代码 + exe”目录包：
 
 ```text
-dist/FreeOCS/
-  FreeOCS.exe
+dist/llmFWL/
+  llmFWL.exe
   source/            # main.py、freeocs/、web/、packages/、scripts/ 等源码
   _internal/         # 依赖与 models/
 ```
 
-同时生成 `dist\FreeOCS.zip`。Chromium、adb 默认不打包，需要时在 TUI 里勾选。
+同时生成 `dist\llmFWL.zip`。Chromium、adb 默认不打包，需要时在 TUI 里勾选。
 单文件 exe 仍可作为可选项；勾选后 Chromium/adb/zip 会自动禁用。
 
 GUI 打包入口已移除，只保留 TUI。TUI 最终调用 `build_release.py`；打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 等残留目录，完成后输出 zip 路径及可点击链接：
 
 ```text
-[release] ZIP 链接：file:///E:/project/freeocs/dist/FreeOCS.zip
+[release] ZIP 链接：file:///E:/project/freeocs/dist/llmFWL.zip
 ```
 
 发布目录中的 exe 由 PyInstaller 从 `main.py` 生成；`source/` 是同一份可编辑源码，方便查看和修改。常用选项：
@@ -169,7 +175,7 @@ GUI 打包入口已移除，只保留 TUI。TUI 最终调用 `build_release.py`�
 
 Windows 上使用 `.venv\Scripts\python.exe scripts\build_app.py --windows` 构建 onedir 应用；
 加 `--platform-tools E:\platform-tools` 可把 `adb.exe` 及 USB DLL 一起打包进 `_internal/tools/`，
-加 `--zip` 额外生成 `dist\FreeOCS.zip`。
+加 `--zip` 额外生成 `dist\llmFWL.zip`。
 
 ### Chromium（可选，国内镜像）
 

@@ -65,6 +65,13 @@
   let pendingNavigation = false;
   let actionAdvanced = false;
   let skippedSummaryKey = "";
+  let matchingDragged = false;
+  const DUBBING_PASS_SCORE = 60;
+  let coverageSeq = 0;
+  let coverageActive = null;
+  let coverageObservedKey = "";
+  let coverageObservedAt = 0;
+  const coverageVisits = new Map();
   const submittedSteps = new Set();
   let automationIntro = "";
   let courseStartAttempted = false;
@@ -171,19 +178,31 @@
   }
 
   async function request(path, body, responseType = "json") {
-    try {
-      const response = await __freeocs.request(modulePath(path), {
-        method: "POST",
-        body: body || {},
-      });
-      if (responseType === "blob") {
-        if (!response || !response.audio_base64) throw new Error("语音合成未返回音频");
-        return base64ToBlob(response.audio_base64, response.mime || "audio/mpeg");
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt) await wait(1800);
+      try {
+        const response = await __freeocs.request(modulePath(path), {
+          method: "POST",
+          body: body || {},
+        });
+        if (responseType === "blob") {
+          if (!response || !response.audio_base64) throw new Error("语音合成未返回音频");
+          return base64ToBlob(response.audio_base64, response.mime || "audio/mpeg");
+        }
+        return response;
+      } catch (error) {
+        lastError = error;
+        const message = String(error && error.message ? error.message : error);
+        // MV3 service workers can be torn down while a long answer request is
+        // in flight; retry once the new worker wakes up instead of stopping the
+        // whole page.
+        const transient = /message channel closed|listener indicated|message port closed|Extension context invalidated|Failed to fetch|NetworkError/i
+          .test(message);
+        if (!transient) break;
       }
-      return response;
-    } catch (error) {
-      throw new Error(error && error.message ? error.message : String(error));
     }
+    throw new Error(lastError && lastError.message ? lastError.message : String(lastError));
   }
 
   function visible(element) {
@@ -463,7 +482,10 @@
       });
     }
     const text = (response?.text || "").trim();
-    AUDIO_TRANSCRIPT_CACHE.set(url, text);
+    // Never cache an empty transcript: the first attempt can race audio
+    // loading, and a cached "" makes every later retry show only the label.
+    if (text) AUDIO_TRANSCRIPT_CACHE.set(url, text);
+    else AUDIO_TRANSCRIPT_CACHE.delete(url);
     return text;
   }
 
@@ -717,7 +739,9 @@
       .map((wrapper, index) => {
         const trigger = wrapper.querySelector(".ant-dropdown-trigger");
         const textElement = wrapper.querySelector(".user-answer-text");
-        const optionHost = wrapper.querySelector("div[style*='visibility: hidden']");
+        const optionHost = wrapper.querySelector(
+          "div[style*='visibility: hidden'], div[style*='visibility:hidden']"
+        );
         const options = optionHost
           ? [...optionHost.querySelectorAll("i")]
             .map((item) => (item.textContent || item.innerText || "").trim())
@@ -727,22 +751,135 @@
           "p, li, .item, [class*='item'], [class*='question'], " +
           "[class*='sentence'], [class*='content']"
         ) || wrapper.parentElement;
-        let stem = (paragraph?.innerText || `第 ${index + 1} 空`)
-          .replace((textElement?.innerText || "").trim(), "");
-        if (optionHost) {
-          const optionText = (optionHost.innerText || "").trim();
-          if (optionText) stem = stem.replace(optionText, "");
+        let stem = "";
+        // Table-based dropdown questions put one word per <td>; using the
+        // closest ".item" would hand the model the whole 40-row table and it
+        // refuses to guess.  Keep each cell self-contained instead.
+        const cell = wrapper.closest("td, th");
+        if (cell) {
+          const clone = cell.cloneNode(true);
+          clone.querySelectorAll(".scoop-select-wrapper, .fe-scoop").forEach((node) => node.remove());
+          const word = (clone.textContent || "").replace(/\s+/g, " ").trim();
+          const marked = (cell.querySelector(
+            "[style*='text-decoration: underline'], u, [class*='underline']"
+          )?.textContent || "").replace(/\s+/g, " ").trim();
+          stem = marked ? `${word}（划线部分：${marked}）` : word;
+        } else {
+          stem = (paragraph?.innerText || `第 ${index + 1} 空`)
+            .replace((textElement?.innerText || "").trim(), "");
+          if (optionHost) {
+            const optionText = (optionHost.innerText || "").trim();
+            if (optionText) stem = stem.replace(optionText, "");
+          }
+          for (const option of options) stem = stem.replace(option, "");
+          stem = stem.replace(/点击选择|请选择/g, "").trim();
         }
-        for (const option of options) stem = stem.replace(option, "");
-        stem = stem.replace(/点击选择|请选择/g, "").trim();
         if (!stem) stem = `第 ${index + 1} 空`;
         const bold = [...(paragraph?.querySelectorAll("strong, b, [style*='font-weight: bold'], .bold") || [])]
           .map((element) => (element.innerText || element.textContent || "").trim())
           .filter(Boolean)
           .join(" | ");
-        return { element: wrapper, trigger, textElement, options, stem, bold, index };
+        return {
+          element: wrapper,
+          trigger,
+          textElement,
+          options,
+          stem,
+          bold,
+          index,
+          needsOptions: options.length < 2,
+        };
       })
-      .filter((item) => item.trigger && item.options.length >= 2);
+      // Keep the wrapper even before its options finish rendering.  U校园
+      // mounts .scoop-select-wrapper first and fills the hidden option list a
+      // moment later; dropping empty wrappers made those pages look unsupported.
+      .filter((item) => item.trigger);
+  }
+
+  function dropdownOptionTexts(item) {
+    const host = item?.element?.querySelector(
+      "div[style*='visibility: hidden'], div[style*='visibility:hidden']"
+    );
+    if (!host) return [];
+    return [...host.querySelectorAll("i")]
+      .map((node) => (node.textContent || node.innerText || "").trim().replace(/\s+/g, " "))
+      .filter(Boolean);
+  }
+
+  function visibleDropdownMenuTexts() {
+    const texts = pageDocuments().flatMap((doc) => [
+      ...doc.querySelectorAll(
+        ".ant-dropdown li, .ant-dropdown-menu-item, [role='option'], .ant-select-item-option"
+      ),
+    ]).filter(visible).map((node) =>
+      (node.innerText || node.textContent || "").trim().replace(/\s+/g, " ")
+    ).filter((text) => text && !/点击选择|请选择/.test(text));
+    return [...new Set(texts)];
+  }
+
+  async function hydrateDropdown(item, timeout = 6000) {
+    if (!item) return [];
+    if ((item.options || []).length >= 2) return item.options;
+    const started = Date.now();
+    let opened = false;
+    let openedAt = 0;
+    while (Date.now() - started < timeout) {
+      const options = dropdownOptionTexts(item);
+      if (options.length >= 2) {
+        item.options = options;
+        item.needsOptions = false;
+        if (opened) {
+          try { item.trigger?.click(); } catch (_) { /* already closed */ }
+        }
+        return options;
+      }
+      // Some U校园 dropdown variants render options in a portal only after the
+      // trigger is clicked.  Try that once, then keep polling for the list.
+      if (!opened && item.trigger && Date.now() - started >= 800) {
+        try {
+          item.trigger.click();
+          opened = true;
+          openedAt = Date.now();
+        } catch (_) { /* ignore */ }
+      }
+      if (opened) {
+        const menu = visibleDropdownMenuTexts();
+        if (menu.length >= 2) {
+          item.options = menu;
+          item.needsOptions = false;
+          try { item.trigger?.click(); } catch (_) { /* ignore */ }
+          return menu;
+        }
+      }
+      await wait(250);
+      if (opened && openedAt && Date.now() - openedAt > 2500) {
+        // Close a menu that never produced usable options and retry the host.
+        try { item.trigger?.click(); } catch (_) { /* ignore */ }
+        opened = false;
+      }
+    }
+    return [];
+  }
+
+  async function hydrateDropdowns(controls) {
+    const items = (controls?.dropdowns?.length
+      ? controls.dropdowns
+      : (controls?.dropdown ? [controls.dropdown] : []));
+    if (!items.length) return [];
+    const pending = items.filter((item) => (item.options || []).length < 2);
+    if (pending.length) {
+      setStatus("正在等待下拉选项加载…");
+      for (const item of pending) await hydrateDropdown(item);
+    }
+    const ready = items.filter((item) => (item.options || []).length >= 2);
+    if (ready.length) {
+      controls.dropdowns = ready;
+      if (!controls.dropdown || (controls.dropdown.options || []).length < 2) {
+        controls.dropdown = ready[0];
+      }
+      controls.options = (controls.dropdown.options || []).map((text) => ({ text }));
+    }
+    return ready;
   }
 
   function wordFromMediaUrl(src) {
@@ -788,6 +925,7 @@
     updateRunLog(`检测到 ${items.length} 个听写单词，开始转写音频`, "info");
     setStatus("正在转写听写音频…");
     const answers = [];
+    let failed = 0;
     for (const [index, item] of items.entries()) {
       let transcriptWord = "";
       if (item.src) {
@@ -809,14 +947,19 @@
         candidate.replace(/[^A-Za-z]/g, "").length === item.slots.length
       ) || candidates[0] || "";
       if (!word) {
-        await waitingForManual(`听写 ${index + 1} 无法转写，请手动完成`);
-        return false;
+        updateRunLog(`听写 ${index + 1} 无法转写，先跳过该词`, "warn");
+        failed += 1;
+        continue;
       }
       const letters = word.replace(/[^A-Za-z]/g, "");
       if (!letters) continue;
       if (item.slots.length < letters.length) {
-        await waitingForManual(`听写 ${index + 1} 字母格不足（${item.slots.length}/${letters.length}），请手动完成`);
-        return false;
+        updateRunLog(
+          `听写 ${index + 1} 字母格不足（${item.slots.length}/${letters.length}），先跳过该词`,
+          "warn"
+        );
+        failed += 1;
+        continue;
       }
       item.slots[0].click();
       for (const [offset, letter] of [...letters].entries()) {
@@ -858,8 +1001,17 @@
       answers.push(word);
       updateRunLog(`听写 ${index + 1} 已填入：${word}`, "info");
     }
-    if (!answers.length) return false;
+    if (!answers.length && !failed) return false;
     setPanelAnswer(answers.join("\n"), "听写答案");
+    if (failed) {
+      updateRunLog(
+        `听写已填入 ${answers.length} 个，${failed} 个需要手动完成`,
+        "warn",
+        true
+      );
+      await waitingForManual(`有 ${failed} 个听写单词无法自动填入，请手动完成`);
+      return false;
+    }
     updateRunLog(`听写已完成：${answers.join(" / ")}`, "success");
     await waitingForManual("听写答案已填入，等待手动提交");
     return false;
@@ -1407,10 +1559,14 @@
         );
       if (recordButtons.length) {
         const items = recordButtons.map((button, index) => {
-          let item = button.closest(".oral-study-sentence, .sentence-container, .item");
+          let item = button.closest(
+            ".oral-study-sentence, .sentence-container, .item, " +
+            ".question-common-abs-reply, .question-reply-content, " +
+            ".dialog-follow-question-wrapper"
+          );
           if (!item) {
             let parent = button.parentElement;
-            for (let depth = 0; depth < 4 && parent; depth += 1) {
+            for (let depth = 0; depth < 6 && parent; depth += 1) {
               const value = (parent.innerText || "").trim();
               if (value.length > 5 && value.length < 400) {
                 item = parent;
@@ -1419,19 +1575,9 @@
               parent = parent.parentElement;
             }
           }
-          const explicit = item?.querySelector(
-            ".sentence-html-container .component-htmlview p, .component-htmlview p, " +
-            "[class*='sentence'] p, [class*='content'] p"
-          )?.innerText;
-          let text = (explicit || item?.innerText || "").trim();
-          text = text.split(/\n+/)
-            .map((line) => line.trim())
-            .filter((line) => line &&
-              !/^(播放|录音|重录|评分|朗读|麦克风|录音中|停止)$/.test(line))
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim();
-          if (text.length > 300) text = text.slice(0, 300);
+          let text = dubbingItemText(item);
+          if (!text) text = cleanDubbingText(item?.innerText);
+          if (text.length > 1500) text = text.slice(0, 1500);
           return { button, item, text, index };
         });
         if (items.every((item) => !item.text || /^第 \d+ 句$/.test(item.text))) {
@@ -1628,7 +1774,64 @@
     return true;
   }
 
+  function virtualClick(element) {
+    if (!element) return false;
+    try {
+      element.scrollIntoView({ block: "center", inline: "center" });
+    } catch (_) {
+      // Ignore scroll failures on detached elements.
+    }
+    const rect = element.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const point = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX: x,
+      clientY: y,
+      screenX: x,
+      screenY: y,
+      button: 0,
+      buttons: 1,
+    };
+    const Pointer = window.PointerEvent || MouseEvent;
+    for (const [type, Ctor] of [
+      ["pointerover", Pointer],
+      ["pointerenter", Pointer],
+      ["pointerdown", Pointer],
+      ["mousedown", MouseEvent],
+      ["pointerup", Pointer],
+      ["mouseup", MouseEvent],
+    ]) {
+      try {
+        element.dispatchEvent(new Ctor(type, {
+          ...point,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          buttons: type.endsWith("up") ? 0 : 1,
+        }));
+      } catch (_) {
+        // Some older Gecko builds reject pointer event construction.
+      }
+    }
+    try {
+      element.focus({ preventScroll: true });
+    } catch (_) {
+      // Non-focusable controls are fine.
+    }
+    try {
+      element.click();
+    } catch (_) {
+      return false;
+    }
+    return true;
+  }
+
   function writeText(element, value) {
+    if (visible(element)) virtualClick(element);
     if (element.isContentEditable) element.textContent = value;
     else {
       const prototype = element instanceof HTMLTextAreaElement
@@ -1642,15 +1845,18 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  async function dragSortable(source, target) {
+  async function dragSortable(source, target, after = false) {
     const sourceRect = source.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
     const startX = sourceRect.left + sourceRect.width / 2;
     const startY = sourceRect.top + sourceRect.height / 2;
     const endX = targetRect.left + targetRect.width / 2;
-    // Drop slightly above the target centre so the item is inserted *before*
-    // the target.  U校园's sortable uses mouse events, not HTML5 DnD.
-    const endY = targetRect.top + Math.min(8, targetRect.height / 4);
+    // react-sortable-hoc (U校园 sequence questions) uses vertical mouse
+    // dragging.  Drop above the target when moving up, below it when moving
+    // down, so the insertion index matches the requested order.
+    const endY = after
+      ? targetRect.bottom - Math.min(6, targetRect.height / 4)
+      : targetRect.top + Math.min(8, targetRect.height / 4);
     const fire = (element, type, x, y, buttons = 1) => element.dispatchEvent(
       new MouseEvent(type, {
         bubbles: true,
@@ -1672,6 +1878,27 @@
     fire(target, "mouseup", endX, endY, 0);
     fire(document, "mouseup", endX, endY, 0);
     await wait(500);
+  }
+
+  async function dragMatchingOptions(desiredLabels) {
+    const wrapper = document.querySelector(".sortable-list-wrapper");
+    if (!wrapper) return false;
+    const items = () => [...wrapper.querySelectorAll(
+      ".sequence-reply-view-item-text, .sortable-item"
+    )].filter(visible);
+    const labelOf = (element) => {
+      const text = (element.innerText || "").trim();
+      return (/^([A-Z])[.、]/.exec(text) || [])[1] || "";
+    };
+    for (let target = 0; target < desiredLabels.length; target += 1) {
+      const list = items();
+      const from = list.findIndex((element) => labelOf(element) === desiredLabels[target]);
+      if (from < 0) return false;
+      if (from === target) continue;
+      await dragSortable(list[from], list[target], from < target);
+      await wait(350);
+    }
+    return true;
   }
 
   async function applyAnswer(answer, controls) {
@@ -1697,6 +1924,14 @@
       updateRunLog(`排序/匹配正确答案：${sequence}`, "info");
       updateRunLog(`对应关系：${pairs}`, "info");
       setPanelAnswer(`${sequence}\n${pairs}`, "排序/匹配正确答案");
+      const dragged = await dragMatchingOptions(desired.map((item) => item.label));
+      if (dragged) {
+        matchingDragged = true;
+        updateRunLog("已用虚拟鼠标完成匹配拖拽", "success", true);
+        setStatus("匹配拖拽已完成，继续提交…");
+        await wait(800);
+        return;
+      }
       setStatus("请按面板答案手动拖拽，然后提交");
       await waitingForManual("排序/匹配答案已显示在面板；请手动拖拽后提交");
       return;
@@ -1721,7 +1956,7 @@
           text.toLowerCase().includes(normalized.toLowerCase())
         );
       if (!optionText) throw new Error("模型答案无法与下拉选项匹配。");
-      pending.trigger.click();
+      virtualClick(pending.trigger);
       await wait(400);
       const menuItems = pageDocuments().flatMap((doc) => [
         ...doc.querySelectorAll(
@@ -1734,12 +1969,12 @@
         (item.innerText || "").includes(optionText)
       );
       if (target) {
-        target.click();
+        virtualClick(target);
       } else {
         const hiddenOption = [...pending.element.querySelectorAll("i")]
           .find((item) => (item.innerText || "").trim() === optionText);
         if (!hiddenOption) throw new Error("下拉选项未能展开或未找到匹配项。");
-        hiddenOption.click();
+        virtualClick(hiddenOption);
       }
       await wait(450);
       // The component may replace its DOM when selecting; re-query instead of
@@ -1751,7 +1986,7 @@
         const hiddenOption = [...pending.element.querySelectorAll("i")]
           .find((item) => (item.innerText || "").trim() === optionText);
         if (hiddenOption) {
-          hiddenOption.click();
+          virtualClick(hiddenOption);
           await wait(350);
         }
         const retryText = (pending.element.querySelector(
@@ -1774,7 +2009,7 @@
       });
       if (!matched.length) throw new Error("模型答案无法与多选题选项匹配。");
       for (const option of matched) {
-        option.input.click();
+        virtualClick(option.input);
         option.input.dispatchEvent(new Event("input", { bubbles: true }));
         option.input.dispatchEvent(new Event("change", { bubbles: true }));
         await wait(250);
@@ -1803,7 +2038,7 @@
       }
       if (!matched) throw new Error("模型答案无法与页面选项匹配。");
       if (matched.input.matches("[role='radio']") || matched.input.matches(".option")) {
-        matched.input.click();
+        virtualClick(matched.input);
       } else {
         matched.input.checked = true;
       }
@@ -2799,12 +3034,82 @@
     return false;
   }
 
+  function discussionListItems() {
+    return pageDocuments().flatMap((doc) => [
+      ...doc.querySelectorAll(
+        "[class*='discussion-cloud-recordList-item'], [class*='comment-item'], " +
+        "[class*='commentList'] > *, [class*='comment-list'] > *"
+      ),
+    ]).filter((element) =>
+      visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
+    );
+  }
+
+  function discussionAuthor(item) {
+    const node = item.querySelector(
+      "[class*='userName'], [class*='user-name'], [class*='nickname'], [class*='nickName'], " +
+      "[class*='author'], [class*='avatar'] + *"
+    );
+    return (node?.innerText || node?.getAttribute("title") || "").trim().slice(0, 40);
+  }
+
+  function currentUserName() {
+    for (const doc of pageDocuments()) {
+      for (const selector of [
+        "[class*='pc-header-user'] [class*='name']",
+        "[class*='header-user'] [class*='name']",
+        "[class*='userInfo'] [class*='name']",
+        "[class*='user-info'] [class*='name']",
+        "[class*='topBar'] [class*='name']",
+        "[class*='navBar'] [class*='name']",
+      ]) {
+        const node = [...doc.querySelectorAll(selector)].find((element) =>
+          visible(element) && (element.innerText || "").trim().length > 0 &&
+          (element.innerText || "").trim().length <= 30
+        );
+        const name = (node?.innerText || "").trim();
+        if (name && !/登录|注册|退出|设置/.test(name)) return name;
+      }
+    }
+    return "";
+  }
+
+  // The requirement is page-level, not answer-level: if this account has
+  // already posted anything in the current discussion board, do not post a
+  // second comment even when the generated text differs.
+  function currentUserPostedDiscussion() {
+    const name = currentUserName();
+    for (const item of discussionListItems()) {
+      // U校园 keeps an empty recordList-item template mounted; it has no text
+      // but does contain toolbar icons, so ignore it.
+      if (!(item.innerText || "").trim()) continue;
+      const className = typeof item.className === "string" ? item.className : "";
+      if (/\b(?:self|mine|owner|current)\b|isSelf|isMine|my-comment/i.test(className)) return true;
+      // U校园 always renders an empty <div class="delete"> placeholder; only
+      // the current user's own comment gets a real .delete-btn inside it.
+      const deleteButton = item.querySelector(
+        ".delete-btn, [class*='delete-btn'], [class*='deleteBtn'], " +
+        "[aria-label*='删除'], [title*='删除']"
+      );
+      if (deleteButton && visible(deleteButton)) return true;
+      if (name) {
+        const author = discussionAuthor(item);
+        if (author && author.includes(name)) return true;
+      }
+    }
+    return false;
+  }
+
   async function answerDiscussion() {
     for (const doc of pageDocuments()) {
       const editor = doc.querySelector(
         "textarea[placeholder*='评论'], [contenteditable='true'][data-placeholder*='评论']"
       );
       if (!editor || !visible(editor)) continue;
+      if (currentUserPostedDiscussion()) {
+        updateRunLog("当前账号在本讨论区已有发布，跳过重复发布", "info");
+        return "duplicate";
+      }
       const text = (doc.body.innerText || "")
         .split("全部评论")[0]
         .trim()
@@ -2822,6 +3127,10 @@
       }
       writeText(editor, result.answer.slice(0, 500));
       await wait(500);
+      if (autoSubmitEnabled && await autoSubmitPage("发布讨论")) {
+        updateRunLog("讨论答案已发布", "success", true);
+        return "published";
+      }
       updateRunLog("讨论答案已填入；未自动发布", "success", true);
       setStatus("讨论答案已填入，等待手动发布");
       return true;
@@ -2938,7 +3247,7 @@
       setStatus("拖动/排序题需要手动完成，未自动提交。");
       return false;
     }
-    if (answerControls().type === "matching") {
+    if (answerControls().type === "matching" && !matchingDragged) {
       updateRunLog("检测到匹配/排序下拉题，需要用户手动确认，已跳过自动提交", "warn");
       setStatus("匹配题需要手动选择，未自动提交。");
       return false;
@@ -3100,7 +3409,7 @@
     }
     setStatus(`正在点击：${action.label}`);
     const submittedKey = currentStepKey();
-    action.element.click();
+    virtualClick(action.element);
     await wait(1500);
     submittedSteps.add(submittedKey);
     pendingNavigation = true;
@@ -3135,10 +3444,106 @@
   }
 
   function dubbingScore(item) {
-    const element = item.item?.querySelector(".score, [class*='score']");
-    const text = (element?.innerText || "").trim();
-    const match = text.match(/\d+/);
-    return match ? Number(match[0]) : null;
+    const root = item.item;
+    if (!root) return null;
+    // Word-reading pages put the real score in .sentence-result-score-detail;
+    // .score-wrapper itself may stay empty even after successful scoring.
+    const detail = root.querySelector(".sentence-result-score-detail");
+    const detailText = (detail?.innerText || "").trim();
+    if (detailText) {
+      const detailMatch = detailText.match(/准确度\s*[：:]\s*(\d+)/) ||
+        detailText.match(/\d+/);
+      if (detailMatch) return Number(detailMatch[1]);
+    }
+    const candidates = [
+      ...root.querySelectorAll(
+        ".score_layout, .score, [class*='score']"
+      ),
+    ];
+    for (const element of candidates) {
+      const text = (element.innerText || "").trim();
+      const match = text.match(/\d+/);
+      if (match) return Number(match[0]);
+    }
+    return null;
+  }
+
+  function cleanDubbingText(value) {
+    return String(value || "")
+      .replace(/Your browser does not support the (?:<code>)?audio(?:<\/code>)? element\.?/gi, " ")
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter((line) => line &&
+        !/^(播放|录音|重录|评分|朗读|回放|麦克风|录音中|停止)$/.test(line) &&
+        !/^Your browser does not support/i.test(line))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  // Dubbing pages mix directions, the audio element fallback text and the real
+  // sentence/passage in one wrapper.  Picking the longest meaningful paragraph
+  // avoids speaking "Your browser does not support the audio element.".
+  function dubbingItemText(item) {
+    const paragraphs = [...(item?.querySelectorAll(
+      ".component-htmlview p, .sentence-html-container p, " +
+      ".question-reply-content p, [class*='sentence'] p"
+    ) || [])]
+      .map((element) => cleanDubbingText(element.innerText))
+      .filter((text) => text.length > 2 &&
+        !/^Directions?\s*[:：]/i.test(text) &&
+        !/^听录音[，,]/i.test(text) &&
+        !/^跟读下面的单词$/i.test(text));
+    if (paragraphs.length) {
+      return paragraphs.sort((left, right) => right.length - left.length)[0].slice(0, 1500);
+    }
+    return cleanDubbingText(item?.innerText).slice(0, 1500);
+  }
+
+  function dubbingScoreDetail(item) {
+    const text = (item.item?.querySelector(".sentence-result-score-detail")?.innerText || "")
+      .trim().replace(/\s+/g, " ");
+    const pick = (pattern) => {
+      const match = text.match(pattern);
+      return match ? Number(match[1]) : null;
+    };
+    return {
+      text,
+      accuracy: pick(/准确度\s*[：:]\s*(\d+)/),
+      fluency: pick(/流利度\s*[：:]\s*(\d+)/),
+      completeness: pick(/完整度\s*[：:]\s*(\d+)/),
+    };
+  }
+
+  // The recorder renders a progress ring only after the page's recorder has
+  // actually started.  Playing synthetic audio before that point produces a
+  // silent recording (score 0 / completeness 0), which is what short sentences
+  // such as "Who am I?" used to hit.
+  function dubbingRecordState(item) {
+    const root = item.item || item.button?.closest(".item");
+    const circle = root?.querySelector(".record-icon circle[stroke-dasharray]");
+    if (!circle) return { started: false, progress: null };
+    const total = Number.parseFloat(circle.getAttribute("stroke-dasharray") || "0") || 0;
+    const offset = Number.parseFloat(circle.getAttribute("stroke-dashoffset") || "0") || 0;
+    if (!total) return { started: false, progress: null };
+    return {
+      started: offset > 1 && offset <= total + 1,
+      progress: Math.max(0, Math.min(1, 1 - offset / total)),
+    };
+  }
+
+  async function waitDubbingRecordingStarted(item, timeoutMs = 9000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = dubbingRecordState(item);
+      // A ring frozen at 100% means the page mounted the recorder but its
+      // start never completed (the 15s start-timeout path).  Treat it as "not
+      // started" and let the caller click again instead of playing audio into
+      // a recorder that is not capturing.
+      if (state.started && state.progress !== null && state.progress > 0.02) return true;
+      await wait(150);
+    }
+    return false;
   }
 
   async function waitDubbingScores(items, timeoutMs = 15000) {
@@ -3179,7 +3584,17 @@
   }
 
   async function recordDubbingItem(item) {
-    const blob = await request("/api/speech", { text: item.text }, "blob");
+    let blob = null;
+    for (let attempt = 0; attempt < 3 && !blob; attempt += 1) {
+      try {
+        blob = await request("/api/speech", { text: item.text }, "blob");
+      } catch (error) {
+        if (attempt >= 2) throw error;
+        updateRunLog(`第 ${item.index + 1} 句语音合成失败，重试：${error.message}`, "warn");
+        await wait(1500);
+      }
+    }
+    if (!blob) throw new Error("语音合成未返回音频。");
     const pageWindow = installDubbingMic();
     if (!pageWindow) throw new Error("页面没有可用的麦克风接口。");
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
@@ -3193,26 +3608,74 @@
     source.connect(destination);
     source.connect(context.destination);
     pageWindow.__ucaDubbingStream = destination.stream;
-    // Start the page recorder first.  Starting the audio source before the
-    // recorder has consumed the synthetic mic stream drops the first part of
-    // the word and makes scoring fail.
-    item.button.click();
-    // U校园 的录音控件通常需要约 1 秒才真正进入录制状态；固定等 2 秒，
-    // 避免合成音频在录音开始前被播放掉。
-    await wait(2000);
+    // Some sentence pages auto-start the first recorder as soon as the page
+    // mounts (its ring is already draining).  Clicking it then stops the
+    // recording and leaves the first item permanently at 0; only click when
+    // the item is genuinely idle.
+    const before = dubbingRecordState(item);
+    if (!(before.started && before.progress !== null && before.progress > 0.02)) {
+      virtualClick(item.button);
+    }
+    // Wait until the page's recorder ring is actually running; a fixed delay
+    // is not reliable because the first start of a page is much slower than
+    // later ones and short sentences then get recorded as silence.
+    if (!await waitDubbingRecordingStarted(item, 9000)) {
+      // If the ring is frozen at 100%, the recorder is stuck in its "starting"
+      // state; click once to stop it, then give the page's 15s start-timeout
+      // time to release the lock before the caller retries.
+      if (dubbingRecordState(item).started) {
+        virtualClick(item.button);
+        await wait(900);
+      }
+      updateRunLog(`第 ${item.index + 1} 句录音未启动，本次跳过`, "warn");
+      try { source.stop(); } catch (_) {}
+      try { await context.close(); } catch (_) {}
+      pageWindow.__ucaDubbingStream = null;
+      await wait(6000);
+      dismissRecordingError();
+      return 0;
+    }
+    await wait(250);
     updateRunLog(`开始录制第 ${item.index + 1} 句：${item.text.slice(0, 60)}`, "info");
     source.start();
-    await wait(buffer.duration * 1000 + 500);
-    item.button.click();
+    // The page recorder stops itself at recordTime; only click stop while the
+    // ring is still running, otherwise the click would start a new recording.
+    const playDeadline = Date.now() + buffer.duration * 1000 + 600;
+    while (Date.now() < playDeadline && automationRunning) {
+      await wait(250);
+      if (!dubbingRecordState(item).started) break;
+    }
+    const state = dubbingRecordState(item);
+    if (state.started && (state.progress === null || state.progress < 0.98)) {
+      virtualClick(item.button);
+    }
     await wait(2500);
     try { source.stop(); } catch (_) {}
     await context.close();
     pageWindow.__ucaDubbingStream = null;
     // U校园 评分是异步返回的；马上读通常是 0/空。等评分出现后再判断。
     const measured = await waitDubbingScores([item], 12000);
-    const score = Number(measured[0] || 0);
-    const scoreText = (item.item?.querySelector(".score")?.innerText || "").trim();
-    updateRunLog(`第 ${item.index + 1} 句录制完成${scoreText ? `，得分 ${scoreText}` : ""}`, "success", true);
+    let score = Number(measured[0] || 0);
+    const detail = dubbingScoreDetail(item);
+    if (score > 0 && detail.completeness === 0) {
+      updateRunLog(`第 ${item.index + 1} 句完整度为 0（未检测到语音），按未录上处理`, "warn");
+      score = 0;
+    }
+    const scoreText = detail.text;
+    if (score >= DUBBING_PASS_SCORE) {
+      updateRunLog(
+        `第 ${item.index + 1} 句录制完成${scoreText ? `，${scoreText}` : `，得分 ${score}`}`,
+        "success",
+        true
+      );
+    } else if (score > 0) {
+      updateRunLog(
+        `第 ${item.index + 1} 句得分 ${score}，低于 ${DUBBING_PASS_SCORE} 分`,
+        "warn"
+      );
+    } else {
+      updateRunLog(`第 ${item.index + 1} 句录制后未返回评分`, "warn");
+    }
     return score;
   }
 
@@ -3220,7 +3683,7 @@
     const pending = (controls.items || []).filter((item) => {
       if (!item.text) return false;
       const score = dubbingScore(item);
-      return score === null || Number(score) <= 0;
+      return score === null || Number(score) < DUBBING_PASS_SCORE;
     });
     if (!pending.length) {
       updateRunLog("朗读项均已有评分，直接继续", "info");
@@ -3236,15 +3699,14 @@
       } catch (error) {
         updateRunLog(`第 ${item.index + 1} 句录音异常：${error.message}`, "warn");
       }
-      if (!score && automationRunning) {
-        dismissRecordingError();
-        await wait(1200);
-        updateRunLog(`第 ${item.index + 1} 句未录上，正在重录`, "warn");
-        try {
-          score = await recordDubbingItem(item);
-        } catch (error) {
-          updateRunLog(`第 ${item.index + 1} 句重录失败：${error.message}`, "error");
-        }
+      if (Number(score) < DUBBING_PASS_SCORE && automationRunning) {
+        // Do not retry immediately: the page's recorder start lock can still
+        // be held for ~15s and an instant retry always fails.  Finish the rest
+        // of the page first, then re-record failed items in the final pass.
+        updateRunLog(
+          `第 ${item.index + 1} 句得分 ${Number(score) || 0}，低于 ${DUBBING_PASS_SCORE}，先继续其余句子，整页录完后重录`,
+          "warn"
+        );
       }
       scores.push(score);
       await wait(600);
@@ -3255,10 +3717,10 @@
     await waitDubbingScores(controls.items || [], 10000);
     const failed = (controls.items || []).filter((item) => {
       const score = dubbingScore(item);
-      return score === null || Number(score) <= 0;
+      return score === null || Number(score) < DUBBING_PASS_SCORE;
     });
     if (failed.length && automationRunning) {
-      updateRunLog(`复检发现 ${failed.length} 句无评分，自动重录`, "warn");
+      updateRunLog(`复检发现 ${failed.length} 句低于 ${DUBBING_PASS_SCORE} 分，自动重录`, "warn");
       for (let attempt = 0; attempt < 2 && automationRunning; attempt += 1) {
         for (const item of failed) {
           if (!automationRunning) break;
@@ -3272,7 +3734,7 @@
         await waitDubbingScores(controls.items || [], 8000);
         failed.splice(0, failed.length, ...(controls.items || []).filter((item) => {
           const score = dubbingScore(item);
-          return score === null || Number(score) <= 0;
+          return score === null || Number(score) < DUBBING_PASS_SCORE;
         }));
         if (!failed.length) break;
       }
@@ -3286,8 +3748,11 @@
       );
     }
     if (failed.length) {
-      updateRunLog(`提交前复检：仍有 ${failed.length} 句未录上，已停止自动提交`, "error");
-      await waitingForManual("朗读录音未全部成功，请手动重录后提交", false);
+      updateRunLog(
+        `提交前复检：仍有 ${failed.length} 句低于 ${DUBBING_PASS_SCORE} 分，已停止自动提交`,
+        "error"
+      );
+      await waitingForManual("朗读录音未全部达到 60 分，请手动重录后提交", false);
       return false;
     }
     if (!automationRunning) return false;
@@ -3726,8 +4191,17 @@
       const bold = item.bold ? `（加粗部分：${item.bold}）` : "";
       return `${index + 1}. ${item.stem || "未命名题目"}${bold}\n选项：\n${options}`;
     });
+    const firstOptions = (dropdowns[0]?.options || []).join("|");
+    const sharedOptions = dropdowns.every((item) =>
+      (item.options || []).join("|") === firstOptions
+    );
+    const sharedHint = sharedOptions
+      ? `所有题目共用同一组选项：${(dropdowns[0].options || []).join(" / ")}。`
+      : "";
     const question = [
       audioTranscript ? `[听力原文]\n${audioTranscript}` : "",
+      sharedHint,
+      "请逐题选择正确选项。按题号顺序，每行只输出选项文本（例如 /ɪə(r)/），不要输出题号、字母或解释。",
       ...lines,
     ].filter(Boolean).join("\n\n");
     updateRunLog(`同页 ${dropdowns.length} 道下拉题合并为一次 AI 调用`, "info");
@@ -3736,7 +4210,13 @@
       question_type: "batch",
       context: pageContextForModel(),
     });
-    const answers = String(result?.answer || "").split("\n").map((item) => item.trim()).filter(Boolean);
+    const answers = String(result?.answer || "")
+      .split("\n")
+      .map((line) => line.trim()
+        .replace(/^\d+\s*[.、)]\s*/, "")
+        .replace(/^[A-H]\s*[.、)]\s*/i, "")
+        .trim())
+      .filter(Boolean);
     if (!answers.length) throw new Error("模型未返回批量答案");
     for (const [index, item] of dropdowns.entries()) {
       const value = answers[index];
@@ -4325,35 +4805,230 @@
     return false;
   }
 
-  async function processQuestion() {
+  function coverageSnapshot() {
+    let controls = { type: "unsupported", reason: "" };
+    let question = "";
+    try {
+      controls = answerControls();
+      question = currentQuestion();
+    } catch (error) {
+      controls = { type: "error", reason: String(error?.message || error) };
+    }
+    const tasks = courseTasks();
+    const taskIndex = activeCourseTask(tasks);
+    const task = taskIndex >= 0 ? tasks[taskIndex]?.label || "" : "";
+    let classification = "empty";
+    if (controls.type !== "unsupported" && controls.type !== "error") {
+      classification = "answerable";
+    } else if (hasQuizShell()) {
+      classification = "question_unrecognized";
+    } else if (videoForAutomation().video) {
+      classification = "video";
+    } else if (audioSources().length) {
+      classification = "audio";
+    } else if (question) {
+      classification = "content";
+    }
+    return {
+      url: location.href,
+      title: document.title,
+      frame: window.top === window ? "top" : "child",
+      task,
+      practice: practiceTabState(),
+      question: (question || "").slice(0, 1200),
+      question_type: controls.type,
+      classification,
+      reason: controls.reason || "",
+      status: currentStatus,
+      audio_count: audioSources().length,
+      has_video: Boolean(videoForAutomation().video),
+      has_submit: hasSubmitAction(),
+      has_quiz_shell: hasQuizShell(),
+      completed: runState.completed,
+      client_id: CLIENT_ID,
+    };
+  }
+
+  function sendCoverage(event, base) {
+    try {
+      const payload = { ...(base || coverageSnapshot()), ...event };
+      request("/api/module/ucampus/coverage", payload).catch(() => {
+        // Older module backends do not know /coverage yet.  Fall back to the
+        // normal log bridge so monitoring still works without an app restart.
+        const compact = {
+          ...payload,
+          step_key: String(payload.step_key || "").slice(0, 500),
+          question: String(payload.question || "").slice(0, 400),
+          url: String(payload.url || "").slice(0, 600),
+          reason: String(payload.reason || "").slice(0, 300),
+          error: String(payload.error || "").slice(0, 300),
+        };
+        request("/api/module/ucampus/log", {
+          message: `FOC_COVERAGE ${JSON.stringify(compact)}`,
+          level: "info",
+          page_url: compact.url,
+          page_title: compact.title,
+        }).catch(() => {});
+      });
+    } catch (_) {
+      // Coverage must never break the automation loop.
+    }
+  }
+
+  function coverageKey() {
+    try {
+      return currentStepKey();
+    } catch (_) {
+      return location.href;
+    }
+  }
+
+  function beginCoveragePage(key) {
+    const seq = ++coverageSeq;
+    const visit = (coverageVisits.get(key) || 0) + 1;
+    coverageVisits.set(key, visit);
+    // Snapshot now: by the time the page is finished the SPA may already show
+    // the next page, and reading the DOM then would label a finished dubbing /
+    // quiz page as an unsupported summary page.
+    const snapshot = coverageSnapshot();
+    coverageActive = {
+      seq,
+      key,
+      started: Date.now(),
+      completedBefore: runState.completed,
+      classification: snapshot.classification,
+      snapshot,
+    };
+    sendCoverage({
+      phase: "enter",
+      seq,
+      visit,
+      step_key: key,
+    }, snapshot);
+    return coverageActive;
+  }
+
+  function finishCoveragePage(record, outcome, error) {
+    if (!record) return;
+    if (coverageActive === record) coverageActive = null;
+    const resultType = outcome?.type || (error ? "error" : "stopped");
+    const delta = Math.max(0, runState.completed - record.completedBefore);
+    let pageStatus = "other";
+    if (error) pageStatus = "error";
+    else if (resultType === "question") pageStatus = "answered";
+    else if (resultType === "unsupported") pageStatus = "unsupported";
+    else if (resultType === "video") pageStatus = "video";
+    else if (resultType === "content") {
+      if (delta > 0) pageStatus = "answered";
+      else if (["answerable", "question_unrecognized"].includes(record.classification)) {
+        pageStatus = "skipped";
+      } else pageStatus = "content";
+    } else if (!outcome) pageStatus = "stopped";
+    sendCoverage({
+      phase: "leave",
+      seq: record.seq,
+      visit: coverageVisits.get(record.key) || 1,
+      step_key: record.key,
+      result_type: resultType,
+      answered: pageStatus === "answered" || delta > 0,
+      status: pageStatus,
+      duration_ms: Date.now() - record.started,
+      completed: runState.completed,
+      error: error ? String(error.message || error) : "",
+    }, record.snapshot);
+  }
+
+  function coverageObserve() {
+    const key = coverageKey();
+    const now = Date.now();
+    if (key === coverageObservedKey && now - coverageObservedAt < 60000) return;
+    coverageObservedKey = key;
+    coverageObservedAt = now;
+    const snapshot = coverageSnapshot();
+    if (snapshot.classification === "empty" && !snapshot.has_quiz_shell) return;
+    sendCoverage({
+      phase: "observed",
+      seq: ++coverageSeq,
+      visit: 0,
+      step_key: key,
+    });
+  }
+
+  function alreadySubmittedPage() {
+    // The submitted review bar lives in the page footer.  Query it directly:
+    // innerText aggregation can lag behind the SPA render.
+    if (document.querySelector(
+      ".course-page-tip-time, .course-page-tip-score, .course-page-tip-detail"
+    )) return true;
+    const text = (document.body?.innerText || "").replace(/\s+/g, " ");
+    return /提交时间\s*[:：]/.test(text) &&
+      /提交平均分|作答详情|已提交|重新作答/.test(text);
+  }
+
+  async function processQuestionInner() {
+    matchingDragged = false;
+    // Consume the navigation flag up front.  The early returns below (already
+    // submitted / publish / auth) used to leave it set, so runAutomation kept
+    // hitting "continue" without ever choosing the next target and looked
+    // stuck on the same page.
+    const justNavigated = pendingNavigation;
+    pendingNavigation = false;
+    if (justNavigated) {
+      // The SPA needs a moment before the new node is mounted; checking
+      // "already submitted" too early reports the previous page's review bar.
+      setStatus("页面加载中，等待题目…");
+      await wait(2000);
+      await waitForQuestionReady(3, 2000);
+    }
     if (dismissBlockingDialog()) await wait(500);
     if (isAuthPage()) {
       await waitingForManual("请先在浏览器中登录 U校园；登录后点击开始继续");
       return false;
+    }
+    // Let the review/submission panel render before deciding this page was
+    // already submitted (it is mounted a moment after the questions).
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (alreadySubmittedPage()) break;
+      await wait(250);
+    }
+    if (alreadySubmittedPage()) {
+      updateRunLog("本页已经提交过，跳过重复作答", "info");
+      return { type: "content" };
     }
     if (isPublishFrame()) {
       return await processPublishGroups();
     }
     if (isPublishPage()) {
       await waitingForManual(
-        "检测到 ipublish 发布/播放器任务页；FreeOCS 默认停在提交前，请手动处理",
+        "检测到 ipublish 发布/播放器任务页；llmFWL 默认停在提交前，请手动处理",
         false
       );
       return false;
-    }
-    if (pendingNavigation) {
-      pendingNavigation = false;
-      setStatus("页面加载中，等待题目…");
-      await wait(2000);
-      await waitForQuestionReady(3, 2000);
     }
     if (await confirmSubmitDialog()) {
       await waitingForManual("检测到提交确认弹窗，等待手动提交");
       return false;
     }
     if (dismissBlockingDialog()) await wait(400);
-    const initialQuestion = currentQuestion();
-    const initialControls = answerControls();
+    let initialQuestion = currentQuestion();
+    let initialControls = answerControls();
+    if (initialControls.type === "unsupported" && hasQuizShell()) {
+      // U校园 often mounts the question shell before its controls/options are
+      // hydrated.  Re-check briefly instead of declaring the page unsupported.
+      setStatus("题目控件仍在加载，等待…");
+      for (let attempt = 0; attempt < 10 && initialControls.type === "unsupported"; attempt += 1) {
+        await wait(700);
+        initialQuestion = currentQuestion();
+        initialControls = answerControls();
+      }
+      if (initialControls.type !== "unsupported") {
+        updateRunLog("题目控件已加载完成", "info");
+      }
+    }
+    if (alreadySubmittedPage()) {
+      updateRunLog("本页已经提交过，跳过重复作答", "info");
+      return { type: "content" };
+    }
     const initialVideo = videoForAutomation().video;
     const initialVideoWithQuestions = Boolean(
       initialVideo && initialQuestion &&
@@ -4381,8 +5056,12 @@
     if (isDiscussionPage()) {
       const filled = await answerDiscussion();
       if (filled === "duplicate") {
-        updateRunLog("讨论区已存在相同评论，跳过并继续", "info");
+        updateRunLog("当前账号已在本讨论区发布，跳过并继续", "info");
         return { type: "content" };
+      }
+      if (filled === "published") {
+        runState.completed += 1;
+        return { type: "question" };
       }
       if (filled) {
         runState.completed += 1;
@@ -4541,6 +5220,17 @@
     if (!videoTranscript) await primePageAudio();
     const audioList = audioSources();
     const controls = answerControls();
+    if (controls.type === "dropdown") {
+      const ready = await hydrateDropdowns(controls);
+      if (!ready.length) {
+        const reason = "下拉选项尚未加载完成，已停止而不是跳过该页";
+        updateRunLog(reason, "error");
+        setStatus(reason, true);
+        await reportUnknown(currentQuestion(), reason);
+        return false;
+      }
+      updateRunLog(`下拉选项已加载（${ready.length} 个下拉框）`, "info");
+    }
     if (controls.type === "selfcheck") {
       setStatus("正在勾选 Self-check 项目…");
       const clicked = await applySelfCheck(controls);
@@ -4709,7 +5399,7 @@
             }
           }
         }
-        if (isContentOnlyPage()) {
+        if (isContentOnlyPage() && !hasQuizShell()) {
           const contentVideo = videoForAutomation().video;
           if (contentVideo) {
             try {
@@ -4821,6 +5511,19 @@
       await clickPageAction();
     }
     return { type: "question" };
+  }
+
+  async function processQuestion() {
+    const key = coverageKey();
+    const record = beginCoveragePage(key);
+    try {
+      const outcome = await processQuestionInner();
+      finishCoveragePage(record, outcome);
+      return outcome;
+    } catch (error) {
+      finishCoveragePage(record, null, error);
+      throw error;
+    }
   }
 
   function isSubmitControl(element) {
@@ -4995,6 +5698,7 @@
     clearPanelAnswer();
     const visited = new Set();
     const visitCounts = new Map();
+    let lastJump = null;
     updateRunLog("开始自动学习");
     if (automationIntro) {
       updateRunLog(automationIntro);
@@ -5006,7 +5710,10 @@
         const question = currentQuestion();
         const visits = (visitCounts.get(stepKey) || 0) + 1;
         visitCounts.set(stepKey, visits);
-        if (!pendingNavigation && visited.has(stepKey) && visits > 3) {
+        // Re-visiting the same page more than a few times means the navigation
+        // is not making progress; keep clicking and U校园 re-renders the whole
+        // question component until the tab appears frozen.
+        if (visited.has(stepKey) && visits > 6) {
           await reportUnknown(question, "检测到重复页面，已停止以避免重复处理。");
           break;
         }
@@ -5045,6 +5752,29 @@
           break;
         }
         const beforeTaskIndex = activeCourseTask(courseTasks());
+        const jumpKey = `${stepKey}|${next.label}`;
+        if (lastJump && lastJump.key === jumpKey && Date.now() - lastJump.at < 120000) {
+          // U校园 re-mounts the whole question component on every tab click.
+          // Clicking the same target again while that render is still running
+          // queues another re-mount, so the tab ends up at 100% CPU and looks
+          // frozen.  Treat a repeated target as "no progress" instead.
+          const fallback = nextCatalogSection();
+          if (fallback && fallback.label && fallback.label !== next.label) {
+            updateRunLog(`“${next.label}”重复无变化，改跳目录下一节：${fallback.label}`, "warn");
+            lastJump = { key: `${stepKey}|${fallback.label}`, at: Date.now() };
+            fallback.element.click();
+            await wait(2500);
+            if (currentStepKey() !== stepKey) {
+              pendingNavigation = true;
+              continue;
+            }
+          }
+          updateRunLog("同一目标反复无变化，已停止自动学习以避免页面卡死", "warn");
+          setStatus("同一目标反复无变化，已停止。");
+          break;
+        }
+        lastJump = { key: jumpKey, at: Date.now() };
+        const beforeStepKey = currentStepKey();
         setStatus(`正在进入：${next.label}`);
         const targetRect = next.element.getBoundingClientRect();
         updateRunLog(
@@ -5053,26 +5783,20 @@
         next.element.click();
         let changed = false;
         if (next.sectionTab) {
-          const tabHost = next.element.closest(
-            "[class*='pc-header-tab']"
-          ) || next.element;
-          for (let retry = 0; retry < 24 && automationRunning; retry += 1) {
+          // Wait for the SPA to finish rendering before deciding the click did
+          // nothing; only re-click once, and only after a long pause.
+          for (let retry = 0; retry < 16 && automationRunning; retry += 1) {
             await wait(500);
+            if (currentStepKey() !== beforeStepKey) {
+              changed = true;
+              break;
+            }
             const active = contentTabs().find((tab) => tab.active);
             if (active && active.label === next.label) {
               changed = true;
               break;
             }
-            // The video page is still mounting during the first click.
-            // Retry both the inner view container and its outer header.
-            if (retry % 2 === 0) {
-              next.element.click();
-              if (tabHost !== next.element) tabHost.click();
-            }
-          }
-          if (!changed && automationRunning) {
-            await wait(1000);
-            changed = true;
+            if (retry === 8) next.element.click();
           }
         } else {
           for (let retry = 0; retry < 40 && automationRunning; retry += 1) {
@@ -5329,12 +6053,12 @@
       host.innerHTML = `
         <div class="foc-head" data-foc="head" title="拖动标题栏移动悬浮窗，双击复位">
           <span class="foc-dot" data-foc="dot"></span>
-          <strong>FreeOCS · U校园</strong>
+          <strong>llmFWL · U校园</strong>
           <span class="foc-page" data-foc="page"></span>
           <button type="button" class="foc-collapse" data-foc="collapse" title="折叠/展开">—</button>
         </div>
         <div class="foc-body">
-          <div class="foc-status" data-foc="status">正在连接 FreeOCS…</div>
+          <div class="foc-status" data-foc="status">正在连接 llmFWL…</div>
           <div class="foc-hint" data-foc="hint"></div>
           <div class="foc-run-log-wrap">
             <div class="foc-run-log-title">执行日志</div>
@@ -5484,7 +6208,7 @@
       renderPanelAnswer();
       return host;
     } catch (error) {
-      console.warn("[FreeOCS] control panel failed", error);
+      console.warn("[llmFWL] control panel failed", error);
       try {
         document.documentElement.dataset.freeocsPanelError =
           String(error && (error.stack || error.message) || error);
@@ -5564,6 +6288,24 @@
       )].some((element) => visible(element) &&
         !element.closest("#uca-panel, #freeocs-ucampus-panel"));
       if (controls) return true;
+    }
+    return false;
+  }
+
+  function hasQuizShell() {
+    const selectors = [
+      ".scoop-select-wrapper",
+      ".fe-scoop",
+      ".question-common-abs-choice",
+      ".question-common-abs-scoop",
+      ".question-common-abs-reply",
+      ".question-inputbox-input",
+      ".word-dictation-input",
+    ].join(", ");
+    for (const doc of pageDocuments()) {
+      if ([...doc.querySelectorAll(selectors)].some((element) =>
+        visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
+      )) return true;
     }
     return false;
   }
@@ -5648,6 +6390,7 @@
     if (controllerPolling) return;
     controllerPolling = true;
     try {
+      coverageObserve();
       const controls = answerControls();
       const response = await request("/api/automation/poll", {
         client_id: CLIENT_ID,

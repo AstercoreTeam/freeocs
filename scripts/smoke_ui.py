@@ -32,7 +32,7 @@ def main() -> int:
     api = app.create_ui_api()
     web_dir = app.paths.web_dir
     window = webview.create_window(
-        "FreeOCS smoke",
+        "llmFWL smoke",
         str(web_dir / "index.html"),
         js_api=api,
         width=1100,

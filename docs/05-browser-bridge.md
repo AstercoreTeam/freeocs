@@ -9,7 +9,7 @@
 - 扩展保持通用，不内置任何具体学习网站的适配代码；站点适配由模块的**页面 Agent** 提供。
 - 扩展与本地程序通过回环 HTTP 通信，协议简单、可调试。
 
-FreeOCS 自己实现浏览器扩展中继：扩展后台长轮询本地服务，content script 执行 DOM 操作。在此基础上增加：
+llmFWL 自己实现浏览器扩展中继：扩展后台长轮询本地服务，content script 执行 DOM 操作。在此基础上增加：
 
 1. 模块页面 Agent 的注册与自动注入。
 2. 扩展后台代理页面 Agent 的本地 API 请求（避免混合内容/CORS 问题）。
@@ -20,7 +20,7 @@ FreeOCS 自己实现浏览器扩展中继：扩展后台长轮询本地服务，
 
 ```text
 ┌─────────────────────┐        HTTP 长轮询         ┌──────────────────────────┐
-│ Browser Extension   │ ◀────────────────────────▶ │ FreeOCS Local Server      │
+│ Browser Extension   │ ◀────────────────────────▶ │ llmFWL Local Server      │
 │  background (SW)    │  /extension/poll           │ 127.0.0.1:8765            │
 │  content script     │  /extension/result         │                          │
 │   ├─ DOM 操作       │  /extension/agents         │  队列 / 结果 / Agent 注册  │
@@ -360,20 +360,20 @@ extension/
 2. 复制 `shared/*` 到 `dist/<browser>/`。
 3. 复制对应 manifest 为 `dist/<browser>/manifest.json`。
 4. 生成 zip（便于分发），并计算版本。
-5. 应用启动时把 `dist/<browser>` 复制到 `~/FreeOCS/extensions/<browser>/`（非隐藏路径，兼容 snap Firefox），供用户“加载已解压”。
+5. 应用启动时把 `dist/<browser>` 复制到 `~/llmFWL/extensions/<browser>/`（非隐藏路径，兼容 snap Firefox），供用户“加载已解压”。
 
 ### 7.2 Chromium MV3 manifest
 
 ```json
 {
   "manifest_version": 3,
-  "name": "FreeOCS Browser Bridge",
+  "name": "llmFWL Browser Bridge",
   "version": "1.0.0",
-  "description": "FreeOCS 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
+  "description": "llmFWL 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
   "permissions": ["tabs", "scripting", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "FreeOCS Bridge" },
+  "action": { "default_title": "llmFWL Bridge" },
   "options_page": "options.html",
   "content_scripts": [
     {
@@ -391,13 +391,13 @@ extension/
 ```json
 {
   "manifest_version": 3,
-  "name": "FreeOCS Browser Bridge",
+  "name": "llmFWL Browser Bridge",
   "version": "1.0.0",
-  "description": "FreeOCS 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
+  "description": "llmFWL 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
   "permissions": ["tabs", "scripting", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": { "scripts": ["background.js"] },
-  "action": { "default_title": "FreeOCS Bridge" },
+  "action": { "default_title": "llmFWL Bridge" },
   "options_ui": { "page": "options.html" },
   "browser_specific_settings": {
     "gecko": { "id": "freeocs-bridge@local", "strict_min_version": "115.0" }
@@ -423,7 +423,7 @@ extension/
 
 **Chrome / Edge / Brave**
 
-1. 应用内点击“打开扩展目录”，得到 `~/FreeOCS/extensions/chromium`。
+1. 应用内点击“打开扩展目录”，得到 `~/llmFWL/extensions/chromium`。
 2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`）。
 3. 打开“开发者模式”。
 4. “加载已解压的扩展程序” → 选择该目录。
@@ -431,7 +431,7 @@ extension/
 
 **Firefox**
 
-1. 应用内点击“打开扩展目录”，得到 `~/FreeOCS/extensions/firefox`。
+1. 应用内点击“打开扩展目录”，得到 `~/llmFWL/extensions/firefox`。
    - 如果 Firefox 是 snap 版，**不要**把扩展放在 `~/.local/...` 等隐藏目录；snap 的 home 接口可能读不到，表现为 `background.js` 加载失败。
 2. 打开 `about:debugging#/runtime/this-firefox`。
 3. “临时载入附加组件” → 选择该目录下的 `manifest.json`。
@@ -448,13 +448,13 @@ extension/
 
 ### 7.6 独立浏览器启动器
 
-首页的“选择要执行的网页”步骤提供 U校园（`https://ucloud.unipus.cn/`）、智慧树（`https://www.zhihuishu.com/`）和学习通（`https://i.chaoxing.com/`）。点击“打开”后会在 Windows/Linux 上检测 Chrome、Edge、Brave 或 Chromium，并通过独立进程打开新窗口，使用 Chromium 的 `--load-extension` 参数加载应用准备好的扩展目录。Firefox 不支持此命令行自动加载方式，不会用于快捷启动。
+首页的“选择要执行的网页”步骤提供 U校园（`https://ucloud.unipus.cn/`）、WE Learn（`https://welearn.sflep.com/`）、智慧树（`https://www.zhihuishu.com/`）和学习通（`https://i.chaoxing.com/`）。点击“打开”后会在 Windows/Linux 上检测 Chrome、Edge、Brave 或 Chromium，并通过独立进程打开新窗口，使用 Chromium 的 `--load-extension` 参数加载应用准备好的扩展目录。Firefox 不支持此命令行自动加载方式，不会用于快捷启动。
 
 默认内置浏览器是 **Thorium 138.0.7204.303**（[Alex313031/Thorium-Win](https://github.com/Alex313031/Thorium-Win)，Chromium 分支）。选择它是因为标准 Chromium 快照不带 H.264/AAC 专有编解码器，学习通 MP4 视频会退回 Flash 提示；Thorium 的构建参数为 `proprietary_codecs=true`、`ffmpeg_branding="Chrome"`。可用 `python main.py --download-thorium` 先测速再下载最快镜像并替换内置浏览器。
 
 Thorium 下载内置了 4 个镜像：GitHub、`ghproxy.net`、`gh-proxy.com`、`ghfast.top`。下载前对每个镜像做 2 MB Range 测速，按速度排序后使用最快的；下载沿用 Chromium 的分块并发与断点续传（`_download_multipart`），安装时保留旧浏览器作为回滚目录。
 
-快捷启动使用 FreeOCS 专属的持久浏览器配置目录（应用数据目录下 `browser-profiles/chromium`），不复用用户日常浏览器配置。首次打开需要在新窗口登录；之后登录状态保留在该独立配置中。若找不到兼容浏览器或扩展文件未准备好，启动 API 会返回错误；用户仍可按 7.4 节手动安装扩展到自己的浏览器配置。
+快捷启动使用 llmFWL 专属的持久浏览器配置目录（应用数据目录下 `browser-profiles/chromium`），不复用用户日常浏览器配置。首次打开需要在新窗口登录；之后登录状态保留在该独立配置中。若找不到兼容浏览器或扩展文件未准备好，启动 API 会返回错误；用户仍可按 7.4 节手动安装扩展到自己的浏览器配置。
 
 ## 8. 安全
 

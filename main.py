@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""FreeOCS entry point."""
+"""llmFWL entry point."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from freeocs import __version__
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="freeocs", description="FreeOCS 学习助手")
-    parser.add_argument("--version", action="version", version=f"FreeOCS {__version__}")
+    parser = argparse.ArgumentParser(prog="llmFWL", description="llmFWL 学习助手")
+    parser.add_argument("--version", action="version", version=f"llmFWL {__version__}")
     parser.add_argument("--dev", action="store_true", help="开发模式（源码包 + 调试日志）")
     parser.add_argument("--portable", action="store_true", help="数据保存在程序目录 data/")
     parser.add_argument("--port", type=int, default=None, help="本地 HTTP 端口（默认 8765）")
@@ -152,7 +152,7 @@ def _download_thorium(args: argparse.Namespace) -> int:
         print(f"\n[thorium] 失败：{exc}", file=sys.stderr)
         return 1
     print(f"\n[thorium] 已安装：{executable}")
-    print("[thorium] 启动 FreeOCS 后会优先使用它；首次需要在该独立 profile 登录学习通。")
+    print("[thorium] 启动 llmFWL 后会优先使用它；首次需要在该独立 profile 登录学习通。")
     return 0
 
 
@@ -198,7 +198,7 @@ def _download_chromium(args: argparse.Namespace) -> int:
         print(f"\n[chromium] 失败：{exc}", file=sys.stderr)
         return 1
     print(f"\n[chromium] 已安装：{executable}")
-    print("启动 FreeOCS 后会优先使用它加载扩展；也可设置 FREEOCS_CHROMIUM_DIR 指向该目录。")
+    print("启动 llmFWL 后会优先使用它加载扩展；也可设置 FREEOCS_CHROMIUM_DIR 指向该目录。")
     return 0
 
 
@@ -210,10 +210,10 @@ def _show_fatal(message: str) -> None:
 
         root = tk.Tk()
         root.withdraw()
-        messagebox.showerror("FreeOCS 启动失败", message)
+        messagebox.showerror("llmFWL 启动失败", message)
         root.destroy()
     except Exception:
-        print(f"FreeOCS 启动失败：{message}", file=sys.stderr)
+        print(f"llmFWL 启动失败：{message}", file=sys.stderr)
 
 
 if __name__ == "__main__":

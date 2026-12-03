@@ -14,7 +14,7 @@ from freeocs.config import SettingsStore
 from freeocs.events import EventBus
 from freeocs.modules import ModuleHost
 from freeocs.packages import PackageManager
-from freeocs.sdk import ChatResult, ModuleError
+from freeocs.sdk import ChatResult, ModuleError, OCRBlock, OCRResult
 
 from .helpers import make_paths
 
@@ -52,7 +52,25 @@ class FakeLLM:
         return None
 
 
-def build_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str = '{"answers":["B"]}'):
+class FakeOCR:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.calls: list[bytes] = []
+
+    def extract(self, image: bytes, *, language: str | None = None) -> OCRResult:
+        self.calls.append(image)
+        return OCRResult(
+            text=self.text,
+            blocks=[OCRBlock(text=line, box=(0, 0, 10, 10)) for line in self.text.splitlines()],
+        )
+
+
+def build_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content: str = '{"answers":["B"]}',
+    ocr_text: str | None = None,
+):
     monkeypatch.setenv("FREEOCS_PACKAGES", "source")
     paths = make_paths(tmp_path)
     settings = SettingsStore(paths.settings_file)
@@ -63,6 +81,9 @@ def build_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str = '
     registry.register_core("web.bridge", web)
     registry.register_provider("fake_llm", "llm.chat", llm, title="fake")
     registry.set_binding("llm.chat", "fake_llm")
+    if ocr_text is not None:
+        registry.register_provider("fake_ocr", "media.ocr", FakeOCR(ocr_text), title="fake")
+        registry.set_binding("media.ocr", "fake_ocr")
     manager = PackageManager(paths, settings, events, registry, web=web)
     manager.load_all()
     host = ModuleHost(manager, events, manager.asset_url)
@@ -289,3 +310,123 @@ def test_chaoxing_parse_answers_rejects_empty() -> None:
 
     with pytest.raises(ModuleError):
         _parse_answers('{"answers":[]}', "single", 0)
+
+
+OCR_SINGLE = """1 【单选题】
+1999年5月7日午夜，以美国为首的( )悍然使用了5枚制导炸弹袭击了中华人民共和国驻南斯拉夫联盟共和国大使馆。
+A、 华约
+B、 北约
+C、 北美联合组织
+D、 欧洲共同体
+"""
+
+ONE_PIXEL_PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def test_chaoxing_parse_ocr_question_single() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    parsed = parse_ocr_question(OCR_SINGLE, type_hint="single", letters=["A", "B", "C", "D"])
+    assert parsed["type"] == "single"
+    assert "1999年5月7日" in parsed["stem"]
+    assert "【单选题】" not in parsed["stem"]
+    assert [option["key"] for option in parsed["options"]] == ["A", "B", "C", "D"]
+    assert parsed["options"][1]["text"] == "北约"
+    assert "A、" not in parsed["stem"]
+
+
+def test_chaoxing_parse_ocr_question_merged_judge() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    text = (
+        "2 【判断题】 中国的国防政策是防御性的。\n"
+        "A、对 B、错\n"
+        "我的答案：A\n"
+        "正确答案：A\n"
+        "AI讲解"
+    )
+    parsed = parse_ocr_question(text, type_hint="single", letters=["A", "B"])
+    assert parsed["type"] == "judge"
+    assert [option["text"] for option in parsed["options"]] == ["对", "错"]
+    assert "中国的国防政策" in parsed["stem"]
+    assert "我的答案" not in parsed["stem"]
+
+
+def test_chaoxing_parse_ocr_question_without_letters_and_type() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    parsed = parse_ocr_question("以下哪项正确？\nA. 甲\nB. 乙\nC. 丙", type_hint="")
+    assert parsed["type"] == "single"
+    assert [option["key"] for option in parsed["options"]] == ["A", "B", "C"]
+    assert parsed["options"][2]["text"] == "丙"
+
+
+def test_chaoxing_parse_ocr_question_judge_without_separator() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    text = (
+        "1【判断题】中华民族5000年文明史，中国国防有丽日经天、有万国归附威震欧亚的光荣，"
+        "但是也有积贫积弱、有国无防、山河破碎的残局。\n"
+        "A广对\n"
+        "B错"
+    )
+    parsed = parse_ocr_question(text, type_hint="judge", letters=["A", "B"])
+    assert parsed["type"] == "judge"
+    assert [option["text"] for option in parsed["options"]] == ["对", "错"]
+    assert parsed["stem"].startswith("中华民族5000年文明史")
+    assert "A对" not in parsed["stem"]
+
+
+def test_chaoxing_parse_ocr_question_split_option_lines() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    text = (
+        "1【单选题】清朝前期中国的版图疆域西跨葱岭，西南一直到(的上游\n"
+        "流域区域。\n"
+        "A\n黄河\nB\n长江\nC\n印度\nD\n雅鲁藏布江"
+    )
+    parsed = parse_ocr_question(text, type_hint="single", letters=["A", "B", "C", "D"])
+    assert [option["key"] for option in parsed["options"]] == ["A", "B", "C", "D"]
+    assert parsed["options"][3]["text"] == "雅鲁藏布江"
+    assert "流域区域" in parsed["stem"]
+    assert "\nA\n" not in parsed["stem"]
+
+
+def test_chaoxing_parse_ocr_question_kangxi_icon() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    # OCR 把单选圈识别成康熙部首“⼴”（U+2F34），也要能解析出 A/B。
+    parsed = parse_ocr_question("A\u2f34 对 B错", type_hint="judge", letters=["A", "B"])
+    assert [option["key"] for option in parsed["options"]] == ["A", "B"]
+    assert [option["text"] for option in parsed["options"]] == ["对", "错"]
+
+
+def test_chaoxing_read_question_uses_ocr_provider(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch, ocr_text=OCR_SINGLE)
+    try:
+        module = host.get("chaoxing").module
+        result = module.handle_agent_request(
+            "read-question",
+            {"image": ONE_PIXEL_PNG, "type": "single", "letters": ["A", "B", "C", "D"]},
+        )
+        assert result["stem"].startswith("1999年5月7日")
+        assert result["options"][1] == {"key": "B", "text": "北约"}
+        provider = module.ctx.optional("media.ocr")
+        assert provider.calls and provider.calls[0][:8] == b"\x89PNG\r\n\x1a\n"
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_read_question_rejects_bad_image(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch, ocr_text=OCR_SINGLE)
+    try:
+        module = host.get("chaoxing").module
+        with pytest.raises(ModuleError, match="截图"):
+            module.handle_agent_request("read-question", {"image": "data:image/png;base64,"})
+    finally:
+        host.close()
+        manager.close()

@@ -106,7 +106,7 @@ uv run python main.py --port 8765 --portable
 - `--debug`：日志级别 debug，保留更多诊断信息（不记录密钥）。
 - `FREEOCS_LOG_LEVEL=debug`。
 - 本地 HTTP 服务可用 `curl http://127.0.0.1:8765/health` 检查。
-- 页面 Agent 调试：浏览器 DevTools → Console 查看 `[FreeOCS]` 日志（content script 日志在页面 Console 的扩展上下文）。
+- 页面 Agent 调试：浏览器 DevTools → Console 查看 `[llmFWL]` 日志（content script 日志在页面 Console 的扩展上下文）。
 
 ## 4. 目录与路径
 
@@ -123,15 +123,15 @@ uv run python main.py --port 8765 --portable
 运行时：
 
 ```text
-~/.config/FreeOCS/settings.json
-~/.local/share/FreeOCS/
+~/.config/llmFWL/settings.json
+~/.local/share/llmFWL/
   ├── packages/                外部包
   ├── builtin/                 内置包缓存（发布模式）
   ├── package-data/<id>/       模块运行数据
   ├── models/                  ASR/OCR 模型
   ├── audio/                   TTS 输出
-  ├── logs/                    freeocs.log, ucampus.log, unrecognized.log
-  └── extension/{chromium,firefox}/   # 实际使用 ~/FreeOCS/extensions/
+  ├── logs/                    llmFWL.log, ucampus.log, unrecognized.log
+  └── extension/{chromium,firefox}/   # 实际使用 ~/llmFWL/extensions/
 ```
 
 `--portable` 时改为可执行文件旁的 `data/`。
@@ -165,16 +165,16 @@ uv run python scripts/build_extension.py
 
 ```text
 extension/dist/
-├── freeocs-bridge-chromium/   # 可直接“加载已解压”
-├── freeocs-bridge-firefox/    # 临时载入 manifest.json
-├── freeocs-bridge-chromium.zip
-└── freeocs-bridge-firefox.zip
+├── chromium/                  # 可直接“加载已解压”
+├── firefox/                   # 临时载入 manifest.json
+├── llmFWL-bridge-chromium-<version>.zip
+└── llmFWL-bridge-firefox-<version>.zip
 ```
 
 - 复制 `extension/shared/*`。
 - 复制对应 manifest。
 - 版本号从 manifest 读取并注入注册信息。
-- 应用启动时把 `dist/<browser>` 复制到 `~/FreeOCS/extensions/<browser>`（避免 snap Firefox 无法读取隐藏目录）。
+- 应用启动时把 `dist/<browser>` 复制到 `~/llmFWL/extensions/<browser>`（避免 snap Firefox 无法读取隐藏目录）。
 
 ### 5.3 构建应用
 
@@ -186,8 +186,8 @@ extension/dist/
 ```
 
 操作：**↑/↓** 移动，**←/→ 或空格** 切换，**Enter** 确认，**q** 退出。
-默认生成“源代码 + exe”目录包：`dist/FreeOCS/FreeOCS.exe`、`dist/FreeOCS/source/` 和 `dist/FreeOCS/_internal/models/`，并生成 zip；Chromium/adb 默认不打包，需要时再勾选。
-「单文件 exe」是可选项；勾选后 Chromium/adb/zip 会自动禁用，输出 `dist/FreeOCS.exe`。
+默认生成“源代码 + exe”目录包：`dist/llmFWL/llmFWL.exe`、`dist/llmFWL/source/` 和 `dist/llmFWL/_internal/models/`，并生成 zip；Chromium/adb 默认不打包，需要时再勾选。
+「单文件 exe」是可选项；勾选后 Chromium/adb/zip 会自动禁用，输出 `dist/llmFWL.exe`。
 
 TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 和 `build/freeocs-*` 残留目录，完成后输出 zip 路径及 `file:///...` 链接。
 
@@ -241,7 +241,7 @@ uv run python scripts/build_app.py --windows --platform-tools E:\platform-tools 
 
 ```bash
 pyinstaller --noconfirm --clean --windowed \
-  --name FreeOCS \
+  --name llmFWL \
   --add-data "web:web" \
   --add-data "packages/dist:packages/dist" \
   --add-data "extension/dist:extension/dist" \
@@ -272,13 +272,13 @@ onefile 可选，但需验证：
 
 Linux 交付：
 
-- `FreeOCS-linux-x86_64.tar.gz`（onedir）。
+- `llmFWL-linux-x86_64.tar.gz`（onedir）。
 - `.desktop` 文件、图标。
 - 后续：AppImage / .deb。
 
 Windows 交付：
 
-- `FreeOCS-windows-x64.zip` 或 Inno Setup 安装器。
+- `llmFWL-windows-x64.zip` 或 Inno Setup 安装器。
 - 处理 `_MEIPASS` 路径、中文路径、WebView2 检测。
 - 随包 `tools/adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`，无需用户另装 platform-tools。
 
@@ -303,6 +303,7 @@ Windows 交付：
 | `test_ucampus_prompts.py` | 提示词构造、JSON/填空/匹配解析 |
 | `test_wisdomtree.py` | 浏览器桥接、模型答案、租约与状态存储 |
 | `test_chaoxing.py` | 学习通页面桥接、租约切换、答案解析与状态存储 |
+| `test_welearn.py` | WE Learn 租约、答案解析、ASR/TTS 接口、主观题改写提示词、自动提交设置 |
 | `test_paths.py` | Linux/Windows 路径、portable 模式 |
 
 ### 6.2 集成测试
@@ -328,6 +329,18 @@ FREEOCS_PACKAGES=dist DISPLAY=:0 \
 .venv/bin/python scripts/e2e_ucampus.py
 ```
 
+`scripts/e2e_welearn.py` 用本地 fixture 验证 WE Learn 页面 Agent（不访问真实课程）：
+
+- 经典 `et-*` 课件选择/判断/填空/下拉回填；
+- AI 课件选择、填空、匹配题；
+- 单词/阅读内容页自动“下节”跳过，带视频页面不误跳；
+- 自动提交、确认弹窗“是”、提交后进入下一节；
+- 听力视频转写材料注入、KokoClone 口语录音、悬浮窗拖动、模块控制台页面。
+
+```bash
+.venv/bin/python scripts/e2e_welearn.py
+```
+
 ### 6.4 手动测试
 
 - Chrome/Edge/Firefox 扩展安装、连接、DOM 操作、Agent 注入。
@@ -350,7 +363,7 @@ uv run pytest -q
 
 ## 7. 日志与诊断
 
-- 文件：`<data>/logs/freeocs.log`，滚动 5×2 MB。
+- 文件：`<data>/logs/llmFWL.log`，滚动 5×2 MB。
 - 模块日志：`<data>/logs/<module>.log`（可选）。
 - 无法识别：`<data>/logs/unrecognized.log`（JSON lines）。
 - 安装日志：`<data>/logs/install.log`。
@@ -433,5 +446,5 @@ curl -s -X POST http://127.0.0.1:8765/call \
   -d '{"method":"getPageInfo","args":[]}'
 
 # 清理运行数据（谨慎）
-rm -rf ~/.local/share/FreeOCS ~/.config/FreeOCS
+rm -rf ~/.local/share/llmFWL ~/.config/llmFWL
 ```

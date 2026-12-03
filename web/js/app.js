@@ -122,7 +122,7 @@
     document.getElementById("btn-about").addEventListener("click", async () => {
       const info = (state.bootstrap && state.bootstrap.app) || {};
       await UI.modal({
-        title: "关于 FreeOCS",
+        title: "关于 llmFWL",
         message: `版本：${info.version || "?"}\n平台：${info.platform || "?"}\nPython：${info.python || "?"}\n数据目录：${info.data_dir || "?"}\n设置目录：${info.config_dir || "?"}\n\nCopyright 2026 AstercoreTeam\n作者：\nqincnd <qincnd@qq.com>\nXueZicheng <xuezicheng842@outlook.com>\n\n许可：GNU Affero General Public License v3.0 only\nhttps://spdx.org/licenses/AGPL-3.0-only.html\n\n本地优先 · 插件化`,
         confirmText: "知道了",
         cancelText: "关闭",
@@ -167,7 +167,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261128-4";
+      const assetVersion = "20261202-7";
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });
@@ -230,6 +230,7 @@
     const check = document.getElementById("license-check");
     const accept = document.getElementById("license-accept");
     const decline = document.getElementById("license-decline");
+    const doc = document.getElementById("license-doc");
     if (!gate || !check || !accept || !decline) return;
     gate.hidden = false;
     // Never inherit browser form restoration from a previous launch.
@@ -238,6 +239,39 @@
     check.addEventListener("change", () => {
       accept.disabled = !check.checked;
     });
+
+    const scrollBox = doc ? doc.querySelector(".license-doc-inner") : null;
+    const openDoc = () => {
+      if (!doc) return;
+      doc.hidden = false;
+      gate.classList.add("show-doc");
+      if (scrollBox) scrollBox.scrollTop = 0;
+      const close = document.getElementById("license-doc-close");
+      if (close) close.focus();
+    };
+    const closeDoc = () => {
+      if (!doc) return;
+      doc.hidden = true;
+      gate.classList.remove("show-doc");
+    };
+    const agreeDoc = () => {
+      check.checked = true;
+      accept.disabled = false;
+      closeDoc();
+      accept.focus();
+    };
+    const openButton = document.getElementById("license-open-doc");
+    if (openButton) openButton.addEventListener("click", openDoc);
+    const closeButton = document.getElementById("license-doc-close");
+    if (closeButton) closeButton.addEventListener("click", closeDoc);
+    const backButton = document.getElementById("license-doc-back");
+    if (backButton) backButton.addEventListener("click", closeDoc);
+    const agreeButton = document.getElementById("license-doc-agree");
+    if (agreeButton) agreeButton.addEventListener("click", agreeDoc);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && doc && !doc.hidden) closeDoc();
+    });
+
     accept.addEventListener("click", async () => {
       if (!check.checked) return;
       try {

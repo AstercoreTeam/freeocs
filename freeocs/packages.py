@@ -530,7 +530,10 @@ class PackageManager:
             data_dir=data_dir,
             app_version=__version__,
             http_base_url=self.http_base_url,
-            settings=ScopedSettings(lambda: self.settings.package_values(package.id)),
+            settings=ScopedSettings(
+                lambda: self.settings.package_values(package.id),
+                lambda values: self.settings.save_section(package.id, values),
+            ),
             core_settings=CoreSettings(self.settings.core_get),
             web=self.web,
             adb=self.adb,

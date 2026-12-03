@@ -11,7 +11,7 @@ Firefox / Chromium
     ├─ 从本地服务加载 page-agent.js
     └─ token 校验的 postMessage 桥
 
-FreeOCS 主程序
+llmFWL 主程序
   freeocs/server.py             本地 HTTP 中继
   freeocs/transports/browser_bridge.py  扩展长轮询 / 标签页目标
   packages/src/ucampus/
@@ -94,6 +94,8 @@ U校园不是“一页一题”，而是：
 
 - 默认不自动提交；可在 U校园面板开启“自动提交”。
 - 最后一题的“下一题”按钮变成“查看答题小结”时，不重复作答该题，直接进入答题小结并继续后续导航。
+- 下拉题会等待选项异步加载完成；只有题目外壳、选项还没渲染时不会被误判为无题页跳过。
+- 每页会写入 `coverage/*.jsonl` 监控事件；用 `python scripts/monitor_ucampus.py` 汇总跳过、未识别和未完成页面；旧后端可用 `python scripts/monitor_ucampus_live.py` 实时轮询。
 - U校园页面控制器是可拖动悬浮窗：拖动标题栏移动、双击复位，位置与折叠状态会保存。
 - 朗读评分与角色扮演可用语音合成模拟麦克风完成录音；完成后仍停在提交前，由用户核对提交。
 - 讨论区只填内容，不点发布。

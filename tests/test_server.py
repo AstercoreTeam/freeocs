@@ -14,7 +14,7 @@ def test_health(running_server) -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["ok"] is True
-    assert data["name"] == "FreeOCS"
+    assert data["name"] == "llmFWL"
 
 
 def test_module_api_requires_extension_header(running_server) -> None:

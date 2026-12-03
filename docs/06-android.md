@@ -1,6 +1,6 @@
 # 06 Android / ADB 传输层
 
-> 现状：FreeOCS 保留通用 ADB 传输能力，但当前内置模块不使用 Android 自动化。智慧树已迁移到浏览器扩展，见[智慧树模块实现](mods/wisdomtree/README.md)。以下内容是供未来 Android 模块参考的传输设计，不代表智慧树当前实现。
+> 现状：llmFWL 保留通用 ADB 传输能力，但当前内置模块不使用 Android 自动化。智慧树已迁移到浏览器扩展，见[智慧树模块实现](mods/wisdomtree/README.md)。以下内容是供未来 Android 模块参考的传输设计，不代表智慧树当前实现。
 
 ## 1. 目标
 

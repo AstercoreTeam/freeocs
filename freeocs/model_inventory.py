@@ -287,7 +287,7 @@ def _pad(text: str, width: int) -> str:
 
 def format_report(report: dict[str, Any]) -> str:
     """Human-readable table for the ``--list-models`` command."""
-    lines = ["FreeOCS 已安装模型", ""]
+    lines = ["llmFWL 已安装模型", ""]
     directories = report.get("dirs") or []
     if directories:
         lines.append("扫描目录：")

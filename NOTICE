@@ -1,4 +1,4 @@
-FreeOCS
+llmFWL
 Copyright (C) 2026 AstercoreTeam, qincnd <qincnd@qq.com>, XueZicheng <xuezicheng842@outlook.com>
 SPDX-License-Identifier: AGPL-3.0-only
 
@@ -12,6 +12,18 @@ This product includes code and question-type knowledge ported from:
 Ported material is limited to U校园 question-type detection contracts, DOM
 selectors, prompt wording and answer formats used by packages/src/ucampus.
 See docs/13-unipus-merge.md for the full scope.
+
+  WELearnHelper
+  Copyright (C) SSmJaE and contributors
+  https://github.com/SSmJaE/WELearn
+  SPDX-License-Identifier: GPL-3.0-only
+
+Used for the WE Learn courseware conventions documented in
+docs/15-welearn.md: the ``et-*`` custom-element answer layout and the
+courseware answer-data URL. The page agent, automation loop and model
+integration are llmFWL's own implementation. GPL-3.0-only and AGPL-3.0-only
+are compatible when combined (GPLv3 §13 / AGPLv3 §13); the combined work is
+distributed under AGPL-3.0-only.
 
 Both projects are licensed under the GNU Affero General Public License v3.0
 only. The full license text is in LICENSE.

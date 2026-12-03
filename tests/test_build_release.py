@@ -120,7 +120,7 @@ def test_release_wiring_can_disable_optional_assets(
 
     def fake_build(**kwargs: object) -> Path:
         calls.update(kwargs)
-        output = tmp_path / "FreeOCS"
+        output = tmp_path / "llmFWL"
         output.mkdir()
         return output
 

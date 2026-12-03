@@ -19,15 +19,81 @@
 .onboarding-gate[hidden] { display: none !important; }
 
 .onboarding-card {
-  width: min(720px, 100%);
-  max-height: min(840px, 92vh);
-  overflow: auto;
-  padding: 26px;
-  border-radius: 16px;
+  width: min(780px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  max-height: min(880px, 92vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 18px;
   background: var(--bg);
   color: var(--text);
   box-shadow: 0 24px 80px rgba(0, 0, 0, .3);
 }
+
+.onboarding-hero {
+  flex: 0 0 auto;
+  border-radius: 0;
+}
+.onboarding-hero img { height: 152px; }
+.onboarding-hero figcaption { padding: 12px 24px 10px; }
+
+.onboarding-inner {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 20px 26px 22px;
+  overflow-y: auto;
+}
+
+/* ---------------- stepper ---------------- */
+.onboarding-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.onboarding-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.onboarding-step + .onboarding-step::before {
+  content: "";
+  width: 20px;
+  height: 1px;
+  margin-right: 2px;
+  background: var(--border);
+}
+.onboarding-step-index {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  font-size: 11px;
+  font-weight: 700;
+}
+.onboarding-step.active { color: var(--text); }
+.onboarding-step.active .onboarding-step-index {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+.onboarding-step.done .onboarding-step-index {
+  border-color: var(--success);
+  color: var(--success);
+}
+
 .onboarding-head {
   display: flex;
   align-items: flex-start;
@@ -39,17 +105,52 @@
 .onboarding-sub { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .onboarding-platform { flex: 0 0 auto; }
 
+/* ---------------- system strip ---------------- */
 .onboarding-system {
   display: grid;
-  gap: 5px;
+  gap: 4px;
   margin-bottom: 16px;
-  padding: 12px 14px;
+  padding: 10px 14px;
   border-radius: 10px;
   background: var(--bg-soft);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.onboarding-system-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.onboarding-system-row > span:first-child {
+  flex: 0 0 auto;
+  min-width: 48px;
+  color: var(--text-muted);
+}
+.onboarding-system-row code { font-size: 11px; }
 
+/* ---------------- section head ---------------- */
+.onboarding-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 8px;
+}
+.onboarding-section-head h3 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: .3px;
+  color: var(--text);
+}
+.onboarding-section-head p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: right;
+  line-height: 1.5;
+}
+
+/* ---------------- options ---------------- */
 .onboarding-options { display: grid; gap: 10px; }
 .onboarding-option {
   display: flex;
@@ -60,8 +161,13 @@
   border-radius: 10px;
   background: var(--surface);
   cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
 .onboarding-option:hover { border-color: var(--border-strong); }
+.onboarding-option:has(input:checked) {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary) inset;
+}
 .onboarding-option.disabled { opacity: .62; cursor: default; }
 .onboarding-option input { margin-top: 3px; flex: 0 0 auto; }
 .onboarding-option-body { display: grid; gap: 4px; }
@@ -74,23 +180,47 @@
 .onboarding-hint { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .onboarding-note { color: var(--warning); font-size: 12px; line-height: 1.55; }
 
+/* ---------------- actions ---------------- */
 .onboarding-actions {
+  position: sticky;
+  bottom: -1px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 20px;
+  margin-top: 18px;
+  padding: 14px 0 2px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0), var(--bg) 42%);
 }
+.onboarding-actions .form-help,
+.onboarding-actions .onboarding-wait { margin-right: auto; }
 .onboarding-footnote {
-  margin: 14px 0 0;
+  margin: 10px 0 0;
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.6;
 }
 
-.onboarding-task-list { display: grid; gap: 0; margin-top: 6px; }
+/* ---------------- progress ---------------- */
+.onboarding-overall {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+.onboarding-overall-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.onboarding-overall-head strong { font-size: 12px; }
+.onboarding-overall-head span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.onboarding-overall .onboarding-progress-track { margin: 8px 0 0; }
+
+.onboarding-task-list { display: grid; gap: 0; margin-top: 4px; }
 .onboarding-task {
-  padding: 12px 0;
+  padding: 11px 0;
   border-top: 1px solid var(--border);
 }
 .onboarding-task:first-child { border-top: 0; }
@@ -125,6 +255,7 @@
 .onboarding-task.done .onboarding-progress-track span { background: var(--success); }
 .onboarding-task.failed .onboarding-progress-track span { background: var(--danger); }
 
+/* ---------------- results ---------------- */
 .onboarding-results { display: grid; gap: 0; }
 .onboarding-result {
   display: flex;
@@ -140,6 +271,18 @@
 .onboarding-result.bad strong { color: var(--danger); }
 .onboarding-result .form-help { margin-left: auto; }
 
+.onboarding-next {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.onboarding-next li::marker { color: var(--primary); font-weight: 700; }
+
+/* ---------------- llm step ---------------- */
 .onboarding-llm-status {
   display: grid;
   gap: 6px;
@@ -189,9 +332,15 @@
 .onboarding-llm-note .btn { flex: 0 0 auto; }
 .onboarding-llm-panel .form-group + .form-group { margin-top: 10px; }
 
-@media (max-width: 620px) {
+.onboarding-loading { padding: 30px; }
+
+@media (max-width: 640px) {
   .onboarding-gate { padding: 12px; }
-  .onboarding-card { padding: 20px; }
+  .onboarding-inner { padding: 18px 18px 20px; }
   .onboarding-head { flex-direction: column; }
   .onboarding-llm-modes { grid-template-columns: 1fr; }
+  .onboarding-hero img { height: 118px; }
+  .onboarding-section-head { flex-direction: column; align-items: flex-start; }
+  .onboarding-section-head p { text-align: left; }
+  .onboarding-step-label { display: none; }
 }

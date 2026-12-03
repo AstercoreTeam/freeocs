@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -25,6 +26,26 @@ STORAGE_LIMIT = 1024 * 1024
 LEASE_TIMEOUT = 10.0
 QUESTION_TYPES = {"single", "multiple", "judge", "fill", "short"}
 SITE_SUFFIXES = ("chaoxing.com", "xuexitong.com")
+OCR_OPTION_RE = re.compile(r"^\s*([A-H])\s*[、.．)）:：]\s*(.*)$")
+# OCR 有时把“A、对”识别成“A对”，没有分隔符；只在字母后紧跟非 ASCII 字符时兜底。
+OCR_OPTION_LOOSE_RE = re.compile(r"^\s*([A-H])\s*([^\x00-\x7f].*)$")
+# “A 黄河”这种字母与选项文本之间只有空格的格式。
+OCR_OPTION_SPACE_RE = re.compile(r"^\s*([A-H])\s+([^\x00-\x7f].+)$")
+OCR_OPTION_MARK_RE = re.compile(r"(?<![A-Za-z0-9])([A-H])\s*[、.．)）:：]")
+OCR_TYPE_RE = re.compile(
+    r"【\s*(单选题|多选题|多项选择题|不定项选择题|判断题|填空题|简答题|论述题|主观题)\s*】"
+)
+OCR_TYPE_MAP = {
+    "单选题": "single",
+    "多选题": "multiple",
+    "多项选择题": "multiple",
+    "不定项选择题": "multiple",
+    "判断题": "judge",
+    "填空题": "fill",
+    "简答题": "short",
+    "论述题": "short",
+    "主观题": "short",
+}
 
 
 def _now() -> str:
@@ -113,6 +134,152 @@ def _parse_answers(reply: str, question_type: str, blanks: int) -> list[str]:
         if len(parts) >= blanks:
             normalized = parts
     return normalized
+
+
+def _ocr_type(text: str) -> str:
+    match = OCR_TYPE_RE.search(text)
+    return OCR_TYPE_MAP.get(match.group(1), "") if match else ""
+
+
+def _split_ocr_line(line: str) -> list[str]:
+    """Split OCR lines that merged several options, e.g. ``A、华约 B、北约 C、...``."""
+    markers = list(OCR_OPTION_MARK_RE.finditer(line))
+    if len(markers) < 2 or markers[0].start() > 2:
+        # “A对 B错”这种没有分隔符的判断题选项
+        pieces = [piece for piece in re.split(r"(?=(?<![A-Za-z0-9])[A-H][^\x00-\x7f])", line) if piece.strip()]
+        if len(pieces) >= 2 and re.match(r"^\s*[A-H][^\x00-\x7f]", pieces[0]):
+            return [piece.strip() for piece in pieces]
+        return [line]
+    pieces: list[str] = []
+    for index, marker in enumerate(markers):
+        end = markers[index + 1].start() if index + 1 < len(markers) else len(line)
+        piece = line[marker.start() : end].strip()
+        if piece:
+            pieces.append(piece)
+    return pieces or [line]
+
+
+def parse_ocr_question(
+    text: str,
+    *,
+    type_hint: str = "",
+    blanks: int = 0,
+    letters: list[str] | None = None,
+) -> dict[str, Any]:
+    """Turn OCR text of a 学习通 question into stem/options/type.
+
+    The page renders ``font-cxsecret`` glyphs as real characters, so OCR gives
+    clean text while the DOM only contains obfuscated code points.
+    """
+    raw = str(text or "").replace("\u3000", " ").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in raw.split("\n") if line.strip()]
+    expanded: list[str] = []
+    for line in lines:
+        expanded.extend(_split_ocr_line(line))
+
+    header_type = _ocr_type(raw)
+    stem_lines: list[str] = []
+    options: list[dict[str, str]] = []
+    index = 0
+    expected = "A"
+    while index < len(expanded):
+        line = expanded[index]
+        option_match = (
+            OCR_OPTION_RE.match(line)
+            or OCR_OPTION_LOOSE_RE.match(line)
+            or OCR_OPTION_SPACE_RE.match(line)
+        )
+        option: tuple[str, str] | None = None
+        if option_match:
+            option = (option_match.group(1).upper(), option_match.group(2))
+        elif re.fullmatch(r"[A-H]", line) and line == expected:
+            # 学习通的选项有时被 OCR 拆成“A”一行、“黄河”一行。
+            following = expanded[index + 1] if index + 1 < len(expanded) else ""
+            if following and not re.fullmatch(r"[A-H]", following):
+                option = (line, following)
+                index += 1
+        if option and len(options) < 12:
+            options.append({"key": option[0], "text": option[1].strip()[:1000]})
+            expected = chr(ord(option[0]) + 1)
+            index += 1
+            continue
+        if options:
+            # 选项之后通常是“我的答案/正确答案/解析/得分”，不参与题干。
+            index += 1
+            continue
+        line = re.sub(r"^\s*\d{1,3}\s*[.、．)）]\s*", "", line)
+        line = re.sub(r"^\s*\d{1,3}\s+", "", line)
+        line = OCR_TYPE_RE.sub("", line).strip()
+        if line:
+            stem_lines.append(line)
+        index += 1
+
+    stem = "\n".join(stem_lines).strip()
+    # 去掉剩余单独的题号行；“1中华民族…”这种紧跟中文的只剥离开头 1-2 位。
+    stem = re.sub(r"^\s*\d{1,3}\s*\n", "", stem).strip()
+    if header_type:
+        stem = re.sub(r"^\s*\d{1,2}(?=[\u4e00-\u9fff])", "", stem).strip()
+
+    keys = [str(key).upper() for key in (letters or []) if str(key).strip()]
+    if options and keys and len(options) == len(keys):
+        for option, key in zip(options, keys):
+            option["key"] = key
+    if options and not keys:
+        # 没有 DOM 选项字母时按顺序补 A/B/C...
+        for index, option in enumerate(options):
+            option["key"] = chr(ord("A") + index)
+
+    question_type = header_type or str(type_hint or "")
+    if options and len(options) == 2 and all(
+        option["text"] in {"对", "错", "正确", "错误", "是", "否", "True", "False"}
+        for option in options
+    ):
+        question_type = "judge"
+    if not question_type:
+        question_type = "single" if len(options) >= 2 else "fill"
+
+    # 选项前的单选圈/图标可能被 OCR 成“广”“○”“口”，统一去掉。
+    for option in options:
+        cleaned = re.sub(r"^[广○口◯〇●○\s]+", "", option["text"])
+        cleaned = re.sub(r"^[^\w\u4e00-\u9fff]+", "", cleaned).strip()
+        if cleaned:
+            option["text"] = cleaned
+    if question_type == "judge":
+        for option in options:
+            text = option["text"]
+            if text.endswith("对") or text.endswith("正确"):
+                option["text"] = "对"
+            elif text.endswith("错") or text.endswith("错误"):
+                option["text"] = "错"
+
+    blank_count = int(blanks or 0)
+    if question_type == "fill":
+        blank_count = max(blank_count, len(re.findall(r"_{2,}|（\s*）|\(\s*\)", stem)), 1)
+
+    return {
+        "text": raw[:8000],
+        "stem": stem[:4000],
+        "options": options[:12],
+        "type": question_type,
+        "blanks": blank_count,
+    }
+
+
+def _decode_image(value: Any) -> bytes:
+    text = str(value or "").strip()
+    if not text:
+        raise ModuleError("截图不能为空")
+    if text.startswith("data:"):
+        _, _, text = text.partition(",")
+    try:
+        data = base64.b64decode(text, validate=False)
+    except (ValueError, TypeError) as exc:
+        raise ModuleError(f"截图不是有效的 base64：{exc}") from exc
+    if not data:
+        raise ModuleError("截图为空")
+    if len(data) > 12 * 1024 * 1024:
+        raise ModuleError("截图超过 12 MB")
+    return data
 
 
 def _question_prompt(question: dict[str, Any]) -> str:
@@ -292,6 +459,8 @@ class ChaoxingModule(Module):
             "answer": self._answer,
             "start": self._start_from_page,
             "stop": self._stop_from_page,
+            "screenshot": self._screenshot,
+            "read-question": self._read_question,
             "storage-load": self._storage_load,
             "storage-save": self._storage_save,
             "state": lambda _payload: self.status(),
@@ -563,6 +732,51 @@ class ChaoxingModule(Module):
             "answers": answers,
             "latency_ms": round((time.perf_counter() - started) * 1000),
         }
+
+    # -- screenshot + OCR --------------------------------------------------
+    def _screenshot(self, _payload: dict[str, Any]) -> dict[str, Any]:
+        # 生产环境里 PackageManager 不会注入 ctx.web，浏览器中继要通过
+        # “web.bridge” 能力获取。
+        web = self.ctx.optional("web.bridge") or self.ctx.web
+        if web is None or not hasattr(web, "screenshot"):
+            raise ModuleError("浏览器中继不支持截图")
+        try:
+            result = web.screenshot()
+        except Exception as exc:  # noqa: BLE001
+            raise ModuleError(f"截图失败：{exc}") from exc
+        data_url = str((result or {}).get("data_url", "") or "")
+        if not data_url.startswith("data:image/"):
+            raise ModuleError("浏览器没有返回截图")
+        return {"data_url": data_url}
+
+    def _read_question(self, payload: dict[str, Any]) -> dict[str, Any]:
+        image = _decode_image(payload.get("image"))
+        provider = self.ctx.optional("media.ocr")
+        if provider is None:
+            raise ModuleError("未安装 OCR 组件（ocr_rapid），无法识别截图")
+        try:
+            result = provider.extract(image)
+        except Exception as exc:  # noqa: BLE001
+            raise ModuleError(f"OCR 识别失败：{exc}") from exc
+        letters = payload.get("letters")
+        if not isinstance(letters, list):
+            letters = []
+        try:
+            blanks = int(payload.get("blanks", 0) or 0)
+        except (TypeError, ValueError):
+            blanks = 0
+        parsed = parse_ocr_question(
+            getattr(result, "text", "") or "",
+            type_hint=str(payload.get("type", "") or ""),
+            blanks=blanks,
+            letters=[str(item) for item in letters][:12],
+        )
+        preview = (parsed["stem"] or parsed["text"]).replace("\n", " ")[:60]
+        self.ctx.log("info", f"截图 OCR：{preview or '未识别到文本'}")
+        with self._lock:
+            self._message = f"OCR 识别：{preview or '无文本'}"
+            self._touch()
+        return parsed
 
     # -- cross-subdomain storage ------------------------------------------
     def _storage_load(self, _payload: dict[str, Any]) -> dict[str, Any]:
