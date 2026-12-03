@@ -12,6 +12,7 @@ switches the data root to ``<repo>/data`` so the app can run from a USB stick.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,7 +86,21 @@ class AppPaths:
             self.extension_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+        self._migrate_legacy_windows_config()
         return self
+
+    def _migrate_legacy_windows_config(self) -> None:
+        if self.portable or sys.platform != "win32" or self.settings_file.exists():
+            return
+        roaming = os.environ.get("APPDATA", "").strip()
+        if not roaming:
+            return
+        legacy = Path(roaming) / APP_NAME / "settings.json"
+        if legacy.is_file():
+            try:
+                shutil.copy2(legacy, self.settings_file)
+            except OSError:
+                pass
 
     def package_data(self, package_id: str) -> Path:
         path = self.package_data_dir / package_id

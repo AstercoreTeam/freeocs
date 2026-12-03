@@ -74,3 +74,21 @@ def test_ensure_writable_detects_denied_write(monkeypatch, tmp_path: Path) -> No
 
     monkeypatch.setattr(Path, "write_text", deny)
     assert ensure_writable(paths) is False
+
+
+def test_windows_legacy_config_migration(monkeypatch, tmp_path: Path) -> None:
+    roaming = tmp_path / "Roaming"
+    local = tmp_path / "Local"
+    legacy_dir = roaming / "llmFWL"
+    legacy_dir.mkdir(parents=True)
+    legacy_settings = legacy_dir / "settings.json"
+    legacy_settings.write_text('{"llm": {"model": "test-model"}}', encoding="utf-8")
+
+    monkeypatch.setattr(paths_module.sys, "platform", "win32", raising=False)
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+
+    paths = build_paths(portable=False, repo=tmp_path / "repo").ensure()
+    assert paths.config_dir == local / "llmFWL" / "config"
+    assert paths.settings_file.is_file()
+    assert "test-model" in paths.settings_file.read_text(encoding="utf-8")

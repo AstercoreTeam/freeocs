@@ -8,11 +8,7 @@
 (function () {
   "use strict";
 
-  const OLLAMA_URL = "http://localhost:11434/v1";
-  const OLLAMA_MODEL = "qwen2.5vl:7b";
   const SELECTED_SITE_KEY = "freeocs.home.site";
-  const MAX_RECORD_SECONDS = 30;
-  const RECORD_SCRIPT = "The morning sun is warm, and a gentle breeze moves through the green trees.";
 
   function statusLabel(state) {
     if (state && state.running) return "运行中";
@@ -28,47 +24,16 @@
     return "";
   }
 
-  function formatBytes(value) {
-    const bytes = Number(value || 0);
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  }
-
   function readSelectedSite() {
-    try {
-      return window.localStorage.getItem(SELECTED_SITE_KEY) || "";
-    } catch (error) {
-      return "";
-    }
+    try { return window.localStorage.getItem(SELECTED_SITE_KEY) || ""; }
+    catch (_) { return ""; }
   }
 
   function writeSelectedSite(siteId) {
     try {
       if (siteId) window.localStorage.setItem(SELECTED_SITE_KEY, siteId);
       else window.localStorage.removeItem(SELECTED_SITE_KEY);
-    } catch (error) {
-      /* ignore storage failures */
-    }
-  }
-
-  function encodeBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    const chunk = 0x8000;
-    for (let index = 0; index < bytes.length; index += chunk) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
-    }
-    return window.btoa(binary);
-  }
-
-  function extensionForMime(mime) {
-    const value = String(mime || "").toLowerCase();
-    if (value.includes("webm")) return "webm";
-    if (value.includes("ogg")) return "ogg";
-    if (value.includes("mp4") || value.includes("m4a") || value.includes("aac")) return "m4a";
-    if (value.includes("wav")) return "wav";
-    return "webm";
+    } catch (_) { /* ignore storage failures */ }
   }
 
   function mount(target, initialHome, sections, initialValues, initialVoiceSample) {
@@ -83,14 +48,6 @@
 
     const sites = home.websites || [];
     if (!sites.some((site) => site.id === selectedSiteId)) selectedSiteId = "";
-
-    let mediaRecorder = null;
-    let mediaStream = null;
-    let recordChunks = [];
-    let recordTimer = 0;
-    let recordStartedAt = 0;
-    let recordIntent = { save: false };
-    let previewUrl = "";
 
     target.innerHTML = `
       <div class="page-header">
@@ -221,6 +178,13 @@
     const usageRoot = target.querySelector('[data-role="usage"]');
     const logsRoot = target.querySelector('[data-role="logs"]');
     const tasksRoot = target.querySelector('[data-role="module-tasks"]');
+
+    const voiceCtrl = window.HomeVoice.createController({
+      flow,
+      getValues: () => values,
+      getVoiceSample: () => voiceSample,
+      setVoiceSample: (next) => { voiceSample = next; },
+    });
 
     function siteById(siteId) {
       return sites.find((item) => item.id === siteId) || null;
@@ -359,91 +323,84 @@
         return `
           <li class="home-log-row">
             <time>${UI.escapeHtml(UI.formatDateTime(event.ts))}</time>
-            <span class="home-log-level level-${level}">${UI.escapeHtml(event.level || "info")}</span>
-            <span class="home-log-source">${UI.escapeHtml(event.package || event.type || "llmFWL")}</span>
+            <span class="home-log-level level-${UI.escapeHtml(level)}">${UI.escapeHtml(level.toUpperCase())}</span>
+            <span class="home-log-source">${UI.escapeHtml(event.source || "core")}</span>
             <span class="home-log-message">${UI.escapeHtml(event.message || "")}</span>
           </li>`;
-      }).join("") : '<li class="form-help">暂无操作日志。</li>';
+      }).join("") : '<li class="home-log-row"><span class="home-log-message">暂无运行日志</span></li>';
     }
 
     function renderModuleTasks() {
       if (!tasksRoot) return;
-      const modules = (home.modules && home.modules.items) || [];
-      tasksRoot.innerHTML = modules.length
-        ? modules.map((module) => {
-          const state = module.state || {};
-          const running = Boolean(state.running);
-          return `
-            <article class="home-task" data-task-module="${UI.escapeHtml(module.id)}">
-              <div class="home-task-main">
-                <strong>${UI.escapeHtml(module.name || module.id)}</strong>
-                <span class="home-task-state ${running ? "is-running" : ""}">
-                  ${UI.escapeHtml(statusLabel(state))}
-                </span>
-              </div>
-              <p class="home-task-message">${UI.escapeHtml(state.message || module.description || "等待开始")}</p>
-              <div class="home-task-actions">
-                <button class="btn btn-sm" data-task-action="start" ${running || module.available === false ? "disabled" : ""}>开始</button>
-                <button class="btn btn-sm" data-task-action="stop" ${running ? "" : "disabled"}>停止</button>
-                <button class="btn btn-sm btn-primary" data-task-action="console">控制台</button>
-              </div>
-            </article>`;
-        }).join("")
-        : '<p class="form-help">暂无已加载的模块。</p>';
-    }
+      const modules = ((home.modules && home.modules.items) || []).filter(
+        (item) => item.enabled !== false
+      );
+      if (!modules.length) {
+        tasksRoot.innerHTML = '<p class="form-help">没有已启用的自动化模块。</p>';
+        return;
+      }
+      tasksRoot.innerHTML = modules.map((module) => {
+        const state = module.state || {};
+        const running = Boolean(state.running);
+        const message = state.message || (module.available === false ? "缺少所需能力，请查看设置。" : "等待启动");
+        return `
+          <article class="home-task">
+            <div class="home-task-main">
+              <strong>${UI.escapeHtml(module.name || module.id)}</strong>
+              <span class="home-task-state ${running ? "is-running" : ""}">${UI.escapeHtml(statusLabel(state))}</span>
+            </div>
+            <p class="home-task-message" title="${UI.escapeHtml(message)}">${UI.escapeHtml(message)}</p>
+            <div class="home-task-actions">
+              <button class="btn btn-sm ${running ? "" : "btn-primary"}" data-task-toggle="${UI.escapeHtml(module.id)}" data-running="${running ? "1" : "0"}" ${module.available === false && !running ? "disabled" : ""}>${running ? "停止" : "启动"}</button>
+              <button class="btn btn-sm" data-task-console="${UI.escapeHtml(module.id)}">控制台</button>
+            </div>
+          </article>`;
+      }).join("");
 
-    if (tasksRoot) {
-      tasksRoot.addEventListener("click", async (event) => {
-        const button = event.target.closest("[data-task-action]");
-        if (!button) return;
-        const moduleCard = button.closest("[data-task-module]");
-        const moduleId = moduleCard && moduleCard.dataset.taskModule;
-        if (!moduleId) return;
-        const action = button.dataset.taskAction;
-        button.disabled = true;
-        try {
-          if (action === "start") await API.must("module_start", moduleId);
-          else if (action === "stop") await API.must("module_stop", moduleId);
-          else if (action === "console") {
-            const result = await API.must("open_module_console", moduleId);
-            UI.toast(result.focused ? "已切换到模块控制台" : "已打开模块控制台", "success");
+      tasksRoot.querySelectorAll("[data-task-toggle]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const moduleId = button.dataset.taskToggle;
+          const running = button.dataset.running === "1";
+          button.disabled = true;
+          try {
+            await API.must(running ? "module_stop" : "module_start", moduleId);
+            UI.toast(running ? "模块已停止" : "模块已启动", "success");
+            await refreshHome();
+          } catch (error) {
+            UI.toast(error.message || "模块操作失败", "error", 6000);
             button.disabled = false;
-            return;
           }
-          await refreshHome();
-        } catch (error) {
-          UI.toast(error.message || "操作失败", "error", 6000);
-        } finally {
-          button.disabled = false;
-        }
+        });
+      });
+      tasksRoot.querySelectorAll("[data-task-console]").forEach((button) => {
+        button.addEventListener("click", () => void openConsole(button.dataset.taskConsole));
       });
     }
 
     function updateSiteStates() {
-      sites.forEach((site) => {
+      for (const site of sites) {
         const element = siteGrid.querySelector(`[data-site-state="${CSS.escape(site.id)}"]`);
-        if (!element) return;
+        if (!element) continue;
         const module = findModule(site);
         const state = (module && module.state) || {};
-        element.textContent = module ? statusLabel(state) : "模块未加载";
         element.classList.toggle("is-running", Boolean(state.running));
-      });
+        element.textContent = module ? statusLabel(state) : "模块未加载";
+      }
       updateFlowState();
     }
 
     function updateFlowState() {
-      const statusElement = flow.querySelector('[data-role="module-status"]');
-      if (!statusElement || !selectedSiteId) return;
       const site = siteById(selectedSiteId);
-      const module = site ? findModule(site) : null;
+      const module = findModule(site);
       const state = (module && module.state) || {};
-      if (!module) {
-        statusElement.innerHTML = '<span class="badge danger">模块未加载</span> 请到“应用与插件”检查模块状态。';
-      } else {
-        statusElement.innerHTML = `<span class="badge ${statusClass(state)}">${UI.escapeHtml(statusLabel(state))}</span> ${UI.escapeHtml(state.message || "")}`;
-      }
+      const status = flow.querySelector('[data-role="module-status"]');
       const start = flow.querySelector('[data-action="start"]');
       const stop = flow.querySelector('[data-action="stop"]');
+      if (status) {
+        status.innerHTML = module
+          ? `<span class="badge ${statusClass(state)}">${UI.escapeHtml(statusLabel(state))}</span><span>${UI.escapeHtml(state.message || "")}</span>`
+          : '<span class="badge danger">模块未加载</span><span>请到“应用与插件”确认对应模块已启用。</span>';
+      }
       if (start) start.disabled = !module || module.available === false || Boolean(state.running);
       if (stop) stop.disabled = !module || !state.running;
     }
@@ -469,165 +426,9 @@
       return option ? (option.label || provider) : (provider || "未绑定");
     }
 
-    function renderVoiceSample() {
-      const element = flow.querySelector('[data-role="voice-current"]');
-      if (!element) return;
-      if (voiceSample && voiceSample.exists) {
-        element.innerHTML = `
-          <span class="badge success">已设置</span>
-          <span class="home-voice-name">${UI.escapeHtml(voiceSample.name || "")}</span>
-          <span class="form-help">${UI.escapeHtml(formatBytes(voiceSample.size))}</span>`;
-        element.title = voiceSample.path || "";
-      } else if (voiceSample && voiceSample.path) {
-        element.innerHTML = `<span class="badge warning">文件不存在</span><span class="form-help">${UI.escapeHtml(voiceSample.path)}</span>`;
-        element.title = voiceSample.path;
-      } else {
-        element.innerHTML = '<span class="badge">未设置</span>';
-        element.title = "";
-      }
-    }
-
-    function setRecorderStatus(text) {
-      const element = flow.querySelector('[data-role="recorder-status"]');
-      if (element) element.textContent = text || "";
-    }
-
-    function updateRecorderTimer() {
-      const element = flow.querySelector('[data-role="recorder-timer"]');
-      if (!element) return;
-      const seconds = Math.max(0, Math.floor((Date.now() - recordStartedAt) / 1000));
-      element.textContent = `00:${String(seconds).padStart(2, "0")}`;
-    }
-
-    function stopMediaStream() {
-      if (mediaStream) {
-        mediaStream.getTracks().forEach((track) => track.stop());
-        mediaStream = null;
-      }
-    }
-
-    function resetRecorder() {
-      if (recordTimer) {
-        window.clearInterval(recordTimer);
-        recordTimer = 0;
-      }
-      recordIntent = { save: false };
-      stopMediaStream();
-      mediaRecorder = null;
-      recordChunks = [];
-    }
-
-    async function finishRecording(chunks, mimeType, intent) {
-      resetRecorder();
-      const start = flow.querySelector('[data-action="record-start"]');
-      const stop = flow.querySelector('[data-action="record-stop"]');
-      if (start) start.disabled = false;
-      if (stop) stop.disabled = true;
-      if (!intent.save) {
-        setRecorderStatus("");
-        return;
-      }
-      const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
-      if (!blob.size) {
-        setRecorderStatus("没有录到声音，请重试。");
-        return;
-      }
-      setRecorderStatus(`正在保存 ${formatBytes(blob.size)}…`);
-      try {
-        const base64 = encodeBase64(await blob.arrayBuffer());
-        const result = await API.must("save_voice_sample", extensionForMime(mimeType), base64);
-        voiceSample = result.sample || {};
-        values.tts_kokoclone = Object.assign({}, values.tts_kokoclone, {
-          reference_audio: voiceSample.path || "",
-        });
-        renderVoiceSample();
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        previewUrl = URL.createObjectURL(blob);
-        const audio = flow.querySelector('[data-role="voice-preview"]');
-        if (audio) {
-          audio.src = previewUrl;
-          audio.hidden = false;
-        }
-        setRecorderStatus("已保存，可试听或重新录制。");
-        UI.toast("参考音频已保存", "success");
-      } catch (error) {
-        setRecorderStatus(error.message || "保存录音失败");
-        UI.toast(error.message || "保存录音失败", "error", 6000);
-      }
-    }
-
-    function stopRecording(save) {
-      if (!mediaRecorder) return;
-      recordIntent = { save };
-      try {
-        mediaRecorder.stop();
-      } catch (error) {
-        resetRecorder();
-      }
-    }
-
-    async function startRecording() {
-      if (mediaRecorder) return;
-      if (
-        !navigator.mediaDevices ||
-        typeof navigator.mediaDevices.getUserMedia !== "function" ||
-        typeof window.MediaRecorder !== "function"
-      ) {
-        UI.toast("当前浏览器不支持录音，请改用上传音频文件", "error", 6000);
-        return;
-      }
-      const start = flow.querySelector('[data-action="record-start"]');
-      const stop = flow.querySelector('[data-action="record-stop"]');
-      try {
-        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      } catch (error) {
-        UI.toast("无法使用麦克风：" + (error.message || error), "error", 6000);
-        return;
-      }
-      const candidates = [
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/mp4",
-        "audio/ogg;codecs=opus",
-      ];
-      const mimeType = candidates.find((type) =>
-        typeof window.MediaRecorder.isTypeSupported === "function" &&
-        window.MediaRecorder.isTypeSupported(type)
-      ) || "";
-      try {
-        const recorder = mimeType
-          ? new window.MediaRecorder(mediaStream, { mimeType })
-          : new window.MediaRecorder(mediaStream);
-        mediaRecorder = recorder;
-        recordChunks = [];
-        recorder.addEventListener("dataavailable", (event) => {
-          if (event.data && event.data.size) recordChunks.push(event.data);
-        });
-        recorder.addEventListener("stop", () => {
-          void finishRecording(recordChunks.slice(), recorder.mimeType || mimeType, recordIntent);
-        });
-        recorder.start();
-      } catch (error) {
-        resetRecorder();
-        UI.toast("无法开始录音：" + (error.message || error), "error", 6000);
-        return;
-      }
-      recordStartedAt = Date.now();
-      updateRecorderTimer();
-      setRecorderStatus("正在录音，请朗读上面的示例。");
-      if (start) start.disabled = true;
-      if (stop) stop.disabled = false;
-      recordTimer = window.setInterval(() => {
-        updateRecorderTimer();
-        if (Date.now() - recordStartedAt >= MAX_RECORD_SECONDS * 1000) {
-          setRecorderStatus("已达到最长录音时间，正在保存…");
-          stopRecording(true);
-        }
-      }, 500);
-    }
-
     function renderFlow() {
-      resetRecorder();
+      voiceCtrl.stopRecording(false);
+      voiceCtrl.resetRecorder();
       const site = siteById(selectedSiteId);
       if (!site) {
         flow.innerHTML = '<section class="card home-section"><p class="form-help">请选择要执行的网页。</p></section>';
@@ -636,13 +437,12 @@
       const module = findModule(site);
       const state = (module && module.state) || {};
       const quick = quickSection(site);
-      const provider = ttsProvider();
-      const clone = provider === "tts_kokoclone";
+      const clone = ttsProvider() === "tts_kokoclone";
       const ttsHtml = needsTts(module) ? `
         <section class="card home-section">
           <div class="home-section-head">
             <div>
-              <h2 class="card-title">3. 语音样本</h2>
+              <h2 class="card-title">语音样本</h2>
               <p class="card-subtitle">${UI.escapeHtml(site.name)}需要语音合成；当前提供者：${UI.escapeHtml(ttsProviderLabel())}。</p>
             </div>
             <div class="home-flow-actions">
@@ -663,7 +463,7 @@
               <button class="btn btn-sm btn-ghost" data-action="voice-clear">清除</button>
             </div>
             <div class="home-voice-recorder" data-role="recorder" hidden>
-              <blockquote class="home-voice-script">${UI.escapeHtml(RECORD_SCRIPT)}</blockquote>
+              <blockquote class="home-voice-script">${UI.escapeHtml(window.HomeVoice.RECORD_SCRIPT)}</blockquote>
               <div class="home-voice-recorder-row">
                 <button class="btn btn-primary btn-sm" data-action="record-start">开始录音</button>
                 <button class="btn btn-sm" data-action="record-stop" disabled>停止并保存</button>
@@ -678,7 +478,6 @@
           </p>`}
           <p class="form-help home-model-hint">
             模型下载：左侧“模型下载”页面可下载 Kokoro / Kanade 语音模型，也可拉取 Ollama 模型（推荐 qwen2.5vl:7b）。
-            语言、模型文件、单次合成上限等详细选项在“设置 → 克隆语音（KokoClone）”。
           </p>
         </section>` : "";
 
@@ -715,8 +514,8 @@
       }
 
       updateFlowState();
-      renderVoiceSample();
-      bindFlow(site, module);
+      voiceCtrl.renderVoiceSample();
+      bindFlow(site);
     }
 
     async function reloadValues() {
@@ -738,7 +537,7 @@
       }
     }
 
-    function bindFlow(site, module) {
+    function bindFlow(site) {
       flow.querySelector('[data-action="launch"]').addEventListener("click", async (event) => {
         const button = event.currentTarget;
         button.disabled = true;
@@ -753,8 +552,7 @@
       });
 
       flow.querySelector('[data-action="start"]').addEventListener("click", async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
+        event.currentTarget.disabled = true;
         try {
           await API.must("module_start", siteModuleId(site));
           UI.toast("模块已启动", "success");
@@ -767,8 +565,7 @@
       });
 
       flow.querySelector('[data-action="stop"]').addEventListener("click", async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
+        event.currentTarget.disabled = true;
         try {
           await API.must("module_stop", siteModuleId(site));
           UI.toast("模块已停止", "success");
@@ -781,252 +578,23 @@
       });
 
       const consoleButton = flow.querySelector('[data-action="console"]');
-      if (consoleButton) {
-        consoleButton.addEventListener("click", () => void openConsole(siteModuleId(site)));
-      }
+      if (consoleButton) consoleButton.addEventListener("click", () => void openConsole(siteModuleId(site)));
 
       const details = flow.querySelector('[data-action="details"]');
-      if (details) {
-        details.addEventListener("click", () => App.navigate("module", { id: siteModuleId(site) }));
-      }
+      if (details) details.addEventListener("click", () => App.navigate("module", { id: siteModuleId(site) }));
 
       const moduleSettings = flow.querySelector('[data-action="module-settings"]');
       if (moduleSettings) {
-        moduleSettings.addEventListener("click", () =>
-          App.navigate("settings", { section: siteModuleId(site) })
-        );
+        moduleSettings.addEventListener("click", () => App.navigate("settings", { section: siteModuleId(site) }));
       }
 
       const models = flow.querySelector('[data-action="models"]');
       if (models) models.addEventListener("click", () => App.navigate("models"));
 
       const ttsSettings = flow.querySelector('[data-action="tts-settings"]');
-      if (ttsSettings) {
-        ttsSettings.addEventListener("click", () =>
-          App.navigate("settings", { section: "tts_kokoclone" })
-        );
-      }
+      if (ttsSettings) ttsSettings.addEventListener("click", () => App.navigate("settings", { section: "tts_kokoclone" }));
 
-      const upload = flow.querySelector('[data-action="voice-upload"]');
-      if (upload) {
-        upload.addEventListener("click", async () => {
-          upload.disabled = true;
-          try {
-            const result = await API.must("import_voice_sample");
-            if (result.cancelled) return;
-            voiceSample = result.sample || {};
-            values.tts_kokoclone = Object.assign({}, values.tts_kokoclone, {
-              reference_audio: voiceSample.path || "",
-            });
-            renderVoiceSample();
-            UI.toast("参考音频已导入", "success");
-          } catch (error) {
-            UI.toast(error.message || "无法导入音频", "error", 6000);
-          } finally {
-            upload.disabled = false;
-          }
-        });
-      }
-
-      const recordToggle = flow.querySelector('[data-action="voice-record"]');
-      const recorderPanel = flow.querySelector('[data-role="recorder"]');
-      if (recordToggle && recorderPanel) {
-        recordToggle.addEventListener("click", () => {
-          recorderPanel.hidden = false;
-          const start = recorderPanel.querySelector('[data-action="record-start"]');
-          if (start) start.focus();
-        });
-      }
-
-      const recordStart = flow.querySelector('[data-action="record-start"]');
-      if (recordStart) recordStart.addEventListener("click", () => void startRecording());
-      const recordStop = flow.querySelector('[data-action="record-stop"]');
-      if (recordStop) recordStop.addEventListener("click", () => stopRecording(true));
-
-      const clear = flow.querySelector('[data-action="voice-clear"]');
-      if (clear) {
-        clear.addEventListener("click", async () => {
-          const confirmed = await UI.modal({
-            title: "清除参考音频",
-            message: "清除后克隆语音将无法使用，直到重新上传或录制。",
-            confirmText: "清除",
-            danger: true,
-          });
-          if (!confirmed) return;
-          try {
-            const result = await API.must("clear_voice_sample");
-            voiceSample = result.sample || {};
-            values.tts_kokoclone = Object.assign({}, values.tts_kokoclone, { reference_audio: "" });
-            renderVoiceSample();
-            UI.toast("已清除参考音频", "success");
-          } catch (error) {
-            UI.toast(error.message || "无法清除参考音频", "error");
-          }
-        });
-      }
-    }
-
-    function setupLlm() {
-      const llm = values.llm || {};
-      let hasKey = Boolean(llm.__has_value && llm.__has_value.api_key);
-      const currentMode = llm.provider_mode === "ollama" ? "ollama" : "cloud";
-      const profiles = {
-        cloud: {
-          baseUrl: currentMode === "cloud" ? (llm.base_url || "https://api.deepseek.com") : "https://api.deepseek.com",
-          model: currentMode === "cloud" ? (llm.model || "deepseek-flash") : "deepseek-flash",
-        },
-        ollama: {
-          baseUrl: currentMode === "ollama" ? (llm.base_url || OLLAMA_URL) : OLLAMA_URL,
-          model: currentMode === "ollama" ? (llm.model || OLLAMA_MODEL) : OLLAMA_MODEL,
-        },
-      };
-      let activeMode = currentMode;
-      let busy = false;
-
-      const modeInput = target.querySelector("#home-llm-mode");
-      const keyInput = target.querySelector("#home-llm-key");
-      const keyGroup = target.querySelector('[data-role="api-key-group"]');
-      const urlInput = target.querySelector("#home-llm-url");
-      const modelInput = target.querySelector("#home-llm-model");
-      const thinkingInput = target.querySelector("#home-llm-thinking");
-      const modelHelp = target.querySelector('[data-role="model-help"]');
-      const saveButton = target.querySelector('[data-action="save-model"]');
-      const testButton = target.querySelector('[data-action="test-model"]');
-      const modelSummary = target.querySelector('[data-role="model-summary"]');
-      const modelBody = target.querySelector('[data-role="model-body"]');
-      const toggleEditButton = target.querySelector('[data-action="toggle-model-edit"]');
-
-      let modelExpanded = !(home.llm && home.llm.configured);
-
-      function renderModelCollapse() {
-        const curLlm = home.llm || {};
-        const isConfigured = Boolean(curLlm.configured);
-        const modeLabel = (modeInput.value === "ollama") ? "本地 Ollama" : "云端大模型";
-        const modelName = modelInput.value.trim() || curLlm.model || "未选择模型";
-        if (modelBody) modelBody.hidden = !modelExpanded;
-        if (toggleEditButton) {
-          toggleEditButton.textContent = modelExpanded ? "收起" : "修改";
-        }
-        if (modelSummary) {
-          modelSummary.hidden = modelExpanded;
-          modelSummary.innerHTML = `
-            <span class="dot ${isConfigured ? "ok" : "warn"}"></span>
-            <span class="home-model-summary-text">${UI.escapeHtml(modeLabel)} · <strong>${UI.escapeHtml(modelName)}</strong></span>`;
-        }
-      }
-
-      if (toggleEditButton) {
-        toggleEditButton.addEventListener("click", () => {
-          modelExpanded = !modelExpanded;
-          renderModelCollapse();
-        });
-      }
-
-      function renderMode() {
-        const ollama = modeInput.value === "ollama";
-        keyGroup.hidden = ollama;
-        keyInput.placeholder = hasKey ? "已配置；留空可保留现有 Key" : "云端服务 API Key";
-        modelHelp.textContent = ollama
-          ? `请先启动 Ollama。推荐模型：${OLLAMA_MODEL}；点击“本地模型”可拉取。`
-          : "填写云端 OpenAI 兼容 API 地址、模型名称和 API Key。";
-      }
-
-      modeInput.value = currentMode;
-      urlInput.value = profiles[currentMode].baseUrl;
-      modelInput.value = profiles[currentMode].model;
-      thinkingInput.checked = llm.deep_thinking === true;
-      renderMode();
-      renderModelCollapse();
-
-      modeInput.addEventListener("change", () => {
-        profiles[activeMode] = { baseUrl: urlInput.value, model: modelInput.value };
-        activeMode = modeInput.value;
-        urlInput.value = profiles[activeMode].baseUrl;
-        modelInput.value = profiles[activeMode].model;
-        renderMode();
-      });
-
-      target.querySelector('[data-action="llm-models"]').addEventListener("click", () => App.navigate("models"));
-
-      async function saveModel(test) {
-        if (busy) return;
-        busy = true;
-        saveButton.disabled = true;
-        testButton.disabled = true;
-        const originalLabel = testButton.textContent;
-        if (test) testButton.textContent = "测试中…";
-        try {
-          const saveValues = {
-            provider_mode: modeInput.value,
-            base_url: urlInput.value.trim(),
-            model: modelInput.value.trim(),
-            deep_thinking: Boolean(thinkingInput.checked),
-            api_key: modeInput.value === "ollama" ? null : keyInput.value,
-          };
-          await API.must("save_settings", "llm", saveValues);
-          hasKey = modeInput.value !== "ollama" && (hasKey || Boolean(saveValues.api_key));
-          keyInput.value = "";
-          renderMode();
-          await App.reloadBootstrap();
-          if (test) {
-            const result = await API.must("test_llm");
-            UI.toast(`连接成功：${result.model || modelInput.value}（${result.latency_ms || 0} ms）`, "success");
-          } else {
-            UI.toast("大模型配置已保存", "success");
-          }
-          await refreshHome();
-        } catch (error) {
-          UI.toast(error.message || "大模型操作失败", "error", 6000);
-        } finally {
-          busy = false;
-          saveButton.disabled = false;
-          testButton.disabled = false;
-          testButton.textContent = originalLabel;
-        }
-      }
-
-      saveButton.addEventListener("click", () => void saveModel(false));
-      testButton.addEventListener("click", () => void saveModel(true));
-    }
-
-    function renderUsage() {
-      if (!usageRoot) return;
-      const u = home.usage || {};
-      const limit = Number(u.monthly_limit || 0);
-      const used = Number(u.month_cost || 0);
-      const remaining = Number(u.remaining || 0);
-      const progress = limit > 0 ? Math.min(100, Math.max(0, (used / limit) * 100)) : 0;
-      const prices = [
-        ["命中", u.cache_hit_price_per_million || 0],
-        ["未命中", u.cache_miss_price_per_million || 0],
-        ["输出", u.output_price_per_million || 0],
-      ];
-      usageRoot.innerHTML = `
-        <div class="home-usage-grid">
-          <div class="home-usage-main">
-            <span class="home-usage-label">本月 Token</span>
-            <strong>${Number(u.month_tokens || 0).toLocaleString()}</strong>
-            <span class="form-help">${Number(u.month_calls || 0)} 次调用</span>
-          </div>
-          <div class="home-usage-main">
-            <span class="home-usage-label">本月消费</span>
-            <strong>¥${used.toFixed(3)}</strong>
-            <span class="form-help">累计 ¥${Number(u.total_cost || 0).toFixed(3)}</span>
-          </div>
-          <div class="home-usage-main">
-            <span class="home-usage-label">月度限额</span>
-            <strong>${limit > 0 ? `¥${limit.toFixed(2)}` : "未设置"}</strong>
-            <span class="form-help">${limit > 0 ? `剩余 ¥${remaining.toFixed(2)}` : "达到限额后阻止新调用"}</span>
-          </div>
-          <div class="home-usage-prices">
-            ${prices.map(([label, value]) =>
-              `<span>${label} <b>¥${Number(value).toFixed(4)}</b>/百万</span>`
-            ).join("")}
-          </div>
-        </div>
-        <div class="home-usage-progress" title="${limit > 0 ? `${progress.toFixed(1)}%` : "未设置限额"}">
-          <span style="width:${progress}%"></span>
-        </div>`;
+      voiceCtrl.bind();
     }
 
     async function refreshHome() {
@@ -1042,7 +610,7 @@
         updateSiteStates();
         renderModuleTasks();
         renderStatusCards();
-        renderUsage();
+        window.HomeUsage.render(usageRoot, home.usage);
       } catch (error) {
         console.warn("刷新首页状态失败", error);
       }
@@ -1068,9 +636,9 @@
     renderSites();
     renderModuleTasks();
     renderFlow();
-    setupLlm();
+    window.HomeModelCard.setup({ target, values, getHome: () => home, refreshHome });
     renderStatusCards();
-    renderUsage();
+    window.HomeUsage.render(usageRoot, home.usage);
     renderLogs();
     document.addEventListener("focs:events", onEvents);
 
@@ -1089,9 +657,7 @@
         destroyed = true;
         window.clearInterval(timer);
         document.removeEventListener("focs:events", onEvents);
-        resetRecorder();
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        previewUrl = "";
+        voiceCtrl.destroy();
       },
     };
   }
@@ -1100,7 +666,13 @@
     async init(params, root) {
       const target = root.querySelector("#home-root") || root;
       target.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在读取首页…</div>';
+      const v = App.assetVersion || "20261203-5";
       try {
+        await Promise.all([
+          App.loadScript(`pages/home/voice.js?v=${v}`),
+          App.loadScript(`pages/home/model-card.js?v=${v}`),
+          App.loadScript(`pages/home/usage.js?v=${v}`),
+        ]);
         const [home, schema, settings, voice] = await Promise.all([
           API.must("get_home"),
           API.must("get_settings_schema"),

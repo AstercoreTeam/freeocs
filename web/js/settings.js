@@ -295,9 +295,12 @@
             const cleaned = await API.must("clean_storage", selected);
             const skippedNote = cleaned.skipped_files ? `（跳过 ${cleaned.skipped_files} 个占用文件）` : "";
             UI.toast(`已释放 ${UI.formatBytes(cleaned.freed_bytes || 0)}，清理 ${cleaned.deleted_files || 0} 个文件${skippedNote}`, "success", 4500);
-            if (selected.includes("config") && typeof onConfigCleared === "function") {
-              await onConfigCleared();
-              return;
+            if (selected.includes("config")) {
+              UI.toast("配置文件已重置，部分状态将在刷新或重启后生效", "warn", 5000);
+              if (typeof onConfigCleared === "function") {
+                await onConfigCleared();
+                return;
+              }
             }
             await loadUsage(true);
           } catch (error) {
