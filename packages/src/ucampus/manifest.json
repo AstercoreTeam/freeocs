@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "ucampus",
   "name": "U校园",
-  "version": "0.13.9",
+  "version": "0.13.15",
   "type": "module",
   "description": "U校园网页自动学习：识别题目、听力转写、作答与回填（含选词填空、段落/人物匹配、词汇题、Self-check、闪卡/跟读、发布页全题型回填）；提交前停止。",
   "author": "llmFWL",
@@ -69,6 +69,19 @@
           "type": "boolean",
           "label": "自动播放课程视频",
           "default": true
+        },
+        {
+          "key": "video_rate",
+          "type": "select",
+          "label": "视频播放倍速",
+          "default": "1",
+          "options": [
+            { "value": "1", "label": "1.0x（按平台计时，最稳妥）" },
+            { "value": "1.25", "label": "1.25x" },
+            { "value": "1.5", "label": "1.5x" },
+            { "value": "2", "label": "2.0x" }
+          ],
+          "help": "U校园可能按实际观看时长统计进度，加速有风险；默认 1.0x。"
         },
         {
           "key": "asr_language",

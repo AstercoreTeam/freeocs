@@ -44,22 +44,24 @@
         };
       };
 
+      let currentSectionId = (params && params.section) || "";
+
       const render = (data) => {
         target.innerHTML = `
           <div class="page-header">
             <div>
               <h1 class="page-title">设置</h1>
-              <p class="page-subtitle">配置只保存在本机；API Key 不会显示在页面或日志中。</p>
+              <p class="page-subtitle">按左侧分类选择配置项；数据仅保存在本机，API Key 不会明文显示。</p>
             </div>
             <div class="page-actions">
               <button class="btn btn-sm" id="settings-test-llm">测试大模型</button>
-              <button class="btn btn-sm" id="settings-open-config">打开配置目录</button>
+              <button class="btn btn-sm" id="settings-open-config">配置目录</button>
               <button class="btn btn-sm" id="settings-refresh">刷新</button>
             </div>
           </div>
           <div id="settings-body"></div>`;
         const body = target.querySelector("#settings-body");
-        SettingsUI.render(body, data.sections, data.values, reload);
+        SettingsUI.render(body, data.sections, data.values, reload, currentSectionId);
         target.querySelector("#settings-test-llm").addEventListener("click", (event) => testLLM(event.currentTarget));
         target.querySelector("#settings-open-config").addEventListener("click", async () => {
           const info = (App.bootstrap && App.bootstrap.app) || {};
@@ -69,17 +71,11 @@
             UI.toast(error.message || "无法打开目录", "error");
           }
         });
-        target.querySelector("#settings-refresh").addEventListener("click", () => reload());
+        target.querySelector("#settings-refresh").addEventListener("click", () => reload(currentSectionId));
       };
 
-      const focusSection = () => {
-        const sectionId = params && params.section;
-        if (!sectionId) return;
-        const section = target.querySelector(`#settings-section-${CSS.escape(sectionId)}`);
-        if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
-      };
-
-      const reload = async () => {
+      const reload = async (activeSectionId) => {
+        if (activeSectionId) currentSectionId = activeSectionId;
         try {
           const data = await load();
           render(data);
@@ -92,7 +88,6 @@
       try {
         const data = await load();
         render(data);
-        focusSection();
       } catch (error) {
         target.innerHTML = `<div class="card">${UI.empty(error.message || "无法读取设置", "!")}</div>`;
       }

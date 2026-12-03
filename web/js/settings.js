@@ -209,37 +209,169 @@
     return order.filter((key) => groups.has(key)).map((key) => ({ key, label: GROUP_LABELS[key] || key, sections: groups.get(key) }));
   }
 
-  function render(container, sections, values, reload) {
-    const groups = groupSections(sections || []);
+  async function renderStoragePanel(panel, onConfigCleared) {
+    panel.innerHTML = `
+      <div class="card" id="settings-section-storage">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">数据清理</h3>
+            <div class="card-subtitle">快速查看并清理安装目录与数据目录中的日志、模型和缓存文件。</div>
+          </div>
+          <button class="btn btn-sm" type="button" data-storage-refresh>重新统计</button>
+        </div>
+        <div data-storage-body>
+          <div class="page-loading"><span class="spinner"></span> 正在统计磁盘占用…</div>
+        </div>
+      </div>`;
+
+    const body = panel.querySelector("[data-storage-body]");
+    const refreshBtn = panel.querySelector("[data-storage-refresh]");
+
+    async function loadUsage(preserveSelection) {
+      const checkedBefore = new Set(
+        Array.from(body.querySelectorAll('input[name="storage-cat"]:checked')).map((el) => el.value)
+      );
+      refreshBtn.disabled = true;
+      try {
+        const res = await API.must("get_storage_usage");
+        const categories = res.categories || [];
+        body.innerHTML = `
+          <div class="storage-meta">
+            <div><span class="muted">数据目录：</span><code class="mono">${UI.escapeHtml(res.data_dir || "")}</code></div>
+            <div><span class="muted">安装目录：</span><code class="mono">${UI.escapeHtml(res.install_dir || "")}</code></div>
+            <div><span class="muted">总计占用：</span><strong>${UI.escapeHtml(UI.formatBytes(res.total_bytes || 0))}</strong></div>
+          </div>
+          <div class="storage-list">
+            ${categories.map((cat) => {
+              const checked = preserveSelection ? checkedBefore.has(cat.id) : Boolean(cat.default_checked);
+              return `
+                <label class="storage-row">
+                  <input type="checkbox" name="storage-cat" value="${UI.escapeHtml(cat.id)}" ${checked ? "checked" : ""}>
+                  <div class="storage-row-main">
+                    <div class="storage-row-title">
+                      <strong>${UI.escapeHtml(cat.label)}</strong>
+                      <span class="badge">${UI.escapeHtml(UI.formatBytes(cat.size_bytes || 0))} · ${Number(cat.file_count || 0)} 个文件</span>
+                    </div>
+                    <div class="form-help">${UI.escapeHtml(cat.description || "")}</div>
+                    <div class="storage-paths mono">${UI.escapeHtml((cat.paths || []).join(" | "))}</div>
+                  </div>
+                </label>`;
+            }).join("")}
+          </div>
+          <div class="form-actions">
+            <button class="btn btn-danger" type="button" data-storage-clean>清理选中项</button>
+            <button class="btn" type="button" data-storage-safe>仅选日志与缓存</button>
+          </div>`;
+
+        body.querySelector("[data-storage-safe]").addEventListener("click", () => {
+          body.querySelectorAll('input[name="storage-cat"]').forEach((input) => {
+            input.checked = input.value === "logs" || input.value === "browser";
+          });
+        });
+
+        body.querySelector("[data-storage-clean]").addEventListener("click", async () => {
+          const selected = Array.from(body.querySelectorAll('input[name="storage-cat"]:checked')).map((el) => el.value);
+          if (!selected.length) {
+            UI.toast("请先勾选要清理的数据类型", "warn");
+            return;
+          }
+          const selectedCats = categories.filter((c) => selected.includes(c.id));
+          const totalSelectedBytes = selectedCats.reduce((sum, c) => sum + Number(c.size_bytes || 0), 0);
+          const labels = selectedCats.map((c) => `• ${c.label}（${UI.formatBytes(c.size_bytes || 0)}）`).join("\n");
+          const ok = await UI.modal({
+            title: "确认清理数据",
+            subtitle: `预计释放约 ${UI.formatBytes(totalSelectedBytes)}，删除后无法恢复`,
+            message: `${labels}\n\n正在运行或占用的日志文件将自动跳过或清空内容。`,
+            confirmText: "立即清理",
+            cancelText: "取消",
+            danger: true,
+          });
+          if (!ok) return;
+
+          const cleanBtn = body.querySelector("[data-storage-clean]");
+          cleanBtn.disabled = true;
+          cleanBtn.textContent = "清理中…";
+          try {
+            const cleaned = await API.must("clean_storage", selected);
+            const skippedNote = cleaned.skipped_files ? `（跳过 ${cleaned.skipped_files} 个占用文件）` : "";
+            UI.toast(`已释放 ${UI.formatBytes(cleaned.freed_bytes || 0)}，清理 ${cleaned.deleted_files || 0} 个文件${skippedNote}`, "success", 4500);
+            if (selected.includes("config") && typeof onConfigCleared === "function") {
+              await onConfigCleared();
+              return;
+            }
+            await loadUsage(true);
+          } catch (error) {
+            UI.toast(error.message || "清理失败", "error");
+            cleanBtn.disabled = false;
+            cleanBtn.textContent = "清理选中项";
+          }
+        });
+      } catch (error) {
+        body.innerHTML = UI.empty(error.message || "无法读取存储统计", "!");
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    }
+
+    refreshBtn.addEventListener("click", () => void loadUsage(true));
+    await loadUsage(false);
+  }
+
+  function render(container, sections, values, reload, initialSectionId) {
+    const list = (sections || []).slice();
+    if (!list.some((s) => s.id === "storage")) {
+      list.push({ id: "storage", title: "数据清理", group: "core", custom: "storage" });
+    }
+    const groups = groupSections(list);
+    const allSections = groups.flatMap((g) => g.sections);
+    if (!allSections.length) {
+      container.innerHTML = `<div class="card">${UI.empty("没有可配置项")}</div>`;
+      return;
+    }
+
+    let activeId = initialSectionId && allSections.some((s) => s.id === initialSectionId)
+      ? initialSectionId
+      : allSections[0].id;
+
     const nav = groups.map((group) => `
-      <div class="nav-section">${UI.escapeHtml(group.label)}</div>
-      ${group.sections.map((section) => `<div class="nav-item" data-goto="${UI.escapeHtml(section.id)}">${UI.escapeHtml(section.title || section.id)}</div>`).join("")}
-    `).join("");
-    const content = groups.map((group) => `
-      <div class="settings-group" data-group="${UI.escapeHtml(group.key)}">
-        <h2 class="page-subtitle" style="margin: 4px 0 10px; font-weight: 600;">${UI.escapeHtml(group.label)}</h2>
-        ${group.sections.map((section) => renderSection(section, values || {})).join("")}
+      <div class="settings-nav-group">
+        <div class="nav-section">${UI.escapeHtml(group.label)}</div>
+        ${group.sections.map((section) => `
+          <button type="button" class="nav-item settings-nav-item ${section.id === activeId ? "active" : ""}" data-goto="${UI.escapeHtml(section.id)}">
+            <span class="nav-text">${UI.escapeHtml(section.title || section.id)}</span>
+          </button>`).join("")}
       </div>
     `).join("");
 
     container.innerHTML = `
-      <div class="settings-layout" style="display:grid;grid-template-columns:200px minmax(0,1fr);gap:18px;align-items:start;">
-        <aside class="card" style="position:sticky;top:0;padding:10px;">${nav}</aside>
-        <div class="settings-content">${content || UI.empty("没有可配置项")}</div>
+      <div class="settings-layout">
+        <aside class="card settings-sidebar" aria-label="设置分类">${nav}</aside>
+        <div class="settings-content" data-role="settings-panel"></div>
       </div>`;
 
-    container.querySelectorAll("[data-goto]").forEach((item) => {
-      item.addEventListener("click", () => {
-        const target = document.getElementById(`settings-section-${item.dataset.goto}`);
-        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    const panel = container.querySelector('[data-role="settings-panel"]');
+    const navItems = container.querySelectorAll("[data-goto]");
+
+    function selectSection(sectionId) {
+      const section = allSections.find((s) => s.id === sectionId) || allSections[0];
+      activeId = section.id;
+      navItems.forEach((item) => {
+        item.classList.toggle("active", item.dataset.goto === activeId);
       });
-    });
-    for (const group of groups) {
-      for (const section of group.sections) {
-        const sectionEl = container.querySelector(`#settings-section-${CSS.escape(section.id)}`);
-        if (sectionEl) bindSection(sectionEl, section, reload);
+      if (section.custom === "storage") {
+        void renderStoragePanel(panel, () => reload("storage"));
+        return;
       }
+      panel.innerHTML = renderSection(section, values || {});
+      const sectionEl = panel.querySelector(`#settings-section-${CSS.escape(section.id)}`);
+      if (sectionEl) bindSection(sectionEl, section, () => reload(activeId));
     }
+
+    navItems.forEach((item) => {
+      item.addEventListener("click", () => selectSection(item.dataset.goto));
+    });
+
+    selectSection(activeId);
   }
 
   function renderSections(container, sections, values, reload) {

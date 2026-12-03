@@ -26,6 +26,8 @@
 | 朗读评分/dubbing | `.button-record` / `.record-icon`；单词朗读页可能是 `.dialog-follow-question-wrapper > .question-reply-content` | 逐句 TTS → 模拟麦克风 → 录音并读分，停在提交前 | ✅ 依赖 TTS |
 | 角色扮演/roleplay | `Start role-play` | 合成整段回答 → 模拟麦克风录制；均分 <75 停止 | ✅ 依赖 TTS |
 | Word bank/纯内容 | 无输入、无题目 | 无题内容页返回 content，自动切下一个 Tab | ✅ 源码 |
+| 自评表（Self-evaluation） | `.evaluation-slider-reply-component-wrapper_option` + 0–4 档 `span` | 每个维度点最高档，再走正常提交 | ✅ |
+| 仅 App 端题型 | 正文“该题型暂不支持pc端，请在app端查看”（如 AI dialogue） | 记“仅支持 App 端，已跳过”，不再当成无题目页空等 | ✅ |
 | 登录页/门户页 | 密码框 / sso / portal | 提示先登录后停止 | ✅ |
 | 视频源不可用 | `.video-js` 存在但无 `<video>` 源 | 按内容页跳过，不记录未识别 | ✅ |
 | 其它未知题型 | 无匹配控件 | 保存页面 + AI 网页兜底 | ✅ 源码 |

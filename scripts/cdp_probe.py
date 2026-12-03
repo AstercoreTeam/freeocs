@@ -50,7 +50,7 @@ def main() -> int:
             session.send("Debugger.pause")
             deadline = time.time() + 10
             while time.time() < deadline:
-                for event in session.events:
+                for _event in session.events:
                     pass
                 break
             # Playwright exposes events only through the callback API.

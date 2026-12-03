@@ -32,7 +32,7 @@
     }, timeout);
   }
 
-  function modal({ title, message, confirmText = "确定", cancelText = "取消", danger = false, extraText = "" }) {
+  function modal({ title, subtitle = "", image = "", message, confirmText = "确定", cancelText = "取消", danger = false, extraText = "" }) {
     return new Promise((resolve) => {
       const root = document.getElementById("modal-root");
       root.innerHTML = "";
@@ -42,6 +42,8 @@
       box.className = "modal";
       box.innerHTML = `
         <h3>${escapeHtml(title || "确认")}</h3>
+        ${subtitle ? `<p class="modal-subtitle">${escapeHtml(subtitle)}</p>` : ""}
+        ${image ? `<img class="modal-hero" src="${escapeHtml(image)}" alt="">` : ""}
         <p>${escapeHtml(message || "")}</p>
         <div class="modal-actions">
           <button class="btn btn-ghost" data-modal-cancel>${escapeHtml(cancelText)}</button>

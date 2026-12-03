@@ -51,28 +51,39 @@
   }
 
   function renderModels(root, models) {
-    root.innerHTML = (models || []).map((model) => `
+    root.innerHTML = (models || []).map((model) => {
+      const isOllama = model.kind === "ollama";
+      const fileCount = (model.files || []).length;
+      const techBody = isOllama
+        ? `<div>Ollama 标签：<code>${UI.escapeHtml(model.ollama_tag)}</code></div>
+           <div class="mt-8">由 Ollama 管理模型文件，无需手动设置目录。</div>`
+        : `${(model.files || []).map((file) => `<div><code>${UI.escapeHtml(file)}</code></div>`).join("")}
+           ${(model.repositories || []).length ? `<div class="model-repositories mt-8">${model.repositories.map((repo) => {
+             const path = repo.split("/").map(encodeURIComponent).join("/");
+             return `<a href="https://huggingface.co/${path}" target="_blank" rel="noopener noreferrer">${UI.escapeHtml(repo)}</a>`;
+           }).join(" · ")}</div>` : ""}`;
+      return `
       <article class="card model-card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">${UI.escapeHtml(model.name)}</h2>
-            <p class="card-subtitle">${UI.escapeHtml(model.description)}</p>
+        <div class="model-card-body">
+          <div class="card-head">
+            <div>
+              <div class="flex gap-8 items-center flex-wrap">
+                <h2 class="card-title">${UI.escapeHtml(model.name)}</h2>
+                <span class="badge ${isOllama ? "primary" : ""}">${isOllama ? "Ollama" : `${fileCount || 1} 个文件`}</span>
+              </div>
+              <p class="card-subtitle mb-0">${UI.escapeHtml(model.description)}</p>
+            </div>
           </div>
+          <details class="model-tech-details">
+            <summary>查看文件与来源</summary>
+            <div class="model-files">${techBody}</div>
+          </details>
         </div>
-        <div class="model-files">
-          ${model.kind === "ollama"
-            ? `<div>Ollama 模型：<code>${UI.escapeHtml(model.ollama_tag)}</code></div>
-               <div>由 Ollama 管理模型文件；可通过 OLLAMA_MODELS 配置保存位置。</div>`
-            : (model.files || []).map((file) => `<div><code>${UI.escapeHtml(file)}</code></div>`).join("")}
+        <div class="model-card-foot">
+          <button class="btn btn-primary btn-sm model-download" data-model-id="${UI.escapeHtml(model.id)}" data-kind="${UI.escapeHtml(model.kind || "files")}" data-mirrors="${UI.escapeHtml((model.mirrors || ["auto"]).join(","))}">${isOllama ? "拉取到 Ollama" : "一键下载"}</button>
         </div>
-        <div class="model-repositories">
-          ${(model.repositories || []).map((repo) => {
-            const path = repo.split("/").map(encodeURIComponent).join("/");
-            return `<a href="https://huggingface.co/${path}" target="_blank" rel="noopener noreferrer">${UI.escapeHtml(repo)}</a>`;
-          }).join(" · ")}
-        </div>
-        <button class="btn btn-primary model-download" data-model-id="${UI.escapeHtml(model.id)}" data-kind="${UI.escapeHtml(model.kind || "files")}" data-mirrors="${UI.escapeHtml((model.mirrors || ["auto"]).join(","))}">${model.kind === "ollama" ? "拉取到 Ollama" : "下载"}</button>
-      </article>`).join("");
+      </article>`;
+    }).join("");
   }
 
   function renderDownloadStatus(container, download, root) {
@@ -151,35 +162,37 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">模型下载</h1>
-              <p class="page-subtitle">选择模型和保存目录；下载由本地 Python 后端执行，模型文件不会上传。</p>
+              <p class="page-subtitle">本地语音、OCR 与 Ollama 模型统一管理，下载过程仅在本机完成。</p>
             </div>
           </div>
           <section class="card model-target">
-            <label class="form-label" for="model-target-dir">模型保存目录</label>
-            <div class="input-with-button">
-              <input class="input" id="model-target-dir" value="${UI.escapeHtml(result.default_dir || "")}" />
-              <button class="btn" id="model-pick-dir">选择目录</button>
+            <div class="model-toolbar-grid">
+              <div class="form-row mb-0">
+                <label class="form-label" for="model-target-dir">保存目录</label>
+                <div class="input-with-button">
+                  <input class="input" id="model-target-dir" value="${UI.escapeHtml(result.default_dir || "")}" />
+                  <button class="btn btn-sm" id="model-pick-dir">选择…</button>
+                </div>
+              </div>
+              <div class="form-row mb-0">
+                <label class="form-label" for="model-mirror">下载源</label>
+                <select class="select" id="model-mirror"></select>
+              </div>
             </div>
-            <div class="model-mirror-row">
-              <label class="form-label" for="model-mirror">下载源</label>
-              <select class="select" id="model-mirror"></select>
-            </div>
-            <p class="form-help" id="model-mirror-help">自动模式会先对候选镜像测速（约 1–5 秒），优先使用最快的一个；也可以固定使用某个镜像。</p>
-            <p class="form-help">默认保存到项目目录 ./models；可选任意可写目录。Whisper、Kokoro、Kanade 会分别保存到子目录，已有非空文件会跳过。Ollama 模型由 Ollama 自身管理，不使用此目录。</p>
+            <p class="form-help mt-8 mb-0" id="model-mirror-help">自动模式会优先选择最快的镜像；已有文件会自动跳过。</p>
           </section>
           <div id="model-download-status" class="card model-download-status" hidden></div>
+          <div id="model-list" class="grid grid-2 mt-14"></div>
           <section class="card model-installed mt-14">
             <div class="card-head">
               <div>
                 <h2 class="card-title">已安装模型</h2>
-                <p class="card-subtitle mb-0">扫描上面的保存目录、随程序分发的内置模型，以及本地 Ollama。</p>
+                <p class="card-subtitle mb-0">包含保存目录、内置模型及本地 Ollama。</p>
               </div>
               <button class="btn btn-sm" id="model-installed-refresh">重新扫描</button>
             </div>
             <div id="model-installed-body"></div>
-          </section>
-          <div id="model-list" class="grid grid-2 mt-14"></div>
-          <p class="form-help mt-14">文件模型由 Hugging Face 仓库提供。Ollama 模型拉取需要先安装并启动 Ollama。下载前请查看模型许可；大型权重需要充足磁盘空间和稳定网络。</p>`;
+          </section>`;
 
         const status = target.querySelector("#model-download-status");
         const mirrorSelect = target.querySelector("#model-mirror");

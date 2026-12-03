@@ -772,6 +772,28 @@ class UiApi:
         self.app.events.clear()
         return self._ok()
 
+    def get_storage_usage(self) -> dict[str, Any]:
+        try:
+            from .storage_cleanup import inspect_storage
+
+            return self._ok(**inspect_storage(self.app.paths))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def clean_storage(self, categories: list[str] | None = None) -> dict[str, Any]:
+        try:
+            from .storage_cleanup import clean_storage as do_clean
+
+            selected = list(categories or [])
+            result = do_clean(self.app.paths, selected)
+            if "logs" in result.get("cleaned", []):
+                self.app.events.clear()
+            if "config" in result.get("cleaned", []):
+                self.app.settings.reload()
+            return self._ok(**result)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
     def get_bridge_status(self) -> dict[str, Any]:
         return self._ok(bridge=self.app.bridge_status())
 

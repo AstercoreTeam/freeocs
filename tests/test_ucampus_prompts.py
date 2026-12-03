@@ -90,6 +90,15 @@ def test_parse_blanks_keeps_extra_punctuation_but_strips_numbering() -> None:
     assert answer == "in the morning\nat night"
 
 
+def test_parse_blanks_keeps_numeric_answers() -> None:
+    # Accommodation form blanks ("Room number 3)") are answered with a bare
+    # number; stripping the "numbering prefix" used to turn "5" into "" and the
+    # page then failed with "模型返回 2 个填空答案，页面有 3 个空".
+    assert parse_answer("Lee\nJanet\n5", "blanks", 3)[0] == "Lee\nJanet\n5"
+    assert parse_answer("5", "blanks", 1)[0] == "5"
+    assert parse_answer("1. 5\n2. 7", "blanks", 2)[0] == "5\n7"
+
+
 def test_parse_blanks_flattens_grouped_dictation_lines() -> None:
     # U校园 listening exercises put four target words on one audio line while
     # the page still has one input per word.

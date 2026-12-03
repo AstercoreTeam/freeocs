@@ -216,6 +216,50 @@ def test_ucampus_answer_retries_blank_count_mismatch(ucampus_host) -> None:
     assert "恰好有 3 个空" in llm.prompts[1]
 
 
+def test_ucampus_answer_direct_mode_retries_refusal(ucampus_host) -> None:
+    host, registry, _manager = ucampus_host
+    llm = FakeSequenceLLM(
+        [
+            '{"error":"缺少视频内容，无法确定"}',
+            '{"answer":"直接给出的答案","explanation":"direct"}',
+        ]
+    )
+    registry.register_provider("seq_llm", "llm.chat", llm, title="seq")
+    registry.set_binding("llm.chat", "seq_llm")
+
+    result = host.handle_agent_request(
+        "ucampus",
+        "answer",
+        {
+            "question": "Discuss the questions about the video.",
+            "question_type": "discussion",
+            "direct": True,
+        },
+    )
+
+    assert result["answer"] == "直接给出的答案"
+    assert len(llm.prompts) == 2
+    assert "不要返回 error" in llm.prompts[1]
+
+
+def test_ucampus_answer_without_direct_raises_on_refusal(ucampus_host) -> None:
+    host, registry, _manager = ucampus_host
+    llm = FakeSequenceLLM(['{"error":"缺少视频内容，无法确定"}'])
+    registry.register_provider("seq_llm", "llm.chat", llm, title="seq")
+    registry.set_binding("llm.chat", "seq_llm")
+
+    with pytest.raises(ModuleError, match="拒绝猜测"):
+        host.handle_agent_request(
+            "ucampus",
+            "answer",
+            {
+                "question": "Discuss the questions about the video.",
+                "question_type": "discussion",
+            },
+        )
+    assert len(llm.prompts) == 1
+
+
 def test_ucampus_answer_blank_mismatch_after_retry_raises(ucampus_host) -> None:
     host, registry, _manager = ucampus_host
     llm = FakeSequenceLLM(["one", "one"])

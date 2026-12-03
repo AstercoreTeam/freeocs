@@ -13,8 +13,9 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(10, 18, 32, .58);
-  backdrop-filter: blur(3px);
+  background: rgba(8, 12, 22, .56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 .onboarding-gate[hidden] { display: none !important; }
 
@@ -27,9 +28,11 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: 18px;
-  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
   color: var(--text);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, .3);
+  box-shadow: var(--shadow), var(--card-highlight);
+  animation: modal-in .2s cubic-bezier(.22, 1, .36, 1);
 }
 
 .onboarding-hero {

@@ -1,7 +1,7 @@
 # llmFWL
 
 <p align="center">
-  <img src="assets/logo.png" alt="llmFWL" width="128" height="128">
+  <img src="web/assets/onboarding-hero.jpg" alt="老实刷课，很枯燥吧" width="30%" height="auto">
 </p>
 
 本地优先、插件化的学习助手桌面应用。pywebview 界面，网页应用通过浏览器扩展中继。

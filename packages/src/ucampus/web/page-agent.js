@@ -62,6 +62,10 @@
   })();
   let audioBlob = null;
   let automationRunning = false;
+  // "重答本页" sets this so the submitted / all-answered guards are bypassed
+  // for exactly one page, without starting the whole automation loop.
+  let manualAnswerMode = false;
+  let manualAnswerRunning = false;
   let pendingNavigation = false;
   let actionAdvanced = false;
   let skippedSummaryKey = "";
@@ -73,6 +77,11 @@
   let coverageObservedAt = 0;
   const coverageVisits = new Map();
   const submittedSteps = new Set();
+  // 页面里的 video-js 播放器播完会把 currentTime 拨回 0，下一轮检测又会把它当成
+  // “还没播的视频”重播一遍；这门书的视频单条 3-5 分钟，重播一次就白等一轮。
+  // 记住已播完的（页面 + 视频源），30 分钟内不再重播。
+  const playedVideos = new Map();
+  const PLAYED_VIDEO_TTL = 30 * 60 * 1000;
   let automationIntro = "";
   let courseStartAttempted = false;
   let controllerPolling = false;
@@ -89,12 +98,18 @@
   const autoSubmitParam = new URLSearchParams(location.search).get("auto_submit") === "1";
   if (autoSubmitParam) gmSet("ucaAutoSubmit", true);
   let autoSubmitEnabled = gmGet("ucaAutoSubmit", false) === true || autoSubmitParam;
-  const moduleSettings = { autoRecordSpeaking: true };
+  // "直接生成"：允许模型跳过缺失的视频/材料上下文，直接给出最可能的答案。
+  let directAnswerEnabled = gmGet("ucaDirectAnswer", false) === true;
+  const moduleSettings = { autoRecordSpeaking: true, videoRate: 1 };
 
   function applyAgentSettings(settings) {
     if (!settings || typeof settings !== "object") return;
     if ("auto_record_speaking" in settings) {
       moduleSettings.autoRecordSpeaking = settings.auto_record_speaking !== false;
+    }
+    if ("video_rate" in settings) {
+      const rate = Number(settings.video_rate);
+      moduleSettings.videoRate = Number.isFinite(rate) && rate >= 1 && rate <= 2 ? rate : 1;
     }
   }
 
@@ -179,12 +194,18 @@
 
   async function request(path, body, responseType = "json") {
     let lastError = null;
+    // "直接生成" tells the module to skip missing video/材料 context instead of
+    // returning an error object.  Inject it once here so every answer call
+    // site (discussion, dropdown, blanks, ...) honours the toggle.
+    const payload = directAnswerEnabled && path === "/api/answer"
+      ? { ...(body || {}), direct: true }
+      : body || {};
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (attempt) await wait(1800);
       try {
         const response = await __freeocs.request(modulePath(path), {
           method: "POST",
-          body: body || {},
+          body: payload,
         });
         if (responseType === "blob") {
           if (!response || !response.audio_base64) throw new Error("语音合成未返回音频");
@@ -356,10 +377,18 @@
     }
     if (!values.length) values = raw.split(/\r?\n/);
     values = values
-      .map((value) => String(value ?? "")
-        .replace(/^\s*(?:[\[(（]?\d{1,3}[\]）)]?[.)、:：-]?|[-*•])\s*/, "")
-        .replace(/^[\s"'`“”]+|[\s"'`“”]+$/g, "")
-        .trim())
+      .map((value) => {
+        const original = String(value ?? "");
+        const stripped = original
+          .replace(/^\s*(?:[\[(（]?\d{1,3}[\]）)]?[.)、:：-]?|[-*•])\s*/, "")
+          .replace(/^[\s"'`“”]+|[\s"'`“”]+$/g, "")
+          .trim();
+        if (stripped) return stripped;
+        // A blank whose answer is just a number ("5" for "Room number 3)")
+        // would be eaten whole by the numbering prefix, collapsing
+        // "Lee / Janet / 5" into two answers.
+        return original.replace(/^[\s"'`“”]+|[\s"'`“”]+$/g, "").trim();
+      })
       .filter(Boolean);
     if (count > 1 && values.length === 1) {
       const byDelimiter = raw.split(/\s*[|;；\t]\s*/).map((part) => part.trim()).filter(Boolean);
@@ -919,6 +948,38 @@
       .filter((item) => item.slots.length);
   }
 
+  function trimDictationWord(word, count) {
+    const letters = word.replace(/[^A-Za-z]/g, "");
+    if (letters.length === count) return letters;
+    if (letters.length < count) return "";
+    for (const suffix of ["er", "est", "ing", "ed", "ly", "s", "e"]) {
+      if (letters.toLowerCase().endsWith(suffix) &&
+        letters.length - suffix.length === count) {
+        return letters.slice(0, letters.length - suffix.length);
+      }
+    }
+    return "";
+  }
+
+  async function fitDictationWord(word, count) {
+    const trimmed = trimDictationWord(word, count);
+    if (trimmed) return trimmed;
+    try {
+      const result = await request("/api/answer", {
+        question: `听写练习：录音听起来像 “${word}”，但答题格只有 ${count} 个字母。` +
+          `请根据发音给出最可能的 ${count} 个字母的单词，只输出该单词。`,
+        question_type: "dictation",
+      });
+      const match = String(result?.answer || "").match(/[A-Za-z][A-Za-z'-]*/);
+      if (!match) return "";
+      const letters = match[0].replace(/[^A-Za-z]/g, "");
+      return letters.length === count ? letters : "";
+    } catch (error) {
+      updateRunLog(`听写修正请求失败：${error.message}`, "warn");
+      return "";
+    }
+  }
+
   async function answerDictation(controls) {
     const items = controls.items || [];
     if (!items.length) return false;
@@ -946,6 +1007,19 @@
       let word = candidates.find((candidate) =>
         candidate.replace(/[^A-Za-z]/g, "").length === item.slots.length
       ) || candidates[0] || "";
+      if (word && word.replace(/[^A-Za-z]/g, "").length > item.slots.length) {
+        // Dictation grids are authoritative: ASR often hears "higher" where
+        // the answer box only has four letters ("high").  Try a suffix trim
+        // first, then ask the model to fit the heard word into the grid.
+        const fitted = await fitDictationWord(word, item.slots.length);
+        if (fitted) {
+          updateRunLog(
+            `听写 ${index + 1} 按字母格修正：${word} → ${fitted}`,
+            "info"
+          );
+          word = fitted;
+        }
+      }
       if (!word) {
         updateRunLog(`听写 ${index + 1} 无法转写，先跳过该词`, "warn");
         failed += 1;
@@ -1302,6 +1376,84 @@
     return clicked;
   }
 
+  // “Talking about China / Share with the class / Give your talk / Create your
+  // radio show” sections end with a Self-evaluation table: every criterion is
+  // scored on a 0-4 slider (0 = Improvement required, 4 = Excellent).  The
+  // slider is plain spans, not radio inputs, so it never matched any of the
+  // choice detectors and the page was reported as “没有可作答内容”.
+  const EVALUATION_ROW = ".evaluation-slider-reply-component-wrapper_option";
+
+  function evaluationRows(doc) {
+    return [...doc.querySelectorAll(EVALUATION_ROW)].filter((row) =>
+      visible(row) && !row.closest("#uca-panel, #freeocs-ucampus-panel")
+    );
+  }
+
+  function evaluationOptions(row) {
+    if (!row) return [];
+    const host = row.querySelector("[class*='option_content_wrapper']") || row;
+    return [...host.querySelectorAll("span")]
+      .map((element) => ({
+        element,
+        value: (element.innerText || "").trim(),
+        selected: /(?:^|\s)(?:active|selected|checked)(?:\s|$)/.test(
+          String(element.className)
+        ),
+      }))
+      .filter((option) => /^\d{1,2}$/.test(option.value))
+      .map((option) => ({ ...option, value: Number(option.value) }));
+  }
+
+  function evaluationControls(doc) {
+    const rows = evaluationRows(doc);
+    if (!rows.length) return null;
+    const items = rows
+      .map((row) => {
+        const options = evaluationOptions(row);
+        const label = (row.querySelector("[class*='option_title'], [class*='title']")
+          ?.innerText || row.innerText || "").replace(/\s+/g, " ").trim().slice(0, 200);
+        return { row, options, label };
+      })
+      .filter((item) => item.options.length >= 3);
+    if (!items.length) return null;
+    const done = items.every((item) => {
+      const best = Math.max(...item.options.map((option) => option.value));
+      return item.options.some((option) => option.selected && option.value === best);
+    });
+    return { type: "evaluation", items, done, doc };
+  }
+
+  async function applyEvaluation(controls) {
+    let clicked = 0;
+    const total = controls.items.length;
+    for (let index = 0; index < total; index += 1) {
+      // Re-query every round: React re-renders the row after a click.
+      const row = evaluationRows(controls.doc)[index];
+      const options = evaluationOptions(row);
+      if (!options.length) continue;
+      const best = options.reduce((left, right) =>
+        right.value > left.value ? right : left
+      );
+      if (options.some((option) => option.selected && option.value === best.value)) {
+        continue;
+      }
+      best.element.scrollIntoView({ block: "center" });
+      await wait(120);
+      try {
+        best.element.click();
+      } catch (_) {
+        best.element.dispatchEvent(new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+        }));
+      }
+      clicked += 1;
+      await wait(250);
+    }
+    return clicked;
+  }
+
   const FLASHCARD_HOSTS = ".vocContainer, .vocabulary-flashcard, .flashcard-container, .vocActions, .vocabulary-actions";
 
   function flashcardControls(doc) {
@@ -1441,6 +1593,8 @@
     for (const doc of docs) {
       const selfCheck = selfCheckControls(doc);
       if (selfCheck) return selfCheck;
+      const evaluation = evaluationControls(doc);
+      if (evaluation) return evaluation;
       const vocabCards = vocabCardsControls(doc);
       if (vocabCards) return vocabCards;
       const flashcard = flashcardControls(doc);
@@ -1457,7 +1611,7 @@
           ".question-multi-file-upload, .unipus-upload, .ant-upload, " +
           "[class*='audio-upload'], [class*='record-upload'], [class*='upload-audio']"
         );
-        const speaks = /Speaking task|上传音频|上传录音|录音上传|将音频|录一段|朗读|音频|voice recording|record your (?:voice|answer|conversation)|upload your recording|record a (?:voice|answer)/i
+        const speaks = /Speaking task|上传音频|上传录音|录音上传|将音频|录一段|朗读|音频|voice recording|record your (?:voice|answer|conversation|presentation|talk|speech|radio|show)|upload your recording|record a (?:voice|answer)/i
           .test(pageText);
         const audioInput = fileInputs.find((element) =>
           /audio|wav|mp3|mpeg|ogg|webm/i.test(element.getAttribute("accept") || "")
@@ -1654,6 +1808,13 @@
       const audioInput = [...doc.querySelectorAll("input[type='file']")]
         .find((element) => visible(element) && /audio|wav|mp3|mpeg/i.test(element.accept || ""));
       if (audioInput) return { type: "oral", audioInput, doc };
+
+      const appOnlyText = doc.body?.innerText || "";
+      if (/该题型暂不支持\s*pc\s*端|请在\s*app\s*端(?:查看|完成|作答|学习)/i.test(appOnlyText)) {
+        // U校园 “AI dialogue” 等题型在网页端只有一个占位说明，平台要求到 App
+        // 完成。 明确报告原因，省得每轮到这一页都当成“无题目页面”干等。
+        return { type: "unsupported", reason: "该题型仅支持 App 端，网页无法作答" };
+      }
     }
     return { type: "unsupported", reason: "未检测到支持的选择题、单个填空框或音频上传控件。" };
   }
@@ -1734,14 +1895,27 @@
   }
 
   async function waitForVisibleVideo(timeoutMs = 10000) {
+    // U校园 mounts the video player a few seconds after the SPA route change.
+    // Keep polling for the whole window instead of giving up as soon as the
+    // container is not there yet, otherwise Mini-lecture pages are reported as
+    // unsupported before they finish rendering.
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const result = videoForAutomation();
       if (result.video) return result.video;
-      if (!hasVideoPlayerContainer()) return null;
       await wait(500);
     }
     return null;
+  }
+
+  function looksLikeVideoPage() {
+    if (hasVideoPlayerContainer()) return true;
+    if (document.querySelector(".video-js, .video-box, video")) return true;
+    // Only the *active* tab decides: a unit keeps its Mini-lecture tab in the
+    // header forever, so matching any label would add a 15s video wait to every
+    // Practice/Reading tab of the same unit.
+    const active = contentTabs().find((tab) => tab.active);
+    return Boolean(active && /Mini-lecture|Viewing|Video|视频/i.test(active.label));
   }
 
   function setStatus(text, error = false) {
@@ -2116,12 +2290,27 @@
   }
 
   async function playVideoToEnd(video) {
+    const sourceKey = `${location.hash || location.href}|${video.currentSrc || video.src}`;
+    const playedAt = playedVideos.get(sourceKey) || 0;
+    if (playedAt && Date.now() - playedAt < PLAYED_VIDEO_TTL) {
+      updateRunLog("该视频本页已播放完成，跳过重复播放", "info");
+      return true;
+    }
     if (video.ended || (Number.isFinite(video.duration) &&
       video.duration > 0 && video.currentTime >= video.duration - 0.5)) {
+      playedVideos.set(sourceKey, Date.now());
       return true;
     }
     updateRunLog("检测到无题视频，等待视频播放完成", "info");
     setStatus("正在播放课程视频；播放完成后继续下一步…");
+    if (moduleSettings.videoRate > 1) {
+      try {
+        video.playbackRate = moduleSettings.videoRate;
+        updateRunLog(`视频倍速：${moduleSettings.videoRate}x`, "info");
+      } catch (_) {
+        // Some embedded players lock playbackRate.
+      }
+    }
     const wasMuted = video.muted;
     try {
       const playback = video.play();
@@ -2141,6 +2330,9 @@
     }
 
     return new Promise((resolve, reject) => {
+      let lastTime = video.currentTime;
+      let stalledSince = Date.now();
+      let nudges = 0;
       const timer = setInterval(() => {
         if (!automationRunning) {
           clearInterval(timer);
@@ -2155,8 +2347,33 @@
         if (video.ended || (Number.isFinite(video.duration) &&
           video.duration > 0 && video.currentTime >= video.duration - 0.5)) {
           clearInterval(timer);
+          playedVideos.set(sourceKey, Date.now());
           resolve(true);
+          return;
         }
+        if (video.currentTime > lastTime + 0.2) {
+          lastTime = video.currentTime;
+          stalledSince = Date.now();
+          return;
+        }
+        if (Date.now() - stalledSince < 15000) return;
+        // The player paused itself ("are you still watching?") or the network
+        // stalled.  Nudge it a few times before giving up.
+        if (nudges < 4) {
+          nudges += 1;
+          stalledSince = Date.now();
+          updateRunLog("视频播放停滞，尝试继续播放", "warn");
+          try {
+            const playButton = document.querySelector(".vjs-big-play-button, .vjs-play-control");
+            if (video.paused && playButton) playButton.click();
+            else video.play().catch(() => {});
+          } catch (_) {
+            // The next tick retries.
+          }
+          return;
+        }
+        clearInterval(timer);
+        reject(new Error("视频播放停滞超过 1 分钟"));
       }, 500);
     });
   }
@@ -3103,7 +3320,8 @@
   async function answerDiscussion() {
     for (const doc of pageDocuments()) {
       const editor = doc.querySelector(
-        "textarea[placeholder*='评论'], [contenteditable='true'][data-placeholder*='评论']"
+        "textarea[placeholder*='评论'], [contenteditable='true'][data-placeholder*='评论'], " +
+        ".discussion-cloud-recordList-title textarea, textarea[placeholder]"
       );
       if (!editor || !visible(editor)) continue;
       if (currentUserPostedDiscussion()) {
@@ -3135,6 +3353,7 @@
       setStatus("讨论答案已填入，等待手动发布");
       return true;
     }
+    updateRunLog("讨论页未找到评论输入框", "warn");
     return false;
   }
 
@@ -4979,6 +5198,10 @@
       setStatus("页面加载中，等待题目…");
       await wait(2000);
       await waitForQuestionReady(3, 2000);
+      if (answerControls().type === "unsupported" && looksLikeVideoPage()) {
+        setStatus("视频页面加载中，等待播放器…");
+        await waitForVisibleVideo(15000);
+      }
     }
     if (dismissBlockingDialog()) await wait(500);
     if (isAuthPage()) {
@@ -4986,14 +5209,18 @@
       return false;
     }
     // Let the review/submission panel render before deciding this page was
-    // already submitted (it is mounted a moment after the questions).
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      if (alreadySubmittedPage()) break;
-      await wait(250);
-    }
-    if (alreadySubmittedPage()) {
-      updateRunLog("本页已经提交过，跳过重复作答", "info");
-      return { type: "content" };
+    // already submitted (it is mounted a moment after the questions).  The
+    // manual "重答本页" button deliberately bypasses this so an already
+    // submitted page can be answered again.
+    if (!manualAnswerMode) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        if (alreadySubmittedPage()) break;
+        await wait(250);
+      }
+      if (alreadySubmittedPage()) {
+        updateRunLog("本页已经提交过，跳过重复作答", "info");
+        return { type: "content" };
+      }
     }
     if (isPublishFrame()) {
       return await processPublishGroups();
@@ -5025,7 +5252,7 @@
         updateRunLog("题目控件已加载完成", "info");
       }
     }
-    if (alreadySubmittedPage()) {
+    if (!manualAnswerMode && alreadySubmittedPage()) {
       updateRunLog("本页已经提交过，跳过重复作答", "info");
       return { type: "content" };
     }
@@ -5040,7 +5267,7 @@
       initialControls.type === "matching" ||
       initialVideoWithQuestions;
     if (hasSubmitAction() && !initialAnswerable && !hasQuestionInteractives() &&
-      !isVoicePracticePage() && !hasVideoPlayerContainer()) {
+      !isVoicePracticePage() && !hasVideoPlayerContainer() && !isDiscussionPage()) {
       await waitingForManual("当前页面已到提交步骤，等待手动提交");
       return false;
     }
@@ -5240,14 +5467,27 @@
         clicked > 0
       );
       await clickPageAction();
-      return { type: "content" };
+      return { type: "content", worked: true };
+    }
+    if (controls.type === "evaluation") {
+      if (!controls.done) {
+        setStatus("正在完成自评打分…");
+        const clicked = await applyEvaluation(controls);
+        updateRunLog(
+          clicked ? `自评已打分 ${clicked} 项（全部选择最高档）` : "自评已全部打满分",
+          clicked ? "success" : "info",
+          clicked > 0
+        );
+      }
+      await clickPageAction();
+      return { type: "content", worked: true };
     }
     if (controls.type === "flashcard") {
       setStatus("正在翻完单词闪卡…");
       const clicks = await applyFlashcards(controls);
       updateRunLog(`单词闪卡已翻 ${clicks} 页`, "success", clicks > 0);
       await clickPageAction();
-      return { type: "content" };
+      return { type: "content", worked: clicks > 0 };
     }
     if (controls.type === "vocab-cards") {
       setStatus("正在完成词汇跟读…");
@@ -5370,10 +5610,23 @@
     if ((!question && !audioTranscript) || controls.type === "unsupported") {
       if (controls.type === "unsupported" &&
         /已全部作答/.test(controls.reason || "")) {
+        if (manualAnswerMode) {
+          updateRunLog(
+            "本页题目都已有答案；如需重答，请先点页面上的“重新作答”或清空选项",
+            "warn"
+          );
+          setStatus("本页已有答案：请先重置或清空后再重答。");
+          return { type: "content" };
+        }
         updateRunLog("本页选择题已全部作答，继续下一节", "info");
         return { type: "content" };
       }
       if (controls.type === "unsupported") {
+        if (/仅支持\s*App\s*端/.test(controls.reason || "")) {
+          updateRunLog("该题型仅支持 App 端，网页无法完成，已跳过此页", "warn");
+          setStatus("该题型仅支持 App 端，已跳过。");
+          return { type: "content" };
+        }
         if (isQuizSummaryPage()) {
           setStatus("检测到答题小结，等待 1 秒后继续…");
           updateRunLog("检测到答题小结，等待 1 秒后继续", "info");
@@ -5400,7 +5653,18 @@
           }
         }
         if (isContentOnlyPage() && !hasQuizShell()) {
-          const contentVideo = videoForAutomation().video;
+          let contentVideo = videoForAutomation().video;
+          if (!contentVideo) {
+            const videoPage = looksLikeVideoPage();
+            setStatus(videoPage ? "视频页面加载中，等待播放器…" : "无题目页面，等待内容加载…");
+            updateRunLog(
+              videoPage ? "无题目页面，等待视频加载" : "无题目页面，等待内容加载",
+              "info"
+            );
+            // Only video pages get the long window; reading pages would
+            // otherwise idle 15s before every section change.
+            contentVideo = await waitForVisibleVideo(videoPage ? 15000 : 3000);
+          }
           if (contentVideo) {
             try {
               const finished = await playVideoToEnd(contentVideo);
@@ -5410,10 +5674,20 @@
               await handleUnsupportedVideo(error.message);
             }
           } else {
-            setStatus("无题目页面，等待 10 秒后继续…");
-            updateRunLog("无题目且无视频，等待 10 秒后继续", "info");
-            await wait(10000);
+            // Reading/content pages: give the SPA a moment to mount a "next"
+            // action before the caller looks for the next target.
+            await wait(3000);
           }
+          return { type: "content" };
+        }
+        if (controls.type === "unsupported" && !hasQuizShell() &&
+          /未检测到支持/.test(controls.reason || "")) {
+          // Long reading pages (Quote / Unit introduction / Cultural reading)
+          // have no answer widget at all.  Treating them as "unsupported" only
+          // popped the compatibility report on every unit; they can just be
+          // passed like any other content page.  If there is no next target the
+          // outer loop still ends with the normal "本页已完成" message.
+          updateRunLog("本页没有可作答控件，按内容页继续", "info");
           return { type: "content" };
         }
         const noQuestion = !question || !looksLikeQuestion(question);
@@ -5875,6 +6149,100 @@
     setStatus("音频已放入上传控件；请检查页面预览并自行提交。");
   }
 
+  async function clickReAnswerIfPresent() {
+    for (const doc of pageDocuments()) {
+      const target = [...doc.querySelectorAll("button, a, [role='button'], span, div")]
+        .filter((element) => visible(element) && !element.closest("#freeocs-ucampus-panel"))
+        .find((element) => /^(重新作答|再次作答|重做|重新答题)$/.test(
+          (element.innerText || element.textContent || "").trim()
+        ));
+      if (!target) continue;
+      target.click();
+      await wait(1500);
+      return true;
+    }
+    return false;
+  }
+
+  async function manualAnswerPage(button) {
+    if (manualAnswerRunning) return;
+    if (automationRunning) {
+      // Do not overwrite the running status: the panel would keep showing the
+      // refusal text while automation is still working through the course.
+      updateRunLog("自动学习进行中，重答本页需先点“停止”", "warn");
+      return;
+    }
+    manualAnswerRunning = true;
+    manualAnswerMode = true;
+    automationRunning = true;
+    manualStop = false;
+    runHalted = false;
+    clearPanelAnswer();
+    runState = loadRunState();
+    if (button) button.disabled = true;
+    updateRunLog("手动重答当前页面（忽略已提交状态，不跳转）", "info");
+    setStatus("正在重答当前页面…");
+    try {
+      if (await clickReAnswerIfPresent()) {
+        updateRunLog("已点击“重新作答”，等待页面重置", "info");
+        setStatus("页面已重置，正在作答…");
+      }
+      let filled = 0;
+      let lastKey = "";
+      for (let step = 0; step < 20 && automationRunning; step += 1) {
+        // Do not pre-check answerControls() here: discussion, video, reading
+        // and publish pages report "unsupported" controls but are still
+        // handled inside processQuestion().  Only use the controls to decide
+        // whether another round makes sense.
+        const outcome = await processQuestion();
+        if (!outcome) {
+          // waitingForManual() returns false after filling and stopping before
+          // submit; that counts as work done for this manual action.
+          if (/已填完|等待手动|已批量填入|已填入/.test(currentStatus)) filled += 1;
+          break;
+        }
+        const didWork = Boolean(outcome.worked) ||
+          (outcome.type !== "content" && outcome.type !== "unsupported");
+        if (didWork) filled += 1;
+        if (!automationRunning) break;
+        if (pendingNavigation) {
+          // The page navigated on its own (next question); stop here instead
+          // of following it, because this is a single-page action.
+          pendingNavigation = false;
+          break;
+        }
+        if (!didWork) break;
+        const controls = answerControls();
+        if (controls.type === "unsupported") break;
+        const key = controls.dropdown
+          ? dropdownKey(controls.dropdown)
+          : controls.group ? choiceGroupKey(controls.group) : "";
+        if (key && key === lastKey) break;
+        lastKey = key;
+      }
+      if (!filled) {
+        updateRunLog("本页没有可作答内容", "warn");
+        setStatus("本页没有可作答内容。");
+      } else {
+        updateRunLog(`本页重答完成：已处理 ${filled} 题`, "success");
+        if (!/重置|已有答案|等待手动提交|已填完/.test(currentStatus)) {
+          setStatus("本页重答完成。");
+        }
+      }
+    } catch (error) {
+      updateRunLog(`手动重答失败：${error.message}`, "error");
+      setStatus(`手动重答失败：${error.message}`, true);
+    } finally {
+      manualAnswerMode = false;
+      manualAnswerRunning = false;
+      automationRunning = false;
+      // Keep the course paused: a manual single-page action must not let the
+      // controller auto-resume the whole automation loop.
+      manualStop = true;
+      if (button) button.disabled = false;
+    }
+  }
+
   async function handleControllerCommand(command) {
     if (command.action === "start") {
       if (automationRunning) return;
@@ -6071,9 +6439,13 @@
           <div class="foc-actions">
             <button type="button" class="foc-start" data-foc="start">开始</button>
             <button type="button" class="foc-stop" data-foc="stop">停止</button>
+            <button type="button" class="foc-answer" data-foc="redo" title="无视“已提交/已全部作答”，重新作答当前页；不会跳转下一节">重答本页</button>
             <button type="button" class="foc-ai" data-foc="ai">生成兼容性报告</button>
           </div>
-          <label class="foc-auto"><input type="checkbox" data-foc="auto-submit" /> 自动提交</label>
+          <div class="foc-toggles">
+            <label class="foc-auto"><input type="checkbox" data-foc="auto-submit" /> 自动提交</label>
+            <label class="foc-auto" title="缺少视频/材料上下文时也直接生成答案，不让模型拒绝"><input type="checkbox" data-foc="direct" /> 直接生成</label>
+          </div>
           <div class="foc-note">关闭时只填答案；开启后会在作答完成后提交。控制范围仅限本标签页。</div>
         </div>`;
       const style = document.createElement("style");
@@ -6108,14 +6480,17 @@
         #freeocs-ucampus-panel .foc-answer-wrap{margin-top:8px;padding:7px 8px;border-left:3px solid #2f6fed;border-radius:5px;background:#f4f7ff;}
         #freeocs-ucampus-panel .foc-answer-label{font-size:10px;color:#68748a;margin-bottom:3px;}
         #freeocs-ucampus-panel .foc-answer{font-size:12px;line-height:1.5;color:#172033;white-space:pre-wrap;word-break:break-word;max-height:150px;overflow:auto;user-select:text;}
-        #freeocs-ucampus-panel .foc-actions{display:flex;gap:6px;margin-top:8px;}
-        #freeocs-ucampus-panel button{font:inherit;border-radius:6px;cursor:pointer;padding:5px 9px;}
+        #freeocs-ucampus-panel .foc-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;}
+        #freeocs-ucampus-panel button{font:inherit;border-radius:6px;cursor:pointer;padding:5px 8px;font-size:11px;}
         #freeocs-ucampus-panel .foc-start{border:1px solid #2f6fed;background:#2f6fed;color:#fff;}
         #freeocs-ucampus-panel .foc-stop{border:1px solid #cfd8e6;background:#fff;color:#172033;}
+        #freeocs-ucampus-panel .foc-answer{border:1px solid #0f766e;background:#0f766e;color:#fff;}
+        #freeocs-ucampus-panel .foc-answer:disabled{opacity:.45;cursor:wait;}
         #freeocs-ucampus-panel .foc-ai{border:1px solid #7c3aed;background:#7c3aed;color:#fff;}
         #freeocs-ucampus-panel .foc-ai[hidden]{display:none !important;}
         #freeocs-ucampus-panel button:disabled{opacity:.45;cursor:not-allowed;}
-        #freeocs-ucampus-panel .foc-auto{display:flex;align-items:center;gap:5px;margin-top:7px;color:#46536a;font-size:11px;cursor:pointer;user-select:none;}
+        #freeocs-ucampus-panel .foc-toggles{display:flex;flex-wrap:wrap;gap:2px 14px;margin-top:7px;}
+        #freeocs-ucampus-panel .foc-auto{display:flex;align-items:center;gap:5px;margin-top:0;color:#46536a;font-size:11px;cursor:pointer;user-select:none;}
         #freeocs-ucampus-panel .foc-auto input{accent-color:#dc2626;}
         #freeocs-ucampus-panel .foc-note{margin-top:7px;color:#8a94a6;font-size:10px;line-height:1.4;}
         @media (prefers-color-scheme: dark){
@@ -6124,6 +6499,7 @@
           #freeocs-ucampus-panel .foc-head strong,#freeocs-ucampus-panel .foc-status,#freeocs-ucampus-panel .foc-answer{color:#e7edf7;}
           #freeocs-ucampus-panel .foc-answer-wrap{background:#202838;border-left-color:#6ea0ff;}
           #freeocs-ucampus-panel .foc-stop{background:#1a2130;color:#e7edf7;border-color:#3a4760;}
+          #freeocs-ucampus-panel .foc-answer{background:#0f766e;border-color:#0f766e;color:#fff;}
         }`;
       document.documentElement.appendChild(style);
       document.documentElement.appendChild(host);
@@ -6180,10 +6556,12 @@
       renderRunLog();
       const start = host.querySelector('[data-foc="start"]');
       const stop = host.querySelector('[data-foc="stop"]');
+      const answer = host.querySelector('[data-foc="redo"]');
       const ai = host.querySelector('[data-foc="ai"]');
       const collapse = host.querySelector('[data-foc="collapse"]');
       start.addEventListener("click", () => void panelCommand("start", start));
       stop.addEventListener("click", () => void panelCommand("stop", stop));
+      if (answer) answer.addEventListener("click", () => void manualAnswerPage(answer));
       ai.addEventListener("click", () => void runAiDirect(ai));
       const autoSubmit = host.querySelector('[data-foc="auto-submit"]');
       if (autoSubmit) {
@@ -6197,6 +6575,20 @@
               if (hasSubmitAction()) await autoSubmitPage("开关开启");
             })();
           }
+        });
+      }
+      const directToggle = host.querySelector('[data-foc="direct"]');
+      if (directToggle) {
+        directToggle.checked = directAnswerEnabled;
+        directToggle.addEventListener("change", () => {
+          directAnswerEnabled = Boolean(directToggle.checked);
+          gmSet("ucaDirectAnswer", directAnswerEnabled);
+          updateRunLog(
+            directAnswerEnabled
+              ? "已开启直接生成（缺少上下文也作答）"
+              : "已关闭直接生成",
+            "warn"
+          );
         });
       }
       collapse.addEventListener("click", () => {

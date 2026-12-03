@@ -135,13 +135,15 @@ waiting
 
 ```text
 视频：
-  play()
-  → 等待 ended
+  等待播放器挂载（最长 15s，U校园 路由切换后播放器会晚几秒出现）
+  → play()
+  → 等待 ended（每 15s 检查进度，停滞则点播放/重播，4 次后放弃）
   → 记录完成
   → 切下一个子模块
 无题内容：
-  → 短暂等待
-  → 切下一个子模块
+  → 视频页（当前激活 Tab 是 Mini-lecture/Viewing）等播放器 15s
+  → 其它内容页只等 3s（避免每个小节白等 15s）
+  → 没有可作答控件（如 Quote / Unit introduction / Cultural reading）按内容页继续，不弹兼容性报告
 ```
 
 限制：
@@ -233,7 +235,22 @@ FREEOCS_PACKAGES=dist DISPLAY=:0 \
 .venv/bin/python scripts/e2e_ucampus.py
 ```
 
-覆盖：面板启动、目标标签页、选择题、阅读填空、弹窗关闭、视频不支持跳过、不自动提交；保存页面回归验证还包括朗读评分、音频上传和登录页。
+页面级回归（无需扩展/真实站点，直接加载 `page-agent.js` 到本地夹具页）：
+
+```bash
+.venv\\Scripts\\python.exe scripts/e2e_ucampus_pages.py
+```
+
+覆盖：Mini-lecture 播放器晚挂载仍能识别并播放、播放被暂停后自动恢复、播放完自动切到 Practice、已提交 Practice 页每个 Tab 只点一次（防连点卡死）、无作答控件的阅读页静默跳过、`video_rate` 倍速生效、面板启动、目标标签页、选择题、阅读填空、弹窗关闭、视频不支持跳过、不自动提交；保存页面回归验证还包括朗读评分、音频上传和登录页。自评表（`/self-eval` 夹具）单独覆盖：三个维度都被点成最高档、日志出现“自评已打分”、计入“已处理 1 题”。
+
+实机逐板块排查（浏览器开着 `--remote-debugging-port=9333` 时）：
+
+```bash
+# 在真实课程页上按板块名跳转 + 点“重答本页”，记录状态与日志尾
+.venv\\Scripts\\python.exe scripts/probe_ucampus_sections.py "Share with the class" --task "Self-evaluation"
+# 任意 JS 探针（probe-*.js），输出 UTF-8 JSON
+.venv\\Scripts\\python.exe scripts/cdp_eval.py data/tmp/probe-fields.js --url ucontent --out data/tmp/out.json
+```
 
 ## 13. 答题小结与悬浮控制器
 
@@ -258,6 +275,46 @@ Practice 最后一题的底部按钮通常不再是“下一题”，而是“�
 - 拖动过程中不会触发页面文本选择或点击穿透。
 
 控制器只在顶层页面注入；iframe 内的页面不会重复显示。
+
+### 13.1 手动“重答本页”
+
+面板按钮顺序：`开始 | 停止 | 重答本页 | 生成兼容性报告`。`重答本页` 用于“这页已经提交过、但仍想重做”的场景：
+
+```text
+点击“重答本页”
+  → 若自动学习正在运行：提示先停止
+  → 设置 manualAnswerMode（本次只作用于当前页）
+  → 若页面有“重新作答/再次作答/重做”按钮，先点它并等待 1.5s
+  → 循环调用 processQuestion()，每次处理一道题
+      · 同一下拉/选项组重复出现（填不进去）→ 停止，避免死循环
+      · 页面自己发生跳转 → 立即停止（本功能不跟跳转）
+  → 自动提交关闭：填完停在“已填完，等待手动提交”
+  → 自动提交开启：填完按既有自动提交逻辑提交
+  → 结束时不触发整门课的自动续跑（manualStop = true）
+```
+
+跳过逻辑的例外：`alreadySubmittedPage()` 的两处早退和“本页选择题已全部作答”分支在 `manualAnswerMode` 下不再直接返回；若页面所有题都已有答案且没有“重新作答”按钮，会提示先重置或清空。
+
+实机验证（Module 5 Unit 9 Practice 6，22 个下拉框、已提交）：点一次按钮 → `手动重答当前页面` → `下拉选项已加载（22 个下拉框）` → `同页 22 道下拉题合并为一次 AI 调用` → `已批量填入 22 道下拉题` → `已填完，等待手动提交`（自动提交关闭时）。
+
+### 13.2 “直接生成”开关（绕过缺失上下文）
+
+讨论题/视频理解题常引用了视频内容，模型拿不到转写时会返回 `{"error":"缺少视频内容，无法确定…"}`，模块据此报 `AI 缺少上下文，拒绝猜测` 并停页。面板在“自动提交”旁边提供“直接生成”开关：
+
+```text
+勾选“直接生成”
+  → 页面在每次 /api/answer 请求里带 direct: true
+  → 模块在 context 末尾追加“直接生成”指令：
+      可跳过缺失的视频/材料上下文；不要输出 error；不要要求补充材料
+  → 若模型仍返回 error，模块再用更强硬的系统提示重试一次
+  → 仍失败才抛错（保留页面）
+```
+
+状态保存在 `localStorage` 的 `freeocs:ucampus:ucaDirectAnswer`，切换时写执行日志（`已开启直接生成（缺少上下文也作答）`）。关闭后恢复原有的“缺少上下文就停页”行为。
+
+> 注意：`direct` 的二次请求在**模块后端**实现（`module.py`），换新版后需要重启应用/重新加载模块才会生效；页面上的开关只负责把 `direct: true` 带进请求。
+
+回归：`tests/test_ucampus_module.py` 覆盖“direct 时 refusal 会重试并成功”“未开启 direct 时 refusal 直接报错”；页面级 E2E `direct-toggle-answer-flag` 校验勾选后 answer 请求体带 `direct: true`。
 
 ## 14. 控件晚挂载与“通解”边界
 
@@ -336,3 +393,132 @@ python scripts/monitor_ucampus_live.py --interval 1.5
 脚本会把每次页面切换写成 `coverage/live-YYYY-MM-DD.jsonl`，并标记 `answered / skipped / error / incomplete`。它和页面内埋点互补：页面内埋点能抓到快速跳转，外部轮询不需要重启即可先跑起来。
 
 汇总会区分“已作答 / 已跳过 / 未识别停止 / 出错中止 / 进入后未完成”，并列出需要关注的页面、题目和原因。`skipped`、`unsupported`、`error`、`stopped` 以及进入后没有 `leave` 的 `incomplete` 页面会被标为关注项。
+
+## 16. 视频页晚挂载与“卡死”回归（2026-12-03）
+
+真实课程（`大学英语语音与文化教程`）逐单元推进时暴露了两个问题：
+
+1. **Mini-lecture 被判成“无题目页面”**：从课程目录点进节点后，U校园先渲染 Tab 外壳，播放器要晚几秒才挂载；旧逻辑在播放器出现前就判定 `unsupported` 并结束。
+2. **Tab 连点导致渲染器 100% CPU**：Practice/已提交页面在“点击后没检测到激活态”时会每 500ms 重复点击同一个 Tab（最多 24 次），而 U校园每次点击都会整页重挂题目组件，最终标签页无响应。
+
+修复：
+
+```text
+goto 后：
+  waitForQuestionReady()
+  → 若不是题目页且 looksLikeVideoPage()
+  → waitForVisibleVideo(15s)          # 只等当前激活 Tab 是视频页时才等
+内容页（isContentOnlyPage）：
+  先找视频；当前激活 Tab 是视频页才等 15s，其它内容页只等 3s
+  → 没有可作答控件（Quote / Unit introduction / Cultural reading）按内容页继续
+播放：
+  play() → 等待 ended
+  → 每 15s 检查 currentTime，停滞则点 .vjs-big-play-button / 重播
+  → 连续 4 次仍停滞才判定失败
+导航：
+  pendingNavigation 在 processQuestionInner 入口立即消费（早退分支不再残留）
+  → 同一 step_key + 同一目标 120s 内只点一次
+  → 仍无变化则改跳目录下一节，再不行就停止并提示
+  → 同一 step_key 访问超过 6 次直接停止
+```
+
+结果（实机监控）：
+
+- 351s / 561s Mini-lecture 正常播放完并自动切到 Practice；
+- 播放器中途自行暂停时，15s 后自动恢复播放（`视频播放停滞，尝试继续播放`）；
+- 已提交 Practice 页每个 Tab 只点一次，页面保持可交互（CPU 平稳）；
+- 讨论页可自动生成评论并发布，发布后提交握手自动续跑下一模块。
+
+页面级回归测试：`scripts/e2e_ucampus_pages.py`（本地夹具 + 打桩 `__freeocs`，不依赖扩展和真实站点）。
+
+## 17. 听写（字母格）按格数修正（2026-12-03）
+
+听写题每个单词给出若干字母格，音频转写经常比格数长（ASR 把 `high` 听成 `higher`、把 `mare` 听成 `mayor`）。旧逻辑只要“格数不够”就跳过，导致每页总有 1–2 个词需要手动补。
+
+现在的候选顺序：
+
+```text
+1. 音频 URL 里的单词（通常就是原词）
+2. ASR 转写出的第一个单词
+3. 若字母数 > 格数：
+   a. 去掉 er/est/ing/ed/ly/s/e 后缀后正好等于格数 → 直接用
+      （higher - er = high）
+   b. 否则请求模型：“录音听起来像 X，只有 N 个字母格，给出最可能的 N 字母单词”
+      （mayor → mare）
+4. 仍不匹配才计为失败并提示手动完成
+```
+
+实机验证（Module 8 听写页）：10 个词全部填入，日志 `听写 9 按字母格修正：HIGHER → HIGH`、`听写 5 → Mare`，最终 `听写已完成` 后自动提交并继续下一节。
+
+## 18. 视听说教程（nsce_3_vls）整册适配（2026-12-03）
+
+`新标准大学英语（第三版）视听说教程1` 的课程页结构与之前的读写教程不同，按章节把 24 类板块过了一遍，补了三种硬件差异。
+
+### 18.1 自评表（Self-evaluation）自动打分
+
+`Share with the class` / `Give your talk` / `Create your radio show` 下都带一个 Self-evaluation 标签页，评分控件是纯 `span` 的 0–4 档滑条（0 = Improvement required，4 = Excellent），既不是 `input[type=radio]` 也没有 `data-controltype`，旧版本只会报“本页没有可作答内容”。
+
+识别与处理：
+
+```text
+.evaluation-slider-reply-component-wrapper_option   ← 每个评分维度一行
+  └─ [class*='option_content_wrapper'] > span(0..4)  ← 档位
+     点击最高档（数值最大的一档），逐行重查（React 会重建该行）
+     全部行都已是最档时跳过，直接点“提交”
+```
+
+日志：`自评已打分 N 项（全部选择最高档）`，随后的提交走常规 `clickPageAction()`（自动提交关闭时停在提交前）。
+
+### 18.2 “仅支持 App 端”题型
+
+`Act it out > AI dialogue` 在网页端只有一句“该题型暂不支持pc端，请在app端查看”，没有任何控件。旧逻辑把它当无题目页面，等 3–15 秒再翻页；现在直接识别这段说明：
+
+```text
+该题型仅支持 App 端，网页无法完成，已跳过此页
+```
+
+返回 `content`，不再触发视频等待或兼容性报告。
+
+### 18.3 视频不重复播放
+
+video-js 播完（`ended`）会把 `currentTime` 拨回 0，下一轮检测又把播放器当成“没播过的视频”重播；这本书的 Mini-lecture / Speaking guide 单条 3–5 分钟，重播一次就白等一轮。
+
+现在按 `location.hash + video.currentSrc` 记住已播完的视频（30 分钟内有效），再次遇到时日志记 `该视频本页已播放完成，跳过重复播放` 并立即继续。
+
+### 18.4 其他板块的实测结论
+
+| 板块 | 控件 | 处理 |
+| --- | --- | --- |
+| Learning objectives / Situation / Overview | 只有正文（页面里的 `contenteditable` 是“笔记”栏） | 按内容页跳过 |
+| Speaking guide / Passage / Interview | 教学视频，无题目 | 播放到结束再走 |
+| Plan your presentation / interview / talk / video / radio show | 单个 `textarea[placeholder="请输入答案..."]` | 当填空题交给模型，填完提交 |
+| Pronunciation（8 个 Oral practice） | 跟读录音 | 走语音合成录音流程 |
+| Unit test | 音频 + 客观题 | 走听力转写 + 客观题流程 |
+
+页面级回归新增 `self-evaluation-scored` 场景（本地夹具 `/self-eval`），断言三个维度都被打成 4 且日志出现“自评已打分”。
+
+### 18.5 纯数字填空答案被“去编号”吃掉（0.13.15 修复）
+
+`Conversation 1` 的住宿登记表只有 3 个空：`Family name` / `First name` / `Room number`，模型答 `Lee / Janet / 5`，页面却报：
+
+```text
+失败：自动答题已停止：模型返回 2 个填空答案，页面有 3 个空，已停止并保留页面。
+```
+
+原因不在模型：两端都有“去掉行首编号”的正则
+
+```text
+^\s*(?:[\[(（]?\d{1,3}[\]）)]?[.)、:：-]?|[-*•])\s*
+```
+
+它会把单独一行 `5` 整体匹配掉（`\d{1,3}` 后面全是可选），清洗后变空串，再被 `filter(Boolean)` 丢掉，3 个答案只剩 2 个。
+
+Python（`prompts.py::_clean_blank`）和页面 Agent（`normalizeBlankValues`）都改成“只有剥离后还有内容才采纳”，否则保留原值：
+
+```text
+"5"           -> "5"           （保留，不再变空）
+"1. apple"    -> "apple"       （编号照常剥离）
+"1. 5"        -> "5"
+```
+
+回归：`tests/test_ucampus_prompts.py::test_parse_blanks_keeps_numeric_answers`、页面级 `numeric-blank-answers`（夹具 `/blank-numbers`，断言三个输入框填成 `Lee / Janet / 5` 且没有 mismatch 日志）。

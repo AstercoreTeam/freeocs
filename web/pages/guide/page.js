@@ -43,34 +43,31 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">操作指南</h1>
-          <p class="page-subtitle">从零完成配置：浏览器扩展、手机 ADB、大模型与媒体能力。</p>
+          <p class="page-subtitle">按步骤完成浏览器扩展与环境配置，几分钟即可上手。</p>
         </div>
         <div class="page-actions">
           <button class="btn btn-sm" id="guide-refresh">刷新状态</button>
         </div>
       </div>
 
-      ${heroBanner()}
+      <section class="card guide-readiness-bar" aria-label="环境就绪检查">
+        <div class="guide-ready-item" title="${UI.escapeHtml(data.server_url || "")}">
+          <span class="dot ${bridge.connected ? "ok" : "warn"}"></span>
+          <span class="guide-ready-label">浏览器中继</span>
+          <strong>${bridge.connected ? "已连接" : "未连接"}</strong>
+        </div>
+        <div class="guide-ready-sep"></div>
+        <div class="guide-ready-item" title="内置 Chromium 优先，其次 Edge / Chrome">
+          <span class="dot ${chromiumPath || browsers.length ? "ok" : "warn"}"></span>
+          <span class="guide-ready-label">浏览器</span>
+          <strong>${UI.escapeHtml(chromiumPath ? "内置 Chromium" : (browsers.map((item) => item.name).join(" / ") || "未检测到"))}</strong>
+        </div>
+        <div class="guide-ready-actions">
+          <button class="btn btn-primary btn-sm" data-open-dir="chromium">打开扩展目录</button>
+        </div>
+      </section>
 
-      <div class="grid grid-3">
-        <div class="card stat-card">
-          <div class="stat-label">本地中继</div>
-          <div class="stat-value"><span class="dot ${bridge.connected ? "ok" : "warn"}"></span> ${bridge.connected ? "已连接" : "未连接"}</div>
-          <div class="stat-hint mono">${UI.escapeHtml(data.server_url || "")}</div>
-        </div>
-        <div class="card stat-card">
-          <div class="stat-label">检测到的浏览器</div>
-          <div class="stat-value text-sm">${UI.escapeHtml(browsers.map((item) => item.name).join(" / ") || "未检测到")}</div>
-          <div class="stat-hint">内置 Chromium 优先，其次 Edge / Chrome</div>
-        </div>
-        <div class="card stat-card">
-          <div class="stat-label">扩展目录</div>
-          <div class="stat-value text-sm">${UI.escapeHtml(data.extension_dir || "")}</div>
-          <div class="stat-hint">点击下方按钮打开</div>
-        </div>
-      </div>
-
-      <div class="tabs mt-20" id="guide-tabs">
+      <div class="tabs mt-14" id="guide-tabs">
         <button class="tab active" data-tab="browser">浏览器扩展</button>
         <button class="tab" data-tab="android">手机 ADB</button>
         <button class="tab" data-tab="llm">大模型</button>
@@ -80,39 +77,40 @@
       </div>
 
       <div class="tab-panel active" data-panel="browser">
-        <div class="guide-grid">
-          <div class="card">
-            <h3 class="card-title">Chrome / Edge / Brave</h3>
-            <div class="card-subtitle">推荐使用 Chromium 内核浏览器。</div>
-            ${steps([
-              { title: "打开扩展目录", text: "点击右侧“打开 Chromium 扩展目录”，或在文件管理器中打开下面的路径。", code: data.chromium_dir || "" },
-              { title: "进入扩展管理页", text: "在浏览器地址栏输入 chrome://extensions（Edge 为 edge://extensions）。" },
-              { title: "开启开发者模式", text: "打开页面右上角的“开发者模式”。" },
-              { title: "加载已解压的扩展", text: "点击“加载已解压的扩展程序”，选择第 1 步的目录。" },
-              { title: "检测连接", text: "回到本页点击“检测连接”。连接成功后，打开目标学习网站并登录。" },
-            ])}
-            <div class="form-actions">
-              <button class="btn btn-primary btn-sm" data-open-dir="chromium">打开 Chromium 扩展目录</button>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">Chrome / Edge / Brave（推荐）</h3>
+              <div class="card-subtitle">首次使用只需 4 步加载扩展，后续启动自动连接。</div>
+            </div>
+            <div class="flex gap-8">
+              <button class="btn btn-primary btn-sm" data-open-dir="chromium">打开扩展目录</button>
               <button class="btn btn-sm" data-copy="${UI.escapeHtml(data.chromium_dir || "")}">复制路径</button>
             </div>
           </div>
+          ${steps([
+            { title: "打开扩展目录", text: "点击上方“打开扩展目录”，确认目录路径。", code: data.chromium_dir || "" },
+            { title: "进入扩展管理页并开启开发者模式", text: "在浏览器地址栏打开 chrome://extensions（Edge 为 edge://extensions），打开右上角“开发者模式”。" },
+            { title: "加载已解压的扩展程序", text: "点击“加载已解压的扩展程序”，选择第 1 步中的扩展目录。" },
+            { title: "回到首页开始使用", text: "当顶部中继状态变为“已连接”后，打开学习网站并登录即可。" },
+          ])}
+        </div>
 
-          <div class="card">
-            <h3 class="card-title">Firefox</h3>
-            <div class="card-subtitle">Firefox 使用临时加载，浏览器重启后需重新加载。</div>
-            <div class="form-help">如果 Firefox 是 snap 版，扩展目录必须在非隐藏路径（本程序默认 <span class="mono">~/llmFWL/extensions</span>）；放在 <span class="mono">~/.local/...</span> 会导致 background.js 加载失败。</div>
+        <details class="card guide-alt-details mt-14">
+          <summary>使用 Firefox 浏览器？展开临时加载步骤</summary>
+          <div class="mt-14">
+            <div class="form-help">Firefox 使用临时加载，浏览器重启后需重新加载。Linux Snap 版 Firefox 请确保扩展在非隐藏路径（默认 <span class="mono">~/llmFWL/extensions</span>）。</div>
             ${steps([
-              { title: "打开扩展目录", text: "点击下方“打开 Firefox 扩展目录”。", code: data.firefox_dir || "" },
+              { title: "打开 Firefox 扩展目录", text: "点击下方按钮打开目录。", code: data.firefox_dir || "" },
               { title: "进入调试页", text: "在地址栏打开 about:debugging#/runtime/this-firefox。" },
-              { title: "临时载入附加组件", text: "点击“临时载入附加组件”，选择该目录中的 manifest.json。" },
-              { title: "检测连接", text: "回到本页点击“检测连接”。" },
+              { title: "临时载入附加组件", text: "点击“临时载入附加组件”，选择目录中的 manifest.json。" },
             ])}
             <div class="form-actions">
               <button class="btn btn-primary btn-sm" data-open-dir="firefox">打开 Firefox 扩展目录</button>
               <button class="btn btn-sm" data-copy="${UI.escapeHtml(data.firefox_dir || "")}">复制路径</button>
             </div>
           </div>
-        </div>
+        </details>
 
         <div class="card mt-14">
           <h3 class="card-title">内置 Chromium（开发版）</h3>

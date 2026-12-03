@@ -174,6 +174,7 @@ def build(
     output_dir: Path | None = None,
     bundle_platform_tools: bool = True,
     include_source: bool = False,
+    console: bool = False,
 ) -> Path:
     try:
         import PyInstaller  # noqa: F401
@@ -188,7 +189,10 @@ def build(
         "-m",
         "PyInstaller",
         "--noconfirm",
-        "--windowed",
+        # A console build keeps one terminal window for the whole session and
+        # lets child processes (ffmpeg, ASR helpers) inherit it instead of
+        # spawning/flickering their own consoles during testing.
+        "--console" if console else "--windowed",
         "--name",
         name,
         "--onefile" if onefile else "--onedir",
@@ -338,6 +342,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="构建 llmFWL 桌面应用")
     parser.add_argument("--onefile", action="store_true", help="单文件模式（不推荐，启动慢）")
     parser.add_argument("--no-clean", action="store_true", help="不清理 PyInstaller 缓存")
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="构建带常驻控制台的版本（日志直接输出到终端，推荐自测用）",
+    )
     parser.add_argument("--name", default="llmFWL")
     parser.add_argument("--tar", action="store_true", help="Linux 下额外生成 tar.gz")
     parser.add_argument("--zip", action="store_true", help="额外生成 zip（Windows 发布用）")
@@ -382,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         chromium=args.chromium,
         models=args.models,
         output_dir=args.output_dir,
+        console=args.console,
     )
     dist_dir = args.output_dir.expanduser().resolve() if args.output_dir else ROOT / "dist"
     if args.tar and sys.platform != "win32" and output.suffix != ".exe":

@@ -58,7 +58,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _prepare_console() -> None:
+    """Windows: keep helper processes from flashing their own console windows.
+
+    A windowed (``--windowed``) build has no console, so every ffmpeg / ASR /
+    TTS helper would allocate a console window and disappear again — that is
+    the flicker seen while testing the packaged exe.  A console build
+    (``--console``) owns one terminal for the whole session; helpers inherit
+    it and the log stream is printed there.
+    """
+    if sys.platform != "win32":
+        return
+    import subprocess
+
+    if not getattr(subprocess.Popen, "_freeocs_no_window", False):
+        original = subprocess.Popen.__init__
+
+        def patched(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            flags = int(kwargs.get("creationflags", 0) or 0)
+            # CREATE_NO_WINDOW is ignored (and must not be combined) when the
+            # caller explicitly asks for a new console.
+            if not flags & subprocess.CREATE_NEW_CONSOLE:
+                kwargs["creationflags"] = flags | subprocess.CREATE_NO_WINDOW
+            return original(self, *args, **kwargs)
+
+        subprocess.Popen.__init__ = patched  # type: ignore[method-assign]
+        subprocess.Popen._freeocs_no_window = True  # type: ignore[attr-defined]
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleTitleW("llmFWL")
+    except Exception:  # noqa: BLE001 - no console in windowed builds
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _prepare_console()
     args = build_parser().parse_args(argv)
     if args.list_models:
         return _list_models(args)

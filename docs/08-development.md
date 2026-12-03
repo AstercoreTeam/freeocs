@@ -197,6 +197,20 @@ TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchindu
 .venv\Scripts\python.exe scripts\build_release.py --no-chromium --no-platform-tools
 ```
 
+自测用「常驻控制台」包（打开 exe 后保留一个终端窗口，日志直接打印在里面，ffmpeg/ASR/TTS 等子进程复用该控制台、不再闪窗）：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_release.py --console --no-models --no-chromium --no-platform-tools
+```
+
+也可以只给 PyInstaller 加开关：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_app.py --console --no-clean
+```
+
+窗口版（默认 `--windowed`）下，`main.py` 仍会把所有子进程的 `creationflags` 补上 `CREATE_NO_WINDOW`，所以即使没有控制台也不会再看到黑框闪烁；控制台版只是额外提供一个常驻终端查看日志。
+
 命令行单文件 exe（可选）：
 
 ```powershell

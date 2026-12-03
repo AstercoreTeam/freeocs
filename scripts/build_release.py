@@ -339,6 +339,7 @@ def build_release(args: argparse.Namespace) -> Path | None:
             output_dir=output_dir,
             bundle_platform_tools=not args.no_platform_tools,
             include_source=not args.onefile,
+            console=args.console,
         )
     finally:
         if staging is not None:
@@ -382,6 +383,11 @@ def main(argv: list[str] | None = None) -> int:
         help="输出目录（默认仓库 dist/；空间不足时可指向其他磁盘）",
     )
     parser.add_argument("--onefile", action="store_true", help="单文件模式（不推荐）")
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="带常驻控制台构建（日志直接打印到终端，子进程不再闪窗；自测推荐）",
+    )
     parser.add_argument("--no-clean", action="store_true", help="不清理 PyInstaller 缓存")
     parser.add_argument("--no-zip", action="store_true", help="不生成发布 zip")
     parser.add_argument("--skip-packages", action="store_true", help="跳过内置包构建")

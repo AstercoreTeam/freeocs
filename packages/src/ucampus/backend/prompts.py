@@ -266,7 +266,12 @@ _INLINE_NUMBERED = re.compile(r"(?:^|\s)\d{1,3}[.)、:：]\s*(.+?)(?=(?:\s+\d{1,
 
 def _clean_blank(value: str) -> str:
     text = str(value or "").strip().strip("\"'`“”")
-    text = _BLANK_PREFIX.sub("", text)
+    stripped = _BLANK_PREFIX.sub("", text)
+    # A blank whose answer *is* a number ("5" for "Room number 3)") would be
+    # eaten whole by the numbering prefix: "5" -> "".  Only strip when
+    # something is left over, otherwise keep the original value.
+    if stripped.strip():
+        text = stripped
     return text.strip().strip("\"'`“”")
 
 

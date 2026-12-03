@@ -12,25 +12,23 @@
     const state = (module && module.state) || {};
     const status = UI.packageStatusBadge(pkg);
     const platform = pkg.platform === "web" ? "网页" : (pkg.platform === "android" ? "手机" : "通用");
-    const missing = new Set(pkg.missing || []);
-    const capabilities = (pkg.requires || []).map((cap) =>
-      `<span class="badge ${missing.has(cap) ? "danger" : "success"}">${UI.escapeHtml(cap)}</span>`
-    ).join(" ");
+    const missing = pkg.missing || [];
     const icon = pkg.icon
       ? `<div class="module-icon" style="background:transparent;overflow:hidden;"><img src="${UI.escapeHtml(pkg.icon)}" alt="" style="width:100%;height:100%;object-fit:cover;"></div>`
       : `<div class="module-icon">${UI.escapeHtml((pkg.name || "?").slice(0, 1))}</div>`;
     const isRunning = Boolean(state.running);
+    const showStatusBadge = status.cls !== "success" && status.cls !== "primary";
     return `
-      <div class="card" data-package="${UI.escapeHtml(pkg.id)}">
+      <div class="card apps-module-card" data-package="${UI.escapeHtml(pkg.id)}">
         <div class="card-head">
           <div class="flex gap-14 items-center">
             ${icon}
-            <div>
+            <div class="apps-module-info">
               <div class="flex gap-8 items-center flex-wrap">
-                <strong>${UI.escapeHtml(pkg.name)}</strong>
+                <strong class="apps-module-name">${UI.escapeHtml(pkg.name)}</strong>
                 <span class="badge primary">${platform}</span>
-                <span class="badge ${status.cls}">${UI.escapeHtml(status.text)}</span>
                 ${isRunning ? '<span class="badge success">运行中</span>' : ""}
+                ${showStatusBadge ? `<span class="badge ${status.cls}">${UI.escapeHtml(status.text)}</span>` : ""}
               </div>
               <div class="list-sub">${UI.escapeHtml(pkg.description || "")}</div>
             </div>
@@ -40,13 +38,14 @@
             <span></span>
           </label>
         </div>
-        <div class="form-help">能力依赖：${capabilities || '<span class="muted">无</span>'}</div>
-        ${(pkg.missing || []).length ? `<div class="form-help" style="color:var(--danger)">缺少：${UI.escapeHtml(pkg.missing.join(", "))}</div>` : ""}
-        ${pkg.load_error ? `<div class="form-help" style="color:var(--danger)">${UI.escapeHtml(pkg.load_error)}</div>` : ""}
-        <div class="form-actions">
-          <button class="btn btn-primary btn-sm" data-open="${UI.escapeHtml(pkg.id)}" ${pkg.enabled && module && module.available ? "" : "disabled"}>打开</button>
-          <button class="btn btn-sm" data-open-settings="${UI.escapeHtml(pkg.id)}">设置</button>
-          <span class="text-sm muted">v${UI.escapeHtml(pkg.version)}${pkg.builtin ? " · 内置" : " · 外部"}</span>
+        ${missing.length ? `<div class="apps-alert">缺少依赖：${UI.escapeHtml(missing.join(", "))}</div>` : ""}
+        ${pkg.load_error ? `<div class="apps-alert">${UI.escapeHtml(pkg.load_error)}</div>` : ""}
+        <div class="apps-card-foot">
+          <div class="flex gap-8">
+            <button class="btn btn-primary btn-sm" data-open="${UI.escapeHtml(pkg.id)}" ${pkg.enabled && module && module.available ? "" : "disabled"}>打开</button>
+            <button class="btn btn-sm" data-open-settings="${UI.escapeHtml(pkg.id)}">设置</button>
+          </div>
+          <span class="text-sm muted">v${UI.escapeHtml(pkg.version)}${pkg.builtin ? " · 内置" : ""}</span>
         </div>
       </div>`;
   }
@@ -89,6 +88,8 @@
     };
   }
 
+  let activeTab = "modules";
+
   function render(root, data) {
     const modules = data.packages.filter((pkg) => pkg.type !== "plugin");
     const plugins = data.packages.filter((pkg) => pkg.type === "plugin");
@@ -97,43 +98,52 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">应用与插件</h1>
-          <p class="page-subtitle">应用模块接入具体学习平台；插件提供大模型、语音、OCR 等能力。</p>
+          <p class="page-subtitle">开启需要的学习平台模块，点击“打开”即可进入对应控制台。</p>
         </div>
         <div class="page-actions">
-          <button class="btn" id="apps-refresh">刷新</button>
-          <button class="btn" id="apps-install">安装包…</button>
+          <button class="btn btn-sm" id="apps-refresh">刷新</button>
+          <button class="btn btn-primary btn-sm" id="apps-install">安装包…</button>
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3 class="card-title">应用模块</h3>
-            <div class="card-subtitle">每个模块是一个独立 zip 包，声明所需能力。</div>
+      <div class="tabs" id="apps-tabs">
+        <button class="tab ${activeTab === "modules" ? "active" : ""}" data-tab="modules">学习模块 <span class="badge">${modules.length}</span></button>
+        <button class="tab ${activeTab === "plugins" ? "active" : ""}" data-tab="plugins">能力插件 <span class="badge">${plugins.length}</span></button>
+      </div>
+
+      <div class="tab-panel ${activeTab === "modules" ? "active" : ""}" data-panel="modules">
+        ${modules.length
+          ? `<div class="grid grid-2">${modules.map((pkg) => moduleCard(pkg, moduleMap.get(pkg.id))).join("")}</div>`
+          : `<div class="card">${UI.empty("尚未安装学习模块。点击右上角“安装包…”导入模块。", "▦")}</div>`}
+      </div>
+
+      <div class="tab-panel ${activeTab === "plugins" ? "active" : ""}" data-panel="plugins">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">能力插件</h3>
+              <div class="card-subtitle">为模块提供大模型、语音、OCR 等底层能力；一般无需手动调整。</div>
+            </div>
           </div>
-          <span class="badge">${modules.length} 个</span>
+          ${plugins.length ? `<div class="simple-list">${plugins.map(pluginRow).join("")}</div>` : UI.empty("尚未安装插件。", "◇")}
         </div>
-        ${modules.length ? `<div class="grid grid-2">${modules.map((pkg) => moduleCard(pkg, moduleMap.get(pkg.id))).join("")}</div>` : UI.empty("尚未安装应用模块。可安装 U校园 / 智慧树模块，或先安装一个包试用。", "▦")}
-      </div>
 
-      <div class="card mt-14">
-        <div class="card-head">
-          <div>
-            <h3 class="card-title">能力插件</h3>
-            <div class="card-subtitle">同一能力可以有多个提供者，在设置 → 能力绑定中切换。</div>
-          </div>
-          <span class="badge">${plugins.length} 个</span>
-        </div>
-        ${plugins.length ? `<div class="simple-list">${plugins.map(pluginRow).join("")}</div>` : UI.empty("尚未安装插件。", "◇")}
-      </div>
-
-      <div class="card mt-14">
-        <h3 class="card-title">安装说明</h3>
-        <p class="form-help">
-          从“安装包…”选择 <code>.focpkg</code> 或 <code>.zip</code>。安装前会校验 manifest、路径与依赖；
-          安装/更新后需要重启应用生效。安装第三方包等于允许它在你的电脑上执行代码，请只安装可信来源。
-        </p>
+        <details class="card apps-install-details mt-14">
+          <summary>第三方包安装说明（.focpkg / .zip）</summary>
+          <p class="form-help mt-8">
+            从右上角“安装包…”选择 <code>.focpkg</code> 或 <code>.zip</code>。安装前会校验 manifest、路径与依赖；
+            安装或更新后需要重启应用生效。请只安装可信来源的包。
+          </p>
+        </details>
       </div>`;
+
+    root.querySelectorAll("#apps-tabs .tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        activeTab = tab.dataset.tab;
+        root.querySelectorAll("#apps-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === activeTab));
+        root.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === activeTab));
+      });
+    });
 
     root.querySelectorAll("[data-enable]").forEach((input) => {
       input.addEventListener("change", async () => {
@@ -153,7 +163,7 @@
       button.addEventListener("click", () => App.navigate("module", { id: button.dataset.open }));
     });
     root.querySelectorAll("[data-open-settings], [data-plugin-settings]").forEach((button) => {
-      button.addEventListener("click", () => App.navigate("settings"));
+      button.addEventListener("click", () => App.navigate("settings", { section: button.dataset.openSettings || button.dataset.pluginSettings }));
     });
     root.querySelector("#apps-refresh").addEventListener("click", () => reload(root));
     root.querySelector("#apps-install").addEventListener("click", () => install(root));

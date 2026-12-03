@@ -144,25 +144,26 @@ def build_paths(
         )
 
     if sys.platform == "win32":
-        config = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / APP_NAME
         data = (
             Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
             / APP_NAME
         )
+        config = data / "config"
         cache = data / "cache"
+        public_extension_dir = data / "extensions"
     elif sys.platform == "darwin":
         base = Path.home() / "Library"
         config = base / "Application Support" / APP_NAME
         data = base / "Application Support" / APP_NAME
         cache = base / "Caches" / APP_NAME
+        # Keep the extension outside XDG hidden directories: snap-packaged Firefox
+        # cannot read hidden paths such as ~/.local/share via its home interface.
+        public_extension_dir = Path.home() / "llmFWL" / "extensions"
     else:
         config = _xdg("XDG_CONFIG_HOME", ".config") / APP_NAME
         data = _xdg("XDG_DATA_HOME", ".local/share") / APP_NAME
         cache = _xdg("XDG_CACHE_HOME", ".cache") / APP_NAME
-
-    # Keep the extension outside XDG hidden directories: snap-packaged Firefox
-    # cannot read hidden paths such as ~/.local/share via its home interface.
-    public_extension_dir = Path.home() / "llmFWL" / "extensions"
+        public_extension_dir = Path.home() / "llmFWL" / "extensions"
 
     return AppPaths(
         repo=root,

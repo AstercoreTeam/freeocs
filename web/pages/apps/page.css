@@ -5,4 +5,45 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-/* apps page uses shared card/grid styles */
+.apps-module-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.apps-module-card .card-head {
+  margin-bottom: 0;
+}
+
+.apps-module-info {
+  min-width: 0;
+}
+
+.apps-module-name {
+  font-size: 15px;
+}
+
+.apps-alert {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.apps-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.apps-install-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-soft);
+}

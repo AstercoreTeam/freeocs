@@ -13,15 +13,18 @@
   <title>llmFWL - 学习助手</title>
   <link rel="icon" type="image/x-icon" href="favicon.ico">
   <link rel="stylesheet" href="vendor/layui/css/layui.css">
-  <link rel="stylesheet" href="css/theme.css?v=20261202-7">
-  <link rel="stylesheet" href="css/app.css?v=20261202-7">
-  <link rel="stylesheet" href="css/onboarding.css?v=20261202-7">
+  <link rel="stylesheet" href="css/theme.css?v=20261203-4">
+  <link rel="stylesheet" href="css/app.css?v=20261203-4">
+  <link rel="stylesheet" href="css/onboarding.css?v=20261203-4">
 </head>
 <body>
-<div class="focs-app">
-  <header class="focs-header">
+<div class="focs-app" id="focs-app">
+  <header class="focs-header" id="focs-header">
     <div class="focs-brand">
-      <img class="focs-logo" src="assets/logo.png" width="34" height="34" alt="llmFWL">
+      <button class="btn btn-ghost btn-icon" id="btn-toggle-nav" type="button" title="收起/展开侧边栏 (Ctrl+B)" aria-label="收起或展开侧边栏">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+      </button>
+      <img class="focs-logo" src="assets/logo.png" width="30" height="30" alt="llmFWL">
       <div class="focs-brand-text">
         <strong>llmFWL</strong>
         <small>老实刷课，很枯燥吧</small>
@@ -31,11 +34,38 @@
     <div class="focs-status" id="global-status" aria-label="全局状态"></div>
 
     <div class="focs-actions">
-      <button class="btn btn-ghost btn-sm" id="btn-theme" title="切换主题">深色</button>
-      <button class="btn btn-ghost btn-sm" id="btn-settings" title="设置">设置</button>
-      <button class="btn btn-ghost btn-sm" id="btn-about" title="关于">关于</button>
+      <button class="btn btn-ghost btn-sm" id="btn-theme" title="切换主题">
+        <span class="btn-svg" aria-hidden="true"></span>
+        <span class="btn-label">深色</span>
+      </button>
+      <button class="btn btn-ghost btn-sm" id="btn-settings" title="设置">
+        <span class="btn-svg" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        </span>
+        <span class="btn-label">设置</span>
+      </button>
+      <button class="btn btn-ghost btn-sm" id="btn-about" title="关于">
+        <span class="btn-svg" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        </span>
+        <span class="btn-label">关于</span>
+      </button>
+      <button class="btn btn-ghost btn-icon" id="btn-toggle-header" type="button" title="隐藏顶栏（专注模式）" aria-label="隐藏顶栏">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
+      </button>
     </div>
   </header>
+
+  <div class="shell-restore-bar" id="shell-restore-bar" hidden>
+    <button class="btn btn-sm" id="btn-restore-nav" type="button" title="切换侧边栏">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+      <span>侧边栏</span>
+    </button>
+    <button class="btn btn-sm" id="btn-restore-header" type="button" title="显示顶栏">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+      <span>显示顶栏</span>
+    </button>
+  </div>
 
   <div class="focs-body">
     <nav class="focs-nav" id="focs-nav" aria-label="主导航"></nav>
@@ -117,10 +147,10 @@
 
 <script src="vendor/layui/layui.js?v=20261117-6"></script>
 <script src="js/api.js?v=20261125-1"></script>
-<script src="js/components.js?v=20261125-1"></script>
-<script src="js/settings.js?v=20261125-1"></script>
+<script src="js/components.js?v=20261203-1"></script>
+<script src="js/settings.js?v=20261203-2"></script>
 <script src="js/module.js?v=20261125-1"></script>
 <script src="js/onboarding.js?v=20261202-3"></script>
-<script src="js/app.js?v=20261202-10"></script>
+<script src="js/app.js?v=20261203-3"></script>
 </body>
 </html>

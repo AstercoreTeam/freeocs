@@ -24,13 +24,19 @@
   };
 
   const NAV_ICONS = {
-    home: "⌂",
-    apps: "▦",
-    models: "↓",
-    guide: "?",
-    settings: "⚙",
-    logs: "≣",
-    "ai-calls": "◈",
+    home: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>',
+    apps: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+    models: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="m12 12 8-4.5"/><path d="M12 12v9"/><path d="M12 12 4 7.5"/></svg>',
+    guide: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>',
+    settings: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
+    logs: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>',
+    "ai-calls": '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M5 19l1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></svg>',
+  };
+
+  const THEME_ICONS = {
+    light: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    dark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+    system: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>',
   };
 
   function t(key, fallback) {
@@ -42,7 +48,15 @@
     document.documentElement.dataset.theme = value;
     const button = document.getElementById("btn-theme");
     if (button) {
-      button.textContent = value === "dark" ? "浅色" : (value === "system" ? "跟随系统" : "深色");
+      const labelText = value === "dark" ? "浅色" : (value === "system" ? "跟随系统" : "深色");
+      const label = button.querySelector(".btn-label");
+      const icon = button.querySelector(".btn-svg");
+      if (icon) icon.innerHTML = THEME_ICONS[value] || THEME_ICONS.light;
+      if (label) {
+        label.textContent = labelText;
+      } else {
+        button.textContent = labelText;
+      }
     }
   }
 
@@ -53,7 +67,8 @@
       const el = document.createElement("div");
       el.className = "nav-item";
       el.dataset.page = item.id;
-      el.innerHTML = `<span class="nav-icon">${NAV_ICONS[item.id] || "•"}</span><span class="nav-text">${UI.escapeHtml(item.title)}</span>`;
+      el.title = item.title || "";
+      el.innerHTML = `<span class="nav-icon" aria-hidden="true">${NAV_ICONS[item.id] || "•"}</span><span class="nav-text">${UI.escapeHtml(item.title)}</span>`;
       el.addEventListener("click", () => navigate(item.id));
       nav.appendChild(el);
     });
@@ -106,7 +121,68 @@
     }
   }
 
+  const SHELL_KEYS = {
+    nav: "freeocs.ui.navCollapsed",
+    header: "freeocs.ui.headerHidden",
+  };
+  let headerBound = false;
+
+  function readShellFlag(key) {
+    try { return window.localStorage.getItem(key) === "1"; }
+    catch (_) { return false; }
+  }
+
+  function writeShellFlag(key, value) {
+    try { window.localStorage.setItem(key, value ? "1" : "0"); }
+    catch (_) { /* ignore storage errors */ }
+  }
+
+  function applyShellVisibility() {
+    const app = document.getElementById("focs-app");
+    const restoreBar = document.getElementById("shell-restore-bar");
+    const navBtn = document.getElementById("btn-toggle-nav");
+    if (!app) return;
+    const navCollapsed = readShellFlag(SHELL_KEYS.nav);
+    const headerHidden = readShellFlag(SHELL_KEYS.header);
+    app.dataset.navCollapsed = navCollapsed ? "true" : "false";
+    app.dataset.headerHidden = headerHidden ? "true" : "false";
+    if (restoreBar) restoreBar.hidden = !headerHidden;
+    if (navBtn) {
+      navBtn.setAttribute("aria-pressed", navCollapsed ? "true" : "false");
+      navBtn.title = navCollapsed ? "展开侧边栏 (Ctrl+B)" : "收起侧边栏 (Ctrl+B)";
+    }
+  }
+
+  function toggleNav() {
+    writeShellFlag(SHELL_KEYS.nav, !readShellFlag(SHELL_KEYS.nav));
+    applyShellVisibility();
+  }
+
+  function toggleHeader() {
+    writeShellFlag(SHELL_KEYS.header, !readShellFlag(SHELL_KEYS.header));
+    applyShellVisibility();
+  }
+
   function bindHeader() {
+    applyShellVisibility();
+    if (headerBound) return;
+    headerBound = true;
+    const toggleNavBtn = document.getElementById("btn-toggle-nav");
+    const toggleHeaderBtn = document.getElementById("btn-toggle-header");
+    const restoreNavBtn = document.getElementById("btn-restore-nav");
+    const restoreHeaderBtn = document.getElementById("btn-restore-header");
+    if (toggleNavBtn) toggleNavBtn.addEventListener("click", toggleNav);
+    if (toggleHeaderBtn) toggleHeaderBtn.addEventListener("click", toggleHeader);
+    if (restoreNavBtn) restoreNavBtn.addEventListener("click", toggleNav);
+    if (restoreHeaderBtn) restoreHeaderBtn.addEventListener("click", toggleHeader);
+    document.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
+        const tag = (event.target && event.target.tagName) || "";
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+        event.preventDefault();
+        toggleNav();
+      }
+    });
     document.getElementById("btn-settings").addEventListener("click", () => navigate("settings"));
     document.getElementById("btn-theme").addEventListener("click", async () => {
       const current = document.documentElement.dataset.theme;
@@ -123,6 +199,8 @@
       const info = (state.bootstrap && state.bootstrap.app) || {};
       await UI.modal({
         title: "关于 llmFWL",
+        subtitle: "老实刷课，很枯燥吧",
+        image: "assets/onboarding-hero.jpg",
         message: `版本：${info.version || "?"}\n平台：${info.platform || "?"}\nPython：${info.python || "?"}\n数据目录：${info.data_dir || "?"}\n设置目录：${info.config_dir || "?"}\n\nCopyright 2026 AstercoreTeam\n作者：\nqincnd <qincnd@qq.com>\nXueZicheng <xuezicheng842@outlook.com>\n\n许可：GNU Affero General Public License v3.0 only\nhttps://spdx.org/licenses/AGPL-3.0-only.html\n\n本地优先 · 插件化`,
         confirmText: "知道了",
         cancelText: "关闭",
@@ -167,7 +245,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261202-7";
+      const assetVersion = "20261203-4";
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });
@@ -204,7 +282,7 @@
     if (parts[0] === "settings" && parts[1]) {
       return { id: "settings", params: { section: decodeURIComponent(parts[1]) } };
     }
-    const known = ["home", "apps", "models", "guide", "settings", "logs"];
+    const known = ["home", "apps", "models", "guide", "settings", "logs", "ai-calls"];
     if (known.includes(parts[0])) return { id: parts[0], params: {} };
     return null;
   }

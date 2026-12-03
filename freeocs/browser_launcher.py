@@ -112,11 +112,16 @@ def find_browsers(
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         candidates.append(Path(meipass) / "tools" / "chromium")
+        candidates.append(Path(meipass) / "chromium")
     candidates.extend(
         [
             Path(sys.executable).resolve().parent / "tools" / "chromium",
+            Path(sys.executable).resolve().parent / "chromium",
             app_root() / "tools" / "chromium",
+            app_root() / "_internal" / "chromium",
+            app_root() / "chromium",
             Path.cwd() / "tools" / "chromium",
+            Path.cwd() / "chromium",
         ]
     )
     for directory in candidates:

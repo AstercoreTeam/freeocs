@@ -460,6 +460,15 @@ class UcampusModule(Module):
         question_type = str(payload.get("question_type", "choice") or "choice")
         blank_count = int(payload.get("blank_count", 0) or 0)
         context = str(payload.get("context", "") or "")
+        # "直接生成"：面板上勾选后，允许模型跳过缺失的视频/材料上下文直接作答，
+        # 而不是返回 {"error": "..."} 让整页停下。
+        direct = bool(payload.get("direct"))
+        if direct:
+            context = (
+                f"{context}\n\n[直接生成] 用户已确认可以跳过缺失的视频/材料上下文。"
+                "请基于题目文字和常识直接给出最可能的答案；"
+                "不要输出 error，不要以“缺少上下文/无法确定”为由拒绝，也不要要求补充材料。"
+            ).strip()
         prompt = build_prompt(
             {
                 "question": question,
@@ -472,7 +481,7 @@ class UcampusModule(Module):
         llm = self.ctx.require("llm.chat")
         timeout = float(self.ctx.settings.get("answer_timeout", 300) or 300)
 
-        def ask(user_prompt: str) -> tuple[str, str, str]:
+        def ask(user_prompt: str, *, force: bool = False) -> tuple[str, str, str]:
             # Reasoning models can spend the whole default 2048-token budget on
             # reasoning for a 20-blank classification task, leaving content
             # empty.  Give fill-in requests enough room for reasoning + answer.
@@ -491,12 +500,36 @@ class UcampusModule(Module):
             )
             text = str((reply.message or {}).get("content") or "")
             ai_error = parse_error(text)
+            if ai_error and force:
+                # 直接生成模式下给模型第二次机会：明确禁止返回 error。
+                reply = llm.chat(
+                    [
+                        {
+                            "role": "system",
+                            "content": (
+                                "你是英语学习助手。用户已授权跳过缺失的上下文，"
+                                "直接给出最可能的答案。"
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{user_prompt}\n\n再次强调：不要返回 error，"
+                                "不要要求补充材料或视频内容；"
+                                "请直接给出你认为最可能的答案，并严格按题目要求的格式输出。"
+                            ),
+                        },
+                    ],
+                    **kwargs,
+                )
+                text = str((reply.message or {}).get("content") or "")
+                ai_error = parse_error(text)
             if ai_error:
                 raise ModuleError(f"AI 缺少上下文，拒绝猜测：{ai_error}")
             parsed, note = parse_answer(text, question_type, blank_count)
             return parsed, note, text
 
-        answer, explanation, raw = ask(prompt)
+        answer, explanation, raw = ask(prompt, force=direct)
         if self._needs_answer_retry(answer, question_type, blank_count):
             strict_note = (
                 f"上一次输出不符合要求。页面恰好有 {blank_count} 个空，"
@@ -513,7 +546,7 @@ class UcampusModule(Module):
                     "context": f"{context}\n\n{strict_note}".strip(),
                 }
             )
-            answer, explanation, raw = ask(retry_prompt)
+            answer, explanation, raw = ask(retry_prompt, force=direct)
             if self._needs_answer_retry(answer, question_type, blank_count):
                 if question_type in _BLANK_ANSWER_TYPES and blank_count > 0:
                     got = len([line for line in answer.splitlines() if line.strip()])

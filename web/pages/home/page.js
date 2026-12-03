@@ -103,99 +103,116 @@
         </div>
       </div>
 
-      <section class="card home-section">
-        <div class="home-section-head">
-          <div>
-            <h2 class="card-title">1. 选择要执行的网页</h2>
-            <p class="card-subtitle">选择后展开常用配置；模块专属设置和详细日志在对应的控制台窗口。</p>
-          </div>
-        </div>
-        <div class="home-site-grid" id="home-site-grid"></div>
-      </section>
+      <div class="home-workbench">
+        <div class="home-col-main">
+          <section class="card home-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">选择要执行的网页</h2>
+                <p class="card-subtitle">选择后在下方展开操作与常用配置；双击卡片可直接打开控制台。</p>
+              </div>
+            </div>
+            <div class="home-site-grid" id="home-site-grid"></div>
+          </section>
 
-      <section class="card home-section">
-        <div class="home-section-head">
-          <div>
-            <h2 class="card-title">2. 模块任务</h2>
-            <p class="card-subtitle">多个模块可以同时运行；每个模块都能单独打开控制台窗口。</p>
-          </div>
-          <button class="btn btn-sm" data-action="refresh-tasks">刷新状态</button>
-        </div>
-        <div class="home-task-list" data-role="module-tasks"></div>
-      </section>
+          <div id="home-flow" class="home-flow-stack"></div>
 
-      <div id="home-flow"></div>
+          <section class="card home-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">模块任务</h2>
+                <p class="card-subtitle">多个模块可同时运行；每个模块都能单独打开控制台窗口。</p>
+              </div>
+              <button class="btn btn-sm" data-action="refresh-tasks">刷新状态</button>
+            </div>
+            <div class="home-task-list" data-role="module-tasks"></div>
+          </section>
 
-      <section class="card home-section home-model-config">
-        <div class="home-section-head">
-          <div>
-            <h2 class="card-title">模型配置</h2>
-            <p class="card-subtitle">云端 API 与本地 Ollama 共用 llmFWL 的模型接口。</p>
-          </div>
-          <button class="btn btn-sm" data-action="llm-models">下载本地模型</button>
+          <section class="card home-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">全局运行日志</h2>
+                <p class="card-subtitle">实时聚合各模块与系统事件。</p>
+              </div>
+              <button class="btn btn-sm" data-action="logs">查看全部</button>
+            </div>
+            <ol class="home-log-list" data-role="logs" aria-live="polite"></ol>
+          </section>
         </div>
-        <div class="home-model-grid">
-          <div class="form-group">
-            <label class="form-label" for="home-llm-mode">连接方式</label>
-            <select class="input" id="home-llm-mode">
-              <option value="cloud">云端大模型</option>
-              <option value="ollama">本地 Ollama</option>
-            </select>
-          </div>
-          <div class="form-group" data-role="api-key-group">
-            <label class="form-label" for="home-llm-key">API Key</label>
-            <input class="input" id="home-llm-key" type="password" autocomplete="new-password" />
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="home-llm-url">API 地址</label>
-            <input class="input" id="home-llm-url" type="url" autocomplete="url" />
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="home-llm-model">模型名称</label>
-            <input class="input" id="home-llm-model" type="text" />
-          </div>
-          <div class="form-group home-thinking-group">
-            <label class="form-label">深度思考</label>
-            <label class="form-inline">
-              <input type="checkbox" id="home-llm-thinking" />
-              开启深度思考
-            </label>
-            <span class="form-help">DeepSeek 思考模式；默认关闭，会产生 reasoning token 并增加耗时。</span>
-          </div>
-        </div>
-        <p class="form-help" data-role="model-help"></p>
-        <div class="home-model-actions">
-          <button class="btn btn-primary" data-action="save-model">保存配置</button>
-          <button class="btn" data-action="test-model">保存并测试连接</button>
-        </div>
-      </section>
 
-      <section class="card home-section home-usage-section">
-        <div class="home-section-head">
-          <div>
-            <h2 class="card-title">Token 消耗</h2>
-            <p class="card-subtitle">按模型返回的 usage 统计；单价与限额在设置中调整。</p>
-          </div>
-          <button class="btn btn-sm" data-action="usage-settings">设置单价/限额</button>
-        </div>
-        <div data-role="usage"></div>
-      </section>
+        <aside class="home-col-side">
+          <section class="card home-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">当前状态</h2>
+                <p class="card-subtitle">模块、扩展与大模型连接概览。</p>
+              </div>
+              <button class="btn btn-sm" data-action="refresh">刷新</button>
+            </div>
+            <div data-role="status"></div>
+          </section>
 
-      <div class="home-bottom-grid">
-        <section class="card home-section">
-          <div class="home-section-head">
-            <h2 class="card-title">当前状态</h2>
-            <button class="btn btn-sm" data-action="refresh">刷新</button>
-          </div>
-          <div data-role="status"></div>
-        </section>
-        <section class="card home-section">
-          <div class="home-section-head">
-            <h2 class="card-title">全局运行日志</h2>
-            <button class="btn btn-sm" data-action="logs">查看全部</button>
-          </div>
-          <ol class="home-log-list" data-role="logs" aria-live="polite"></ol>
-        </section>
+          <section class="card home-section home-usage-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">Token 消耗</h2>
+                <p class="card-subtitle">按模型 usage 统计；单价与限额在设置中调整。</p>
+              </div>
+              <button class="btn btn-sm" data-action="usage-settings">单价/限额</button>
+            </div>
+            <div data-role="usage"></div>
+          </section>
+
+          <section class="card home-section home-model-config">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">模型配置</h2>
+                <p class="card-subtitle">云端 API 与本地 Ollama 共用接口。</p>
+              </div>
+              <div class="flex gap-8">
+                <button class="btn btn-sm" data-action="toggle-model-edit">修改</button>
+                <button class="btn btn-sm" data-action="llm-models">本地模型</button>
+              </div>
+            </div>
+            <div class="home-model-summary" data-role="model-summary"></div>
+            <div class="home-model-body" data-role="model-body">
+              <div class="home-model-grid">
+                <div class="form-group">
+                  <label class="form-label" for="home-llm-mode">连接方式</label>
+                  <select class="input" id="home-llm-mode">
+                    <option value="cloud">云端大模型</option>
+                    <option value="ollama">本地 Ollama</option>
+                  </select>
+                </div>
+                <div class="form-group" data-role="api-key-group">
+                  <label class="form-label" for="home-llm-key">API Key</label>
+                  <input class="input" id="home-llm-key" type="password" autocomplete="new-password" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="home-llm-url">API 地址</label>
+                  <input class="input" id="home-llm-url" type="url" autocomplete="url" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="home-llm-model">模型名称</label>
+                  <input class="input" id="home-llm-model" type="text" />
+                </div>
+                <div class="form-group home-thinking-group">
+                  <label class="form-label">深度思考</label>
+                  <label class="form-inline">
+                    <input type="checkbox" id="home-llm-thinking" />
+                    开启深度思考
+                  </label>
+                  <span class="form-help">DeepSeek 思考模式；默认关闭，会产生 reasoning token 并增加耗时。</span>
+                </div>
+              </div>
+              <p class="form-help" data-role="model-help"></p>
+              <div class="home-model-actions">
+                <button class="btn btn-primary" data-action="save-model">保存配置</button>
+                <button class="btn" data-action="test-model">保存并测试连接</button>
+              </div>
+            </div>
+          </section>
+        </aside>
       </div>`;
 
     const siteGrid = target.querySelector("#home-site-grid");
@@ -669,7 +686,7 @@
         <section class="card home-section">
           <div class="home-flow-head">
             <div>
-              <h2 class="card-title">3. ${UI.escapeHtml(site.name)} 操作</h2>
+              <h2 class="card-title">${UI.escapeHtml(site.name)} 操作</h2>
               <p class="card-subtitle">${UI.escapeHtml((module && module.description) || site.description || "")}</p>
             </div>
             <div class="home-flow-actions">
@@ -875,13 +892,42 @@
       const modelHelp = target.querySelector('[data-role="model-help"]');
       const saveButton = target.querySelector('[data-action="save-model"]');
       const testButton = target.querySelector('[data-action="test-model"]');
+      const modelSummary = target.querySelector('[data-role="model-summary"]');
+      const modelBody = target.querySelector('[data-role="model-body"]');
+      const toggleEditButton = target.querySelector('[data-action="toggle-model-edit"]');
+
+      let modelExpanded = !(home.llm && home.llm.configured);
+
+      function renderModelCollapse() {
+        const curLlm = home.llm || {};
+        const isConfigured = Boolean(curLlm.configured);
+        const modeLabel = (modeInput.value === "ollama") ? "本地 Ollama" : "云端大模型";
+        const modelName = modelInput.value.trim() || curLlm.model || "未选择模型";
+        if (modelBody) modelBody.hidden = !modelExpanded;
+        if (toggleEditButton) {
+          toggleEditButton.textContent = modelExpanded ? "收起" : "修改";
+        }
+        if (modelSummary) {
+          modelSummary.hidden = modelExpanded;
+          modelSummary.innerHTML = `
+            <span class="dot ${isConfigured ? "ok" : "warn"}"></span>
+            <span class="home-model-summary-text">${UI.escapeHtml(modeLabel)} · <strong>${UI.escapeHtml(modelName)}</strong></span>`;
+        }
+      }
+
+      if (toggleEditButton) {
+        toggleEditButton.addEventListener("click", () => {
+          modelExpanded = !modelExpanded;
+          renderModelCollapse();
+        });
+      }
 
       function renderMode() {
         const ollama = modeInput.value === "ollama";
         keyGroup.hidden = ollama;
         keyInput.placeholder = hasKey ? "已配置；留空可保留现有 Key" : "云端服务 API Key";
         modelHelp.textContent = ollama
-          ? `请先启动 Ollama。推荐模型：${OLLAMA_MODEL}；点击“下载本地模型”可拉取。`
+          ? `请先启动 Ollama。推荐模型：${OLLAMA_MODEL}；点击“本地模型”可拉取。`
           : "填写云端 OpenAI 兼容 API 地址、模型名称和 API Key。";
       }
 
@@ -890,6 +936,7 @@
       modelInput.value = profiles[currentMode].model;
       thinkingInput.checked = llm.deep_thinking === true;
       renderMode();
+      renderModelCollapse();
 
       modeInput.addEventListener("change", () => {
         profiles[activeMode] = { baseUrl: urlInput.value, model: modelInput.value };
