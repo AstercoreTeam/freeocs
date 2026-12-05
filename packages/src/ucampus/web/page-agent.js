@@ -3676,8 +3676,10 @@
     if (!media) return null;
     if (!pageWindow.__ucaMicPatched) {
       const original = media.getUserMedia?.bind(media);
-      media.getUserMedia = async (constraints) =>
-        pageWindow.__ucaDubbingStream || original(constraints);
+      media.getUserMedia = async (constraints) => {
+        pageWindow.__ucaMicCalls = (pageWindow.__ucaMicCalls || 0) + 1;
+        return pageWindow.__ucaDubbingStream || original(constraints);
+      };
       pageWindow.__ucaMicPatched = true;
     }
     // 角色扮演组件会先查麦克风权限；权限状态不是 granted 时录音按钮会一直
@@ -4310,6 +4312,9 @@
         const node = context.createBufferSource();
         node.buffer = buffer;
         node.connect(destination);
+        // 同时从扬声器放出来：如果页面没使用注入的流（而是真实麦克风），
+        // 声音也能被麦克风采到。
+        try { node.connect(context.destination); } catch (error) { /* ignore */ }
         node.start();
         return true;
       } catch (error) {
@@ -4363,8 +4368,14 @@
       await wait(200);
     }
     await wait(3000);
+    updateRunLog(
+      `角色扮演：音频上下文 ${context.state}，页面请求麦克风 ` +
+      `${pageWindow.__ucaMicCalls || 0} 次`,
+      "info"
+    );
     try { await context.close(); } catch (error) { /* ignore */ }
     pageWindow.__ucaDubbingStream = null;
+    pageWindow.__ucaMicCalls = 0;
 
     const readScores = () => {
       const rowScores = [...doc.querySelectorAll(".role-play-quiz .list-item-review .score")]
