@@ -58,6 +58,8 @@ packages/src/chaoxing/
 - 视频弹题容器为 `.ans-videoquiz`，选项为 `li.ans-videoquiz-opt`，内部是 `input[type=radio|checkbox]`，文本形如 `A、1260`。
 - 提交按钮为 `a.ans-videoquiz-submit`（`#videoquiz-submitting`），初始 `display:none`，选中选项后才显示。
 - 提交后可能出现“继续学习”按钮；Agent 会优先点它再恢复播放。
+- **仅自动播放视频**：设置项 `video_only` 开启后，只播放视频，跳过章节测验/作业/考试（不答题、不自动提交）；视频弹题仍会处理，否则视频会卡住。
+- **不重复播放已完成视频**：播放前检查 `video.ended` / 接近结尾 / 播放器上的“已看完·已完成”，并在 `localStorage.foc-cx-played-videos` 记录本机完整播放过的视频地址；命中任一条件直接跳过，换任务点或重启应用后也不会重播。
 
 ### 鼠标离开检测
 

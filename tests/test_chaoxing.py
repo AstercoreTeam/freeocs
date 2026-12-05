@@ -430,3 +430,26 @@ def test_chaoxing_read_question_rejects_bad_image(tmp_path: Path, monkeypatch) -
     finally:
         host.close()
         manager.close()
+
+
+def test_chaoxing_video_only_and_no_replay() -> None:
+    import json
+
+    manifest = json.loads(
+        (Path(__file__).resolve().parent.parent / "packages/src/chaoxing/manifest.json")
+        .read_text(encoding="utf-8")
+    )
+    keys = {field["key"]: field for section in manifest["settings"] for field in section["fields"]}
+    assert keys["video_only"]["type"] == "boolean"
+    assert keys["video_only"]["default"] is False
+
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "CFG.videoOnly = settings.video_only === true" in agent
+    assert "仅自动播放视频：跳过本页题目" in agent
+    assert "仅自动播放视频：跳过题目页" in agent
+    assert "function videoAlreadyDone(video)" in agent
+    assert "function markVideoPlayed(video)" in agent
+    assert "foc-cx-played-videos" in agent
+    assert "视频已完成，跳过重复播放" in agent

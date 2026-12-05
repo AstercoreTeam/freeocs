@@ -20,6 +20,7 @@
     muteVideo: true,
     keepMouseActive: true,
     playbackRate: 1,
+    videoOnly: false,
     keepPlaybackRate: true,
     autoNextChapter: true,
     autoSubmit: false,
@@ -625,13 +626,89 @@
     for (const doc of allDocs()) {
       const videos = [...doc.querySelectorAll('video')];
       for (const video of videos) {
-        if (exclude && exclude.has(video) && video.ended) continue;
+        if (exclude && exclude.has(video)) continue;
         if (!rendered(video)) continue;
         if (video.readyState === 0 && !video.currentSrc && !video.src) continue;
         return video;
       }
     }
     return null;
+  }
+
+  const PLAYED_VIDEO_KEY = 'foc-cx-played-videos';
+
+  function videoStorage() {
+    try {
+      return window.top.localStorage;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function videoKey(video) {
+    if (!video) return '';
+    try {
+      const source = video.querySelector('source');
+      return String(
+        video.currentSrc || video.src || source?.getAttribute('src') || ''
+      ).slice(0, 1000);
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function playedVideoMap() {
+    const store = videoStorage();
+    if (!store) return {};
+    try {
+      const raw = store.getItem(PLAYED_VIDEO_KEY);
+      const data = raw ? JSON.parse(raw) : {};
+      return data && typeof data === 'object' ? data : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function markVideoPlayed(video) {
+    const key = videoKey(video);
+    const store = videoStorage();
+    if (!key || !store) return;
+    try {
+      const data = playedVideoMap();
+      data[key] = Date.now();
+      const trimmed = Object.fromEntries(
+        Object.entries(data).sort((left, right) => right[1] - left[1]).slice(0, 300)
+      );
+      store.setItem(PLAYED_VIDEO_KEY, JSON.stringify(trimmed));
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  function videoAlreadyDone(video) {
+    if (!video) return true;
+    try {
+      if (video.ended) return true;
+      if (Number.isFinite(video.duration) && video.duration > 0 &&
+        video.currentTime >= video.duration - 1) return true;
+    } catch (error) {
+      /* ignore */
+    }
+    // 播放器或任务卡片上的“已看完/已完成”标记。
+    try {
+      let host = video.parentElement;
+      for (let depth = 0; host && depth < 4; depth += 1) {
+        const cls = String(host.className || '');
+        if (/video|card|task|job/i.test(cls)) break;
+        host = host.parentElement;
+      }
+      const text = textOf(host || video.parentElement);
+      if (/已看完|已学完|视频已完成|看完了/.test(text)) return true;
+    } catch (error) {
+      /* ignore */
+    }
+    const key = videoKey(video);
+    return Boolean(key && playedVideoMap()[key]);
   }
 
   function findPopup() {
@@ -1677,6 +1754,19 @@
         continue;
       }
       if (questionRoots().length) {
+        if (CFG.videoOnly) {
+          log('仅自动播放视频：跳过本页题目');
+          setStatus('仅播放视频：跳过题目');
+          const skippedKey = quizPageKey();
+          if (skippedKey) handledQuizzes.add(skippedKey);
+          if (CFG.autoNextChapter && (await advanceNextSection())) {
+            lastNext = null;
+            sameNext = 0;
+            continue;
+          }
+          reportEvent('finished', { message: '仅播放视频：题目已跳过，等待手动进入下一节' });
+          return true;
+        }
         const key = quizPageKey();
         if (key && !handledQuizzes.has(key)) {
           log('检测到章节内题目');
@@ -1718,9 +1808,16 @@
       }
       const video = findVideo(played);
       if (video && CFG.playVideo) {
-        if (!(await playVideoToEnd(video))) return false;
-        played.add(video);
-        await sleep(1200);
+        if (videoAlreadyDone(video)) {
+          log('视频已完成，跳过重复播放');
+          played.add(video);
+          await sleep(600);
+        } else {
+          if (!(await playVideoToEnd(video))) return false;
+          played.add(video);
+          markVideoPlayed(video);
+          await sleep(1200);
+        }
       }
       const next = nextTaskControl();
       if (next) {
@@ -1788,9 +1885,16 @@
         } else {
           const video = findVideo();
           if (!video) log('当前视频页未找到 video 元素', true);
-          else await playVideoToEnd(video);
+          else if (videoAlreadyDone(video)) log('视频已完成，跳过重复播放');
+          else if (await playVideoToEnd(video)) markVideoPlayed(video);
         }
       } else if (S.mode === 'quiz') {
+        if (CFG.videoOnly) {
+          log('仅自动播放视频：跳过题目页', true);
+          setStatus('仅播放视频：跳过题目页');
+          reportEvent('finished', { message: '仅播放视频，题目页已跳过' });
+          return;
+        }
         const outcome = await solveQuiz();
         if (outcome === 'submitted') {
           reportEvent('finished', { message: '已自动提交' });
@@ -1856,6 +1960,7 @@
   function applySettings(settings) {
     if (!settings || typeof settings !== 'object') return;
     CFG.playVideo = settings.play_video !== false;
+    CFG.videoOnly = settings.video_only === true;
     CFG.muteVideo = settings.mute_video !== false;
     CFG.keepMouseActive = settings.keep_mouse_active !== false;
     CFG.keepPlaybackRate = settings.keep_playback_rate !== false;

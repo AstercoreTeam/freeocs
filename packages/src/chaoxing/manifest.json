@@ -65,6 +65,13 @@
           "help": "播放到自然结束；遇到视频弹题会先尝试作答。"
         },
         {
+          "key": "video_only",
+          "type": "boolean",
+          "label": "仅自动播放视频",
+          "default": false,
+          "help": "开启后只播放课程视频并跳过章节测验、作业和考试，不答题、不自动提交。"
+        },
+        {
           "key": "mute_video",
           "type": "boolean",
           "label": "播放时静音",
