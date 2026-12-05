@@ -4457,6 +4457,7 @@
     // 变成启用、当前行带 active，此时立刻播该句预合成音频，再点一次麦克风结束本句。
     let nextIndex = 0;
     let stopping = false;
+    let timeoutRetries = 0;
     const deadline = Date.now() + 300000;
     while (nextIndex < buffers.length && Date.now() < deadline && automationRunning) {
       if (dismissRecordTimeout()) {
@@ -4466,10 +4467,32 @@
         await wait(1500);
         continue;
       }
-      const nativeDialog = String(globalThis.__freeocs_ucampus_last_dialog || "");
-      if (/启动录音超时|录音超时|请检查麦克风/.test(nativeDialog)) {
+      const dialogTexts = [String(globalThis.__freeocs_ucampus_last_dialog || "")];
+      for (const doc of pageDocuments()) {
+        try {
+          const value = doc.defaultView?.__freeocsLastDialog;
+          if (value) dialogTexts.push(String(value));
+        } catch (error) {
+          // 跨域 iframe 读不到就跳过。
+        }
+      }
+      if (dialogTexts.some((item) => /启动录音超时|录音超时|请检查麦克风/.test(item))) {
         globalThis.__freeocs_ucampus_last_dialog = "";
-        updateRunLog("角色扮演：弹出“启动录音超时”，关闭后重试", "warn");
+        for (const doc of pageDocuments()) {
+          try {
+            if (doc.defaultView) doc.defaultView.__freeocsLastDialog = "";
+          } catch (error) {
+            // Ignore.
+          }
+        }
+        timeoutRetries += 1;
+        if (timeoutRetries > 2) {
+          throw new Error("角色扮演连续出现“启动录音超时”，已停止以免反复点击");
+        }
+        updateRunLog(
+          `角色扮演：弹出“启动录音超时”，关闭后重试（第 ${timeoutRetries} 次）`,
+          "warn"
+        );
         await wait(800);
         clickMic();
         await wait(1500);

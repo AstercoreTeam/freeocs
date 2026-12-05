@@ -32,6 +32,23 @@
     }
   };
 
+  // 原生弹窗会阻塞页面；在页面脚本之前接管，记录文本后直接返回。
+  try {
+    const notify = (message) => {
+      try {
+        globalThis.__freeocsLastDialog = String(message || "");
+      } catch (error) {
+        // Ignore.
+      }
+      return true;
+    };
+    globalThis.alert = notify;
+    globalThis.confirm = () => true;
+    globalThis.prompt = () => "";
+  } catch (error) {
+    // Ignore.
+  }
+
   const wrapGUM = (original) =>
     function (...args) {
       const stream = virtualStream();
