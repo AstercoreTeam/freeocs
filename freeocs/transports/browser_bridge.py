@@ -38,6 +38,16 @@ class BrowserBridge:
             self._last_seen = time.time()
             self._last_poll = self._last_seen
 
+    def observe_version(self, version: str) -> bool:
+        """Record the extension version from a request header; True if new."""
+        version = str(version or "").strip()
+        if not version:
+            return False
+        with self._lock:
+            changed = self._extension_info.get("version") != version
+            self._extension_info["version"] = version
+        return changed
+
     def poll(self, timeout: float | None = None) -> dict[str, Any]:
         wait = max(0.1, min(float(timeout if timeout is not None else self._poll_timeout), 30.0))
         with self._lock:

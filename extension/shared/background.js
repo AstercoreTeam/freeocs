@@ -329,14 +329,22 @@ async function handleMessage(message, sender) {
       if (!code) throw new Error("Agent 脚本为空");
       // MAIN-world injection bypasses a strict page CSP (Firefox 128+ /
       // Chromium 95+), unlike a <script src> element the page can block.
-      await ext.scripting.executeScript({
-        target: { tabId, frameIds: [frameId] },
-        world: "MAIN",
-        func: (source) => {
-          (0, eval)(source);
-        },
-        args: [code],
-      });
+      const run = (target) =>
+        ext.scripting.executeScript({
+          target,
+          world: "MAIN",
+          func: (source) => {
+            (0, eval)(source);
+          },
+          args: [code],
+        });
+      try {
+        await run({ tabId, frameIds: [frameId] });
+      } catch (error) {
+        // Browsers without frameIds support: the agent only runs in the top
+        // frame, so retry there.
+        await run({ tabId });
+      }
       return { ok: true };
     } catch (error) {
       return { ok: false, error: String(error && error.message ? error.message : error) };
