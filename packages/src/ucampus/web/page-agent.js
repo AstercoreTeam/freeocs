@@ -4341,16 +4341,23 @@
         const pause = findPauseControl(row);
         stopping = true;
         await wait(buffers[nextIndex].duration * 1000 + 250);
-        // 再点麦克风会结束整个录音；本句结束要点句子旁边虚线框里的暂停标志。
+        // 再点麦克风会结束整个录音；本句结束优先点句子旁虚线框里的暂停标志，
+        // 找不到就等页面静音后自动进入下一句（实测约 15 秒）。
         if (pause && pause.isConnected) {
           updateRunLog("角色扮演：点击暂停结束本句", "info");
           if (!reactClick(pause)) virtualClick(pause);
-        } else {
-          updateRunLog("角色扮演：没找到暂停按钮，等待页面自动继续", "warn");
+        }
+        const waitUntil = Date.now() + 25000;
+        while (Date.now() < waitUntil && automationRunning) {
+          const current = activeRow();
+          const stillMine = current &&
+            rowRole(current).toLowerCase() === role.toLowerCase();
+          if (!stillMine && !recorderRunning()) break;
+          await wait(500);
         }
         nextIndex += 1;
         stopping = false;
-        await wait(800);
+        await wait(500);
         continue;
       }
       await wait(200);
