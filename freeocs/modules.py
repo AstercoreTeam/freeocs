@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .events import EventBus
@@ -26,6 +27,11 @@ class RegisteredModule:
     module: Module
     available: bool = True
     missing: list[str] | None = None
+    # Every page that starts its own run gets its own module instance so that
+    # several pages can run their automation at the same time.
+    sessions: dict[str, Module] = field(default_factory=dict)
+    # tab_id -> session key ("" means the primary instance).
+    tab_owner: dict[str, str] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -161,11 +167,16 @@ class ModuleHost:
 
     def stop(self, module_id: str) -> dict[str, Any]:
         entry = self._require(module_id)
+        targets = [entry.module, *entry.sessions.values()]
         try:
-            entry.module.stop()
+            for module in targets:
+                module.stop()
         except Exception as exc:  # noqa: BLE001
             logger.exception("模块停止失败 %s", module_id)
             raise ModuleError(f"停止失败：{exc}") from exc
+        with self._lock:
+            entry.sessions.clear()
+            entry.tab_owner.clear()
         self.events.emit(module_id, "log", "info", "已请求停止")
         return {"ok": True, "state": self.state(module_id)}
 
@@ -186,8 +197,9 @@ class ModuleHost:
 
     def state(self, module_id: str) -> dict[str, Any]:
         entry = self._require(module_id)
+        module = self._display_session(entry)
         try:
-            state = entry.module.status() or {}
+            state = module.status() or {}
         except Exception as exc:  # noqa: BLE001
             state = {"running": False, "state": "error", "message": f"状态读取失败：{exc}"}
         state.setdefault("running", False)
@@ -199,15 +211,146 @@ class ModuleHost:
         state.setdefault("updated_at", "")
         state["available"] = entry.available
         state["missing"] = entry.missing or []
+        state["sessions"] = [
+            {
+                "tab_id": tab_id,
+                "running": bool(getattr(item, "_running", False)),
+                "state": str(getattr(item, "_state", "idle")),
+                "message": str(getattr(item, "_message", "")),
+            }
+            for tab_id, item in entry.sessions.items()
+        ]
         return state
 
     def handle_agent_request(self, module_id: str, method: str, payload: dict[str, Any]) -> Any:
         entry = self._require(module_id)
+        payload = payload or {}
         if not entry.available:
             raise ModuleError(
                 "模块不可用，缺少能力：" + (", ".join(entry.missing) or "未知")
             )
-        return entry.module.handle_agent_request(method, payload)
+        module = self._resolve_session(entry, method, payload)
+        result = module.handle_agent_request(method, payload)
+        target = str(getattr(module, "_target_tab_id", "") or "").strip()
+        if target:
+            with self._lock:
+                self._bind_tab(entry, target, module)
+        return result
+
+    # -- per-page sessions -------------------------------------------------
+    MAX_TAB_SESSIONS = 8
+
+    @staticmethod
+    def _all_instances(entry: RegisteredModule) -> list[Module]:
+        return [entry.module, *entry.sessions.values()]
+
+    def _owner_session(self, entry: RegisteredModule, tab_id: str) -> Module | None:
+        key = entry.tab_owner.get(tab_id)
+        if key is None:
+            return None
+        if key == "":
+            return entry.module
+        return entry.sessions.get(key)
+
+    def _bind_tab(self, entry: RegisteredModule, tab_id: str, module: Module) -> None:
+        tab_id = str(tab_id or "").strip()
+        if not tab_id:
+            return
+        if module is entry.module:
+            entry.tab_owner[tab_id] = ""
+            return
+        for key, item in entry.sessions.items():
+            if item is module:
+                entry.tab_owner[tab_id] = key
+                return
+
+    def _resolve_session(self, entry: RegisteredModule, method: str, payload: dict[str, Any]) -> Module:
+        """Pick the module instance that owns the tab sending this request."""
+        tab_id = str(payload.get("__tab_id", "") or "").strip()
+        if not tab_id:
+            return entry.module
+        with self._lock:
+            owner = self._owner_session(entry, tab_id)
+            if owner is not None:
+                return owner
+            # The app UI binds its chosen tab to the primary instance.
+            if tab_id == str(getattr(entry.module, "_target_tab_id", "") or ""):
+                entry.tab_owner[tab_id] = ""
+                return entry.module
+            # A start from this page always opens its own run.
+            if method == "start":
+                session = self._new_session(entry, tab_id)
+                entry.sessions[tab_id] = session
+                entry.tab_owner[tab_id] = tab_id
+                self._trim_sessions(entry)
+                return session
+            # Handoff: a page the run just opened belongs to the same run.
+            opener = str(payload.get("__opener_tab_id", "") or "").strip()
+            if opener:
+                parent = self._owner_session(entry, opener)
+                if parent is not None:
+                    entry.tab_owner[tab_id] = entry.tab_owner.get(opener, "")
+                    return parent
+            # Exactly one live run: treat the new tab as its course/content tab.
+            active = [item for item in self._all_instances(entry) if getattr(item, "_active", False)]
+            if len(active) == 1:
+                self._bind_tab(entry, tab_id, active[0])
+                return active[0]
+            if not active:
+                return entry.module
+            # Several runs: prefer the one already pointing at this tab, else
+            # the most recently updated run.
+            for item in active:
+                if str(getattr(item, "_target_tab_id", "") or "") == tab_id:
+                    self._bind_tab(entry, tab_id, item)
+                    return item
+            latest = max(active, key=lambda item: str(getattr(item, "_updated_at", "") or ""))
+            self._bind_tab(entry, tab_id, latest)
+            return latest
+
+    def _new_session(self, entry: RegisteredModule, session_key: str) -> Module:
+        base = entry.module
+        session = type(base)(base.ctx)
+        session.id = base.id
+        session.name = base.name
+        storage = getattr(session, "_storage_path", None)
+        if isinstance(storage, Path):
+            # Crash-recovery state must not be shared between running pages.
+            session._storage_path = storage.with_name(f"agent-state-{session_key}.json")
+        return session
+
+    def _trim_sessions(self, entry: RegisteredModule) -> None:
+        overflow = len(entry.sessions) - self.MAX_TAB_SESSIONS
+        if overflow <= 0:
+            return
+        for key in list(entry.sessions):
+            if overflow <= 0:
+                break
+            module = entry.sessions[key]
+            if getattr(module, "_active", False):
+                continue
+            try:
+                module.stop()
+            except Exception:
+                pass
+            entry.sessions.pop(key, None)
+            for tab_id, owner in list(entry.tab_owner.items()):
+                if owner == key:
+                    entry.tab_owner.pop(tab_id, None)
+            overflow -= 1
+
+    @staticmethod
+    def _display_session(entry: RegisteredModule) -> Module:
+        """Pick the session the app UI should show (latest active one)."""
+        best = entry.module
+        best_at = str(getattr(best, "_updated_at", "") or "")
+        for module in entry.sessions.values():
+            if not getattr(module, "_active", False):
+                continue
+            updated = str(getattr(module, "_updated_at", "") or "")
+            if updated >= best_at:
+                best, best_at = module, updated
+        return best
 
     # -- settings ----------------------------------------------------------
     def notify_settings_changed(self, package_id: str) -> None:
@@ -217,16 +360,19 @@ class ModuleHost:
         try:
             values = self.packages.settings.package_values(package_id)
             entry.module.on_settings_changed(values)
+            for session in entry.sessions.values():
+                session.on_settings_changed(values)
         except Exception:
             logger.exception("模块设置回调失败 %s", package_id)
 
     # -- housekeeping ------------------------------------------------------
     def close(self) -> None:
         for entry in list(self._modules.values()):
-            try:
-                entry.module.stop()
-            except Exception:
-                pass
+            for module in [entry.module, *entry.sessions.values()]:
+                try:
+                    module.stop()
+                except Exception:
+                    pass
 
     def _require(self, module_id: str) -> RegisteredModule:
         entry = self._modules.get(module_id)

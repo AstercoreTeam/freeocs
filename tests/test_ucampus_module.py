@@ -378,7 +378,8 @@ def test_ucampus_publish_shell_falls_back_after_timeout(ucampus_host) -> None:
     first = host.handle_agent_request("ucampus", "poll", payload)
     assert first["command"] is None
 
-    host.get("ucampus").module._activated_at -= 5
+    # The page-started run lives in its own per-tab session now.
+    host.get("ucampus").sessions["302"]._activated_at -= 5
     second = host.handle_agent_request("ucampus", "poll", payload)
 
     assert second["lease"] is True

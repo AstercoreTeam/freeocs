@@ -7,7 +7,7 @@
 
 /* llmFWL browser bridge - background service worker / event page. */
 const ext = globalThis.browser || globalThis.chrome;
-const VERSION = "0.2.2";
+const VERSION = "0.2.3";
 const CLIENT_HEADER = "X-FreeOCS-Client";
 const CLIENT_VALUE = "browser-bridge";
 const DEFAULT_PORT = 8765;
@@ -304,6 +304,8 @@ async function handleMessage(message, sender) {
           "X-FreeOCS-Page-URL": pageUrl,
           "X-FreeOCS-Page-Origin": origin,
           "X-FreeOCS-Tab-Id": sender.tab && sender.tab.id != null ? String(sender.tab.id) : "",
+          "X-FreeOCS-Opener-Tab-Id":
+            sender.tab && sender.tab.openerTabId != null ? String(sender.tab.openerTabId) : "",
         }),
         body: JSON.stringify(message.body || {}),
       });

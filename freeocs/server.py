@@ -260,7 +260,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(
                 "Access-Control-Allow-Headers",
                 "Content-Type, X-FreeOCS-Client, X-FreeOCS-Extension-Version, "
-                "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id",
+                "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id, "
+                "X-FreeOCS-Opener-Tab-Id",
             )
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -297,7 +298,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Access-Control-Allow-Headers",
             "Content-Type, X-FreeOCS-Client, X-FreeOCS-Extension-Version, "
-            "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id",
+            "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id, "
+                "X-FreeOCS-Opener-Tab-Id",
         )
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -430,6 +432,9 @@ class _Handler(BaseHTTPRequestHandler):
             tab_id = self.headers.get("X-FreeOCS-Tab-Id", "").strip()
             if tab_id:
                 body["__tab_id"] = tab_id
+            opener_tab = self.headers.get("X-FreeOCS-Opener-Tab-Id", "").strip()
+            if opener_tab:
+                body["__opener_tab_id"] = opener_tab
             try:
                 result = self.server.app.module_request(module_id, method, body)
             except FreeOCSError as exc:

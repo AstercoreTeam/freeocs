@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "llmFWL Browser Bridge",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "llmFWL 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
   "minimum_chrome_version": "109",
   "permissions": [
