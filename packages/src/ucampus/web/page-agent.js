@@ -4306,7 +4306,22 @@
     const rowRole = (row) =>
       (row?.querySelector(".role-text-wrapper .role")?.innerText || "").trim();
 
+    const classOf = (element) => element.getAttribute("class") || "";
+    // 录音真正开始的标志：页面插入 svg.pause-circle-player.active，
+    // 圆环用 stroke-dashoffset 倒数计时。
+    const recordingIndicator = () =>
+      doc.querySelector("svg.pause-circle-player.active, .pause-circle-player.active");
     const findPauseControl = (row) => {
+      const indicator = recordingIndicator();
+      if (indicator) {
+        for (const element of [indicator, ...indicator.querySelectorAll("*")]) {
+          if (!visible(element)) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width < 3 && rect.height < 3) continue;
+          return element;
+        }
+        return indicator;
+      }
       const scopes = [];
       if (row) scopes.push(row);
       const box = doc.querySelector(".role-reply .control-box");
@@ -4320,7 +4335,7 @@
             element.getAttribute("title") || "",
             element.getAttribute("aria-label") || "",
             element.getAttribute("alt") || "",
-            typeof element.className === "string" ? element.className : "",
+            classOf(element),
           ].join(" ");
           if (/pause|暂停/i.test(label)) return element;
         }
@@ -4367,12 +4382,14 @@
       }
       const row = activeRow();
       const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
-      if (isMine && recorderRunning() && !stopping) {
+      const indicator = recordingIndicator();
+      if (isMine && indicator && !stopping) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
-        await wait(1500);
+        // 录音开始时有提示音，等它放完再出声，否则会被录进提示音。
+        await wait(1200);
         const stillMine = activeRow() &&
           rowRole(activeRow()).toLowerCase() === role.toLowerCase();
-        if (!stillMine || !recorderRunning()) {
+        if (!stillMine || !recordingIndicator()) {
           await wait(300);
           continue;
         }
@@ -4381,22 +4398,35 @@
           `角色扮演：播放第 ${nextIndex + 1}/${buffers.length} 句`,
           "info"
         );
-        const pause = findPauseControl(row);
         stopping = true;
         await wait(buffers[nextIndex].duration * 1000 + 250);
-        // 再点麦克风会结束整个录音；本句结束优先点句子旁虚线框里的暂停标志，
-        // 找不到就等页面静音后自动进入下一句（实测约 15 秒）。
-        if (pause && pause.isConnected) {
-          updateRunLog("角色扮演：点击暂停结束本句", "info");
-          if (!reactClick(pause)) virtualClick(pause);
+        // 录完不会自动结束：点句子旁边出现的暂停标志（svg.pause-circle-player）。
+        const indicator = recordingIndicator();
+        let ended = false;
+        if (indicator) {
+          const targets = [
+            indicator,
+            ...indicator.querySelectorAll("path, circle, g, use, *"),
+          ].filter((element) => visible(element));
+          for (const target of targets) {
+            if (reactClick(target)) {
+              ended = true;
+              break;
+            }
+          }
         }
-        const waitUntil = Date.now() + 25000;
+        updateRunLog(
+          ended ? "角色扮演：点击暂停结束本句" : "角色扮演：没找到暂停按钮",
+          ended ? "info" : "warn"
+        );
+        // 等这一句的录音环消失，页面进入下一句。
+        const waitUntil = Date.now() + 12000;
         while (Date.now() < waitUntil && automationRunning) {
           const current = activeRow();
           const stillMine = current &&
             rowRole(current).toLowerCase() === role.toLowerCase();
-          if (!stillMine && !recorderRunning()) break;
-          await wait(500);
+          if (!stillMine && !recordingIndicator()) break;
+          await wait(400);
         }
         nextIndex += 1;
         stopping = false;
