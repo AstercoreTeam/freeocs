@@ -229,6 +229,17 @@ Self-check）会先命中侧边目录跳转，跳到 “Opening the show” 这�
 不是最后一个，就切到下一个头部任务（例如 Functions → Everyday English）；
 最后一个任务才退回目录/下一单元。
 
+## 10.96 新版角色扮演识别（2026-12-05）
+
+新视听说教程的 Oral practice 角色扮演是 `.question-role-play`：
+「Step 1. Choose a role」列出 `.role-list .role`（Mark / Kate / Janet），
+选完才出现开始按钮。旧检测只认正文里的 `Start role-play`，而这一版写的是
+“start your role-play”，于是整页被当成“无题目”跳过。
+
+现在 `answerControls` 只要看到 `.question-role-play` / `.role-play-wrapper` /
+`.role-list-wrapper` 就返回 `roleplay`；`answerRoleplay` 支持从角色卡片里
+选一个（默认最后一个）并点击 Start/开始按钮，再进入原来的录音流程。
+
 ## 11. 排序题
 
 **不自动拖拽**（用户明确要求）：只把正确顺序和对应关系显示在面板里，由用户手动拖。

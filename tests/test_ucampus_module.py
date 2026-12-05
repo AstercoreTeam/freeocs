@@ -612,3 +612,10 @@ def test_ucampus_prefers_next_header_task() -> None:
     assert code.index("const headerTask = nextHeaderTask();") < code.index(
         "const menu = nextMenuTarget();"
     )
+
+
+def test_ucampus_detects_new_roleplay_layout() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert ".question-role-play, .role-play-wrapper, .role-list-wrapper" in code
+    assert '".role-list .role"' in code
+    assert "Start role-play" in code

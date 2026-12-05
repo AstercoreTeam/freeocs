@@ -1654,8 +1654,9 @@
           }
         }
       }
-      const pageText = (doc.body?.innerText || "").slice(0, 1200);
-      if (/Start role-play/i.test(pageText)) {
+      const pageText = (doc.body?.innerText || "").slice(0, 2000);
+      if (/Start role-play|role-play part of the conversation/i.test(pageText) ||
+        doc.querySelector(".question-role-play, .role-play-wrapper, .role-list-wrapper")) {
         return { type: "roleplay", doc };
       }
       const checkboxGroupsInDoc = checkboxGroups(doc);
@@ -4023,20 +4024,34 @@
   async function answerRoleplay(controls) {
     const doc = controls.doc;
     const text = doc.body?.innerText || "";
-    const chosenMatch = /Choose a role\s*[：:]\s*(Janet|Porter)/i.exec(text);
+    const chosenMatch = /Choose a role\s*[：:]\s*([A-Za-z]+)/i.exec(text);
     let role = chosenMatch ? chosenMatch[1] : "";
     if (!role) {
-      const roleCard = [...doc.querySelectorAll("div, span, button")]
-        .find((element) => visible(element) &&
-          /^(Janet|Porter)$/i.test((element.innerText || "").trim()) &&
-          !element.querySelector("div, span, button"));
+      // 新版角色扮演是「Step 1. Choose a role」的卡片：Mark / Kate / Janet。
+      // 没有预设角色时默认选最后一个（通常是学习者要扮演的一方）。
+      const cards = [...doc.querySelectorAll(".role-list .role")]
+        .filter((element) => visible(element) && (element.innerText || "").trim());
+      const roleCard = cards.length ? cards[cards.length - 1] : null;
       if (roleCard) {
-        role = roleCard.innerText.trim();
+        role = (roleCard.innerText || "").trim().split(/\s+/)[0];
         roleCard.click();
-        await wait(1200);
+        await wait(1500);
       }
     }
     if (!role) throw new Error("无法确定角色扮演角色。");
+    // 选完角色后页面会给出开始按钮（Start role-play / 开始）。
+    const startButton = [...doc.querySelectorAll("button, [role='button'], .ant-btn, div, span")]
+      .find((element) => {
+        if (!visible(element)) return false;
+        const label = (element.innerText || "").trim();
+        if (!/^(Start role-play|Start|开始|开始角色扮演)$/i.test(label)) return false;
+        return !element.querySelector("button, [role='button']");
+      });
+    if (startButton) {
+      startButton.click();
+      updateRunLog(`角色扮演：已选择 ${role} 并开始`, "info");
+      await wait(1800);
+    }
 
     const lines = text.split(/\n+/).map((item) => item.trim()).filter(Boolean);
     const scoreIndex = lines.lastIndexOf("Score");
