@@ -121,6 +121,7 @@ class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin):
                 settings=settings.summary(),
                 last_seq=app.events.last_seq,
                 ui=settings.section_values("ui", mask=True),
+                ui_state=app.ui_state.load(),
                 license={
                     "required": not bool(settings.core_get("legal", "accepted", False)),
                     "accepted": bool(settings.core_get("legal", "accepted", False)),
@@ -128,6 +129,25 @@ class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin):
                 },
                 onboarding={"required": not app.onboarding.completed},
             )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def get_ui_state(self) -> dict[str, Any]:
+        try:
+            return self._ok(state=self.app.ui_state.load())
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def update_ui_state(self, patch: Any = None) -> dict[str, Any]:
+        try:
+            values: Any = patch
+            if isinstance(values, str):
+                try:
+                    values = json.loads(values)
+                except json.JSONDecodeError:
+                    values = {}
+            state = self.app.ui_state.update(values if isinstance(values, dict) else {})
+            return self._ok(state=state)
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 

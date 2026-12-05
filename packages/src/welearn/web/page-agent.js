@@ -49,28 +49,78 @@
   let aiPartGuard = false;
   let lastAdvanceHandled = false;
 
-  function gmGet(key, fallback) {
-    try {
-      const raw = localStorage.getItem(STORE_PREFIX + key);
-      return raw === null ? fallback : JSON.parse(raw);
-    } catch (_) {
-      return fallback;
-    }
-  }
+  // Panel state is owned by the module (package-data/welearn/agent-state.json);
+  // localStorage is read once to migrate installs that still have the old keys.
+  const store = {
+    data: {},
+    loaded: false,
+    timer: null,
+    async load() {
+      try {
+        const response = await request("/storage-load", {}, 1);
+        this.data = (response && response.data) || {};
+      } catch (_) {
+        this.data = {};
+      }
+      this.loaded = true;
+      this.migrate();
+      if (!this.get("clientId", "")) this.set("clientId", CLIENT_ID);
+    },
+    migrate() {
+      const legacy = {};
+      try {
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index) || "";
+          if (key.startsWith(STORE_PREFIX)) {
+            legacy[key.slice(STORE_PREFIX.length)] = localStorage.getItem(key);
+          }
+        }
+      } catch (_) {
+        return;
+      }
+      if (!Object.keys(legacy).length) return;
+      let changed = false;
+      for (const [name, raw] of Object.entries(legacy)) {
+        let value;
+        try {
+          value = JSON.parse(raw);
+        } catch (_) {
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(this.data, name)) continue;
+        this.data[name] = value;
+        changed = true;
+      }
+      if (changed) this.flush();
+      try {
+        for (const name of Object.keys(legacy)) localStorage.removeItem(STORE_PREFIX + name);
+      } catch (_) {
+        // ignore storage errors
+      }
+    },
+    get(name, fallback) {
+      return Object.prototype.hasOwnProperty.call(this.data, name) ? this.data[name] : fallback;
+    },
+    set(name, value) {
+      if (value === null || value === undefined) delete this.data[name];
+      else this.data[name] = value;
+      this.flush();
+    },
+    flush() {
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.save(), 400);
+    },
+    async save() {
+      this.timer = null;
+      try {
+        await request("/storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
+      } catch (_) {
+        // Keep the in-memory copy; the next change retries.
+      }
+    },
+  };
 
-  function gmSet(key, value) {
-    try {
-      localStorage.setItem(STORE_PREFIX + key, JSON.stringify(value));
-    } catch (_) {
-      // localStorage may be unavailable.
-    }
-  }
-
-  const CLIENT_ID = gmGet(CLIENT_KEY, "") || (() => {
-    const id = `welearn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    gmSet(CLIENT_KEY, id);
-    return id;
-  })();
+  const CLIENT_ID = `welearn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const isTop = window.top === window.self;
@@ -1577,7 +1627,7 @@
   }
 
   // -- panel --------------------------------------------------------------
-  let panelCollapsed = gmGet("panelCollapsed", false);
+  let panelCollapsed = store.get("panelCollapsed", false);
 
   function ensurePanel() {
     if (!shouldShowPanel()) return null;
@@ -1652,7 +1702,7 @@
       host.style.bottom = "auto";
     }
 
-    const savedPosition = gmGet("panelPosition", null);
+    const savedPosition = store.get("panelPosition", null);
     if (
       savedPosition &&
       Number.isFinite(savedPosition.left) &&
@@ -1687,7 +1737,7 @@
         if (!dragState) return;
         if (event && event.pointerId !== dragState.pointerId) return;
         dragState = null;
-        gmSet("panelPosition", {
+        store.set("panelPosition", {
           left: Number.parseFloat(host.style.left) || 0,
           top: Number.parseFloat(host.style.top) || 0,
         });
@@ -1700,7 +1750,7 @@
         host.style.top = "";
         host.style.right = "14px";
         host.style.bottom = "14px";
-        gmSet("panelPosition", null);
+        store.set("panelPosition", null);
       });
     }
     window.addEventListener("resize", () => {
@@ -1714,7 +1764,7 @@
     host.classList.toggle("collapsed", panelCollapsed);
     host.querySelector('[data-role="collapse"]').addEventListener("click", () => {
       panelCollapsed = !panelCollapsed;
-      gmSet("panelCollapsed", panelCollapsed);
+      store.set("panelCollapsed", panelCollapsed);
       host.classList.toggle("collapsed", panelCollapsed);
     });
     const start = host.querySelector('[data-role="start"]');
@@ -1821,7 +1871,8 @@
     }
   }
 
-  function boot() {
+  async function boot() {
+    await store.load();
     ensurePanel();
     if (!isTop) {
       try { document.documentElement.dataset.freeocsWelearnFrame = "1"; } catch (_) {}
@@ -1836,8 +1887,8 @@
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot, { once: true });
+    document.addEventListener("DOMContentLoaded", () => void boot(), { once: true });
   } else {
-    boot();
+    void boot();
   }
 })();

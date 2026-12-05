@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from freeocs.agent_state import AgentStateError, AgentStateStore
 from freeocs.sdk import (
     Module,
     ModuleContext,
@@ -76,6 +77,9 @@ class UcampusModule(Module):
         # in a cross-origin iframe, so its agent is a separate client.
         self._clients: dict[str, dict[str, Any]] = {}
         self._activated_at = 0.0
+        # Page-agent state (panel position, run counters, submit handoff) lives
+        # in package-data so it survives browser-profile changes.
+        self._agent_state = AgentStateStore(ctx.data_dir / "agent-state.json", label="U校园")
 
     # -- Module API --------------------------------------------------------
     def start(self) -> None:
@@ -197,6 +201,40 @@ class UcampusModule(Module):
             return {"ok": True, "message": "日志已清空"}
         raise ModuleError(f"未知动作：{action}")
 
+    # -- page-agent state --------------------------------------------------
+    def _storage_load(self, _payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return {"data": self._agent_state.load()}
+        except AgentStateError as exc:
+            raise ModuleError(str(exc)) from exc
+
+    def _storage_save(self, payload: dict[str, Any]) -> dict[str, Any]:
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ModuleError("页面状态 data 必须是对象")
+        try:
+            self._agent_state.save(data)
+        except AgentStateError as exc:
+            raise ModuleError(str(exc)) from exc
+        return {"saved": True}
+
+    def _set_option(self, payload: dict[str, Any]) -> dict[str, Any]:
+        key = str(payload.get("key", "") or "")
+        if key not in {"auto_submit", "direct_answer"}:
+            raise ModuleError(f"不支持的设置项：{key}")
+        value = bool(payload.get("value"))
+        try:
+            self.ctx.settings.set(key, value)
+        except Exception as exc:  # noqa: BLE001
+            raise ModuleError(f"无法保存设置：{exc}") from exc
+        with self._lock:
+            if key == "auto_submit":
+                self._message = "自动提交已开启" if value else "自动提交已关闭"
+            else:
+                self._message = "直接生成已开启" if value else "直接生成已关闭"
+            self._touch()
+        return self.status()
+
     def on_settings_changed(self, values: dict[str, Any]) -> None:
         return None
 
@@ -219,6 +257,9 @@ class UcampusModule(Module):
             "finish": self._finish,
             "state": lambda _payload: self.status(),
             "release": self._release,
+            "storage-load": self._storage_load,
+            "storage-save": self._storage_save,
+            "set-option": self._set_option,
         }
         handler = handlers.get(method)
         if handler is None:

@@ -277,7 +277,7 @@ def test_chaoxing_storage_roundtrip_and_corruption_protection(
         assert loaded["data"]["cx_course_url"].endswith("/course/1")
 
         module._storage_path.write_text("{", encoding="utf-8")
-        with pytest.raises(ModuleError, match="学习通页面状态"):
+        with pytest.raises(ModuleError, match="学习通 页面状态"):
             module.handle_agent_request("storage-load", {})
         assert module._storage_path.read_text(encoding="utf-8") == "{"
     finally:
@@ -430,3 +430,51 @@ def test_chaoxing_read_question_rejects_bad_image(tmp_path: Path, monkeypatch) -
     finally:
         host.close()
         manager.close()
+
+# Real OCR output from a 学习通 chapter quiz screenshot ("人民军队的发展历程"),
+# where RapidOCR returns the option letter *after* its text and sometimes drops
+# some of them entirely.
+OCR_LETTERS_AFTER_TEXT = """4.5人民军队的发展历程：土地革命战争
+题量: 2  满分: 100.0
+一.多选题 (共1题)
+1【多选题】1927年,蒋介石、汪精卫相继叛变革命,分别在()和()宣布“清共”。
+上海
+A
+武汉
+B
+南京
+C"""
+
+
+def test_chaoxing_parse_ocr_letters_after_text() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    parsed = parse_ocr_question(
+        OCR_LETTERS_AFTER_TEXT, type_hint="multiple", letters=["A", "B", "C", "D"]
+    )
+
+    assert parsed["type"] == "multiple"
+    assert parsed["stem"] == "1927年,蒋介石、汪精卫相继叛变革命,分别在()和()宣布“清共”。"
+    assert [item["key"] for item in parsed["options"]] == ["A", "B", "C"]
+    assert [item["text"] for item in parsed["options"]] == ["上海", "武汉", "南京"]
+
+
+def test_chaoxing_parse_ocr_without_letters() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    text = OCR_LETTERS_AFTER_TEXT.replace("\nA\n", "\n").replace("\nB\n", "\n").replace("\nC", "")
+    parsed = parse_ocr_question(text, type_hint="multiple", letters=[])
+
+    assert [item["text"] for item in parsed["options"]] == ["上海", "武汉", "南京"]
+    assert "()和()" in parsed["stem"]
+
+
+def test_chaoxing_parse_ocr_keeps_normal_characters() -> None:
+    """选项前的圆圈图标清理不能吃掉“广州/口罩”这类正常字。"""
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    parsed = parse_ocr_question(
+        "中国的首都是（）\nA、北京\nB、上海\nC、广州", letters=["A", "B", "C"]
+    )
+
+    assert [item["text"] for item in parsed["options"]] == ["北京", "上海", "广州"]

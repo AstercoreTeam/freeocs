@@ -643,3 +643,28 @@ def test_page_agent_records_role_play_line_by_line() -> None:
     click_section = code[click_start:click_end]
     assert 'typeof element.click !== "function"' in click_section
     assert 'new MouseEvent("click"' in click_section
+
+def test_ucampus_agent_state_roundtrip(ucampus_host) -> None:
+    host, _registry, _manager = ucampus_host
+
+    saved = host.handle_agent_request(
+        "ucampus", "storage-save", {"data": {"panelPosition": {"left": 1, "top": 2}}}
+    )
+    assert saved == {"saved": True}
+
+    loaded = host.handle_agent_request("ucampus", "storage-load", {})
+    assert loaded["data"] == {"panelPosition": {"left": 1, "top": 2}}
+
+
+def test_ucampus_set_option_updates_setting(ucampus_host) -> None:
+    host, _registry, _manager = ucampus_host
+    host.start("ucampus")
+
+    host.handle_agent_request(
+        "ucampus", "set-option", {"key": "direct_answer", "value": True}
+    )
+
+    poll = host.handle_agent_request(
+        "ucampus", "poll", {"client_id": "c1", "has_content": True, "running": True}
+    )
+    assert poll["settings"]["direct_answer"] is True

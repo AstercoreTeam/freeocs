@@ -34,31 +34,89 @@
 
   const RUN_STATE_KEY = "ucampusAssistantRunState";
   const COURSE_START_KEY = "ucampusAssistantPendingCourseStart";
-  function gmGet(key, fallback) {
-    try {
-      const raw = localStorage.getItem(`freeocs:ucampus:${key}`);
-      return raw === null ? fallback : JSON.parse(raw);
-    } catch (_) {
-      return fallback;
-    }
-  }
-
-  function gmSet(key, value) {
-    try {
-      const storageKey = `freeocs:ucampus:${key}`;
-      if (value === null || value === undefined) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, JSON.stringify(value));
-    } catch (_) {
-      // localStorage may be unavailable in private mode.
-    }
-  }
+  // Page state is owned by the module (package-data/ucampus/agent-state.json).
+  // It used to live in localStorage, which is per browser profile: switching
+  // browsers or clearing site data silently reset the panel and the handoff
+  // between pages.  localStorage is only read once, to migrate old installs.
+  const LEGACY_PREFIX = "freeocs:ucampus:";
+  const store = {
+    data: {},
+    loaded: false,
+    timer: null,
+    async load() {
+      try {
+        const response = await request("/storage-load", {}, 1);
+        this.data = (response && response.data) || {};
+      } catch (_) {
+        this.data = {};
+      }
+      this.loaded = true;
+      this.migrate();
+      if (!this.get("clientId", "")) this.set("clientId", CLIENT_ID);
+    },
+    migrate() {
+      const legacy = {};
+      try {
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index) || "";
+          if (key.startsWith(LEGACY_PREFIX)) {
+            legacy[key.slice(LEGACY_PREFIX.length)] = localStorage.getItem(key);
+          }
+        }
+      } catch (_) {
+        return;
+      }
+      if (!Object.keys(legacy).length) return;
+      let changed = false;
+      for (const [name, raw] of Object.entries(legacy)) {
+        let value;
+        try {
+          value = JSON.parse(raw);
+        } catch (_) {
+          continue;
+        }
+        if (name === "ucaAutoSubmit" || name === "ucaDirectAnswer") {
+          // Toggles became module settings; replay them once.
+          const key = name === "ucaAutoSubmit" ? "auto_submit" : "direct_answer";
+          request("/set-option", { key, value: Boolean(value) }, 1).catch(() => {});
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(this.data, name)) continue;
+        this.data[name] = value;
+        changed = true;
+      }
+      if (changed) this.flush();
+      try {
+        for (const name of Object.keys(legacy)) localStorage.removeItem(LEGACY_PREFIX + name);
+      } catch (_) {
+        // ignore storage errors
+      }
+    },
+    get(name, fallback) {
+      return Object.prototype.hasOwnProperty.call(this.data, name) ? this.data[name] : fallback;
+    },
+    set(name, value) {
+      if (value === null || value === undefined) delete this.data[name];
+      else this.data[name] = value;
+      this.flush();
+    },
+    flush() {
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.save(), 400);
+    },
+    async save() {
+      this.timer = null;
+      try {
+        await request("/storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
+      } catch (_) {
+        // Keep the in-memory copy; the next change retries.
+      }
+    },
+  };
 
   const SUBMIT_HANDOFF_KEY = "ucampusAssistantSubmitHandoff";
-  const CLIENT_ID_KEY = "ucampusAssistantClientId";
-  const CLIENT_ID = gmGet(CLIENT_ID_KEY, "") || (() => {
-    const id = `ucampus-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    gmSet(CLIENT_ID_KEY, id);
-    return id;
+  const CLIENT_ID = (() => {
+    return `ucampus-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   })();
   let audioBlob = null;
   let automationRunning = false;
@@ -96,10 +154,24 @@
   let currentStatus = "已连接，等待控制台";
   let runState = loadRunState();
   const autoSubmitParam = new URLSearchParams(location.search).get("auto_submit") === "1";
-  if (autoSubmitParam) gmSet("ucaAutoSubmit", true);
-  let autoSubmitEnabled = gmGet("ucaAutoSubmit", false) === true || autoSubmitParam;
+  // Both toggles are module settings (settings.json) so they follow the account
+  // instead of one browser profile; the panel switch writes them back.
+  let autoSubmitEnabled = autoSubmitParam;
   // "直接生成"：允许模型跳过缺失的视频/材料上下文，直接给出最可能的答案。
-  let directAnswerEnabled = gmGet("ucaDirectAnswer", false) === true;
+  let directAnswerEnabled = false;
+  // Control types that can be answered from a video/audio transcript.  A page
+  // like "watch the video again and correct the false statements" pairs a
+  // <video> with five textareas; leaving "essays" out made the agent play the
+  // video, call the page question-less and skip it without answering.
+  const VIDEO_ANSWERABLE_TYPES = [
+    "choice", "dropdown", "blank", "blanks", "oral",
+    "essays", "banked", "paragraph", "matching-letters",
+  ];
+  // Targets that were clicked but did not navigate.  U校园 "Functions" pages
+  // render sentence chips (`I think I might ...`) that pass the tab heuristics;
+  // clicking them changes nothing, so they must be skipped instead of ending
+  // the whole run.
+  const staleTargetLabels = new Set();
   const moduleSettings = { autoRecordSpeaking: true, videoRate: 1 };
 
   function applyAgentSettings(settings) {
@@ -111,10 +183,16 @@
       const rate = Number(settings.video_rate);
       moduleSettings.videoRate = Number.isFinite(rate) && rate >= 1 && rate <= 2 ? rate : 1;
     }
+    if ("auto_submit" in settings) {
+      autoSubmitEnabled = autoSubmitParam || settings.auto_submit === true;
+    }
+    if ("direct_answer" in settings) {
+      directAnswerEnabled = settings.direct_answer === true;
+    }
   }
 
   function loadRunState() {
-    const saved = gmGet(RUN_STATE_KEY, {});
+    const saved = store.get("runState", {});
     return {
       completed: Number.isInteger(saved.completed) ? saved.completed : 0,
       entries: Array.isArray(saved.entries) ? saved.entries.slice(-12) : [],
@@ -129,7 +207,7 @@
       type,
     });
     runState.entries = runState.entries.slice(-12);
-    gmSet(RUN_STATE_KEY, runState);
+    store.set("runState", runState);
     renderRunLog();
     void request("/api/automation/log", {
       message,
@@ -720,6 +798,31 @@
     return `${location.href}|${group.stem}|${group.options.map((option) => option.text).join("|")}`;
   }
 
+  // Some courseware renders the stem outside .ques-title: Pronunciation pages
+  // put it in .abs-direction and leave .ques-title empty, which made
+  // currentQuestion() return "" and the agent stop with "无法提取题目文本".
+  function choiceStem(group) {
+    const title = textWithUnderline(group.querySelector(".ques-title")).trim();
+    if (title) return title;
+    const host = group.closest(
+      ".question-basic, .question-wrap, [class*='question-common-abs-question']"
+    ) || group.parentElement;
+    if (!host) return "";
+    const direction = host.querySelector(
+      ".layout-direction-container, .abs-direction, [class*='direction-container']"
+    );
+    if (direction) {
+      const text = textWithUnderline(direction).replace(/\s+/g, " ").trim();
+      if (text) return text.slice(0, 2000);
+    }
+    const clone = host.cloneNode(true);
+    clone.querySelectorAll(
+      ".question-common-abs-choice, .question-common-abs-reply, .comp-question-progress, " +
+      ".question-common-course-page, button"
+    ).forEach((element) => element.remove());
+    return textWithUnderline(clone).replace(/\s+/g, " ").trim().slice(0, 2000);
+  }
+
   function optionChoiceGroups(doc) {
     return [...doc.querySelectorAll(".question-common-abs-choice")]
       .filter((group) => visible(group) && !group.closest("#uca-panel, #freeocs-ucampus-panel"))
@@ -737,14 +840,16 @@
         const groupText = (group.innerText || "").slice(0, 1000);
         return {
           element: group,
-          stem: textWithUnderline(group.querySelector(".ques-title")).trim(),
+          stem: choiceStem(group),
           options,
           // Existing selections are intentionally ignored; the user wants
           // pre-filled pages re-answered.
           answered: false,
           multi: Boolean(group.querySelector(
             "[role='checkbox'], input[type='checkbox'], .checkbox, .check-box"
-          )) || /multiple|choose all|select all|多选|选出所有|所有正确/i.test(groupText),
+          )) ||
+            /multiplechoice|multi-choice|multichoice/i.test(String(group.className || "")) ||
+            /multiple|choose all|select all|多选|选出所有|所有正确/i.test(groupText),
         };
       })
       .filter((group) => group.options.length >= 2);
@@ -2967,16 +3072,16 @@
   }
 
   function consumePendingCourseStart() {
-    const pending = gmGet(COURSE_START_KEY, null);
+    const pending = store.get("courseStart", null);
     if (!pending) return false;
     if (isCourseDetailPage()) {
       if (!Number.isFinite(pending.createdAt) ||
         Date.now() - pending.createdAt > 120000) {
-        gmSet(COURSE_START_KEY, null);
+        store.set("courseStart", null);
       }
       return false;
     }
-    gmSet(COURSE_START_KEY, null);
+    store.set("courseStart", null);
     if (!Number.isFinite(pending.createdAt) ||
       Date.now() - pending.createdAt > 120000) return false;
     return true;
@@ -2998,7 +3103,7 @@
       const label = `${target.module ? `${target.module} · ` : ""}${target.label}`;
       const previousQuestion = currentQuestion();
       setStatus(`找到未完成项目：${label}，正在打开…`);
-      gmSet(COURSE_START_KEY, {
+      store.set("courseStart", {
         createdAt: Date.now(),
         sourceUrl: location.href,
         label,
@@ -3009,20 +3114,20 @@
         await wait(500);
         if (!isCourseDetailPage() || courseTasks().length === 0 ||
           answerControls().type !== "unsupported" || videoForAutomation().video) {
-          gmSet(COURSE_START_KEY, null);
+          store.set("courseStart", null);
           automationIntro = `自动定位到未完成项目：${label}`;
           await runAutomation();
           return;
         }
       }
 
-      gmSet(COURSE_START_KEY, null);
+      store.set("courseStart", null);
       const message = `已找到“${label}”，但点击后未检测到课程学习页面；自动流程已停止。`;
       setStatus(message, true);
       updateRunLog(message, "error");
       await reportUnknown(previousQuestion || label, message);
     } catch (error) {
-      gmSet(COURSE_START_KEY, null);
+      store.set("courseStart", null);
       const message = `查找未完成课程失败：${error.message}`;
       setStatus(message, true);
       updateRunLog(message, "error");
@@ -3076,16 +3181,44 @@
     return [location.href, task, practiceTabState(), media, content].join("|").slice(0, 16000);
   }
 
+  // "下一题" inside one activity (Pronunciation "Oral practice 1" is a pager:
+  // listen & repeat → choose the words …).  Advancing the item must win over
+  // switching to the next sub-tab, otherwise every item but the first is
+  // skipped.  Only strict question labels count: "下一步/继续/下一节" belong to
+  // wizards and tab navigation.
+  function nextActivityItemButton() {
+    const matcher = /^(?:下一题|下一小题|下一空|下一句|下一段|下一问|下一项)\s*[>›→]?$/;
+    for (const doc of pageDocuments()) {
+      const buttons = [...doc.querySelectorAll(
+        "button, a, [role='button'], [class*='next'], [class*='Next'], [class*='forward']"
+      )].filter((element) => visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+      const button = buttons.find((element) => {
+        const text = (element.innerText || element.getAttribute("aria-label") ||
+          element.getAttribute("title") || "").trim();
+        return matcher.test(text) && !element.disabled &&
+          element.getAttribute("aria-disabled") !== "true";
+      });
+      if (button) return button;
+    }
+    return null;
+  }
+
   function nextLearningTarget(preferCatalog = false) {
+    const usable = (target) => Boolean(target && !staleTargetLabels.has(target.label));
+    const item = nextActivityItemButton();
+    if (item) {
+      const label = (item.innerText || "").trim() || "下一题";
+      if (!staleTargetLabels.has(label)) return { element: item, label };
+    }
     const sectionTab = nextSectionTab();
-    if (sectionTab) return sectionTab;
+    if (usable(sectionTab)) return sectionTab;
     // Always finish the current Practice tabs before jumping to the next
     // catalog section; otherwise unsupported content pages skip Practice 1-6.
     const practice = practiceTab();
     if (practice) return { element: practice, label: "Practice" };
     if (preferCatalog) {
       const catalog = nextCatalogSection();
-      if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
+      if (usable(catalog)) return { element: catalog.element, label: catalog.label, catalog: true };
     }
     const nextButton = nextQuestionButton();
     if (nextButton) {
@@ -3094,7 +3227,7 @@
       return { element: nextButton, label };
     }
     const catalog = nextCatalogSection();
-    if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
+    if (usable(catalog)) return { element: catalog.element, label: catalog.label, catalog: true };
     const task = isCourseDetailPage() ? nextCourseTask() : null;
     if (task) return { element: task.element, label: task.label, task: true };
     return null;
@@ -3133,7 +3266,7 @@
     for (const doc of pageDocuments()) {
       const nodes = [...doc.querySelectorAll(".pc-slider-menu-micro")].filter(visible);
       if (!nodes.length) continue;
-      return nodes
+      const sections = nodes
         .map((element) => ({
           element,
           label: element.querySelector(".pc-menu-node-name")?.getAttribute("title") ||
@@ -3143,6 +3276,18 @@
             Boolean(element.querySelector(".pc-menu-activity")),
         }))
         .filter((item) => item.label);
+      if (!sections.some((item) => item.active)) {
+        // The catalog does not always mark the current node; the breadcrumb
+        // still names the activity, so use it to find where we are.  Without
+        // this the run ends on the last sub-tab ("未找到目录下一项").
+        const crumbs = [...doc.querySelectorAll(".ant-breadcrumb li")];
+        const current = (crumbs[crumbs.length - 1]?.innerText || "").trim();
+        if (current) {
+          const match = sections.findIndex((item) => item.label === current);
+          if (match >= 0) sections[match].active = true;
+        }
+      }
+      return sections;
     }
     return [];
   }
@@ -3158,18 +3303,43 @@
     };
   }
 
+  // Course-v2 discussion activity ("Warming up"): the board is
+  // <div class="ds-discussion-recordList">, the editor sits in
+  // .ds-discussion-bottom and the submit is a <button>发 布</button> inside
+  // .btns-submit that stays disabled until the editor has text.
+  function discussionEditorIn(doc) {
+    const editor = doc.querySelector(
+      ".ds-discussion-bottom textarea, .discussion-cloud-bottom-textArea textarea, " +
+      ".discussion-cloud-bottom-textArea [contenteditable='true'], " +
+      "textarea[placeholder*='评论'], textarea[placeholder*='说点什么'], " +
+      "textarea[placeholder*='留言'], textarea[placeholder*='发表'], " +
+      "[contenteditable='true'][data-placeholder*='评论'], " +
+      ".discussion-cloud-recordList-title textarea, [class*='discussion'] textarea"
+    );
+    return editor && visible(editor) ? editor : null;
+  }
+
+  function discussionEditor() {
+    for (const doc of pageDocuments()) {
+      const editor = discussionEditorIn(doc);
+      if (editor) return editor;
+    }
+    return null;
+  }
+
   function isDiscussionPage() {
     for (const doc of pageDocuments()) {
       const crumbs = [...doc.querySelectorAll(".ant-breadcrumb li")];
       const last = (crumbs[crumbs.length - 1]?.innerText || "").trim();
       if (/^Discussion$/i.test(last)) return true;
+      const recordList = doc.querySelector(
+        "[class*='discussion-cloud-recordList'], [class*='ds-discussion-recordList']"
+      );
+      if (recordList && visible(recordList)) return true;
       const board = doc.querySelector("[id^='uai-bbs-'], [class*='discussion-board']");
       if (board && visible(board) &&
         /Discussion|讨论/i.test((board.innerText || "").slice(0, 200))) return true;
-      const editor = doc.querySelector(
-        "textarea[placeholder*='评论'], [contenteditable='true'][data-placeholder*='评论']"
-      );
-      if (editor && visible(editor)) return true;
+      if (discussionEditorIn(doc)) return true;
       const commentList = doc.querySelector(
         "[class*='comment-list'], [class*='commentList'], [class*='comment_list']"
       );
@@ -3339,6 +3509,10 @@
         "[aria-label*='删除'], [title*='删除']"
       );
       if (deleteButton && visible(deleteButton)) return true;
+      // The course-v2 board tags the current user's own comment with
+      // <span class="mine">我</span>; the delete control may be hidden until
+      // hover, so this badge is the reliable signal.
+      if (item.querySelector(".mine, .role .mine, [class*='mine-badge']")) return true;
       if (name) {
         const author = discussionAuthor(item);
         if (author && author.includes(name)) return true;
@@ -3348,43 +3522,40 @@
   }
 
   async function answerDiscussion() {
-    for (const doc of pageDocuments()) {
-      const editor = doc.querySelector(
-        "textarea[placeholder*='评论'], [contenteditable='true'][data-placeholder*='评论'], " +
-        ".discussion-cloud-recordList-title textarea, textarea[placeholder]"
-      );
-      if (!editor || !visible(editor)) continue;
-      if (currentUserPostedDiscussion()) {
-        updateRunLog("当前账号在本讨论区已有发布，跳过重复发布", "info");
-        return "duplicate";
-      }
-      const text = (doc.body.innerText || "")
-        .split("全部评论")[0]
-        .trim()
-        .slice(0, 1500);
-      if (!text) continue;
-      setStatus("正在生成讨论答案…");
-      const result = await request("/api/answer", {
-        question: text,
-        question_type: "discussion",
-      });
-      if (!result.answer) return false;
-      if (await discussionAnswerExists(result.answer)) {
-        updateRunLog("讨论区已存在相同评论，跳过重复发布", "warn");
-        return "duplicate";
-      }
-      writeText(editor, result.answer.slice(0, 500));
-      await wait(500);
-      if (autoSubmitEnabled && await autoSubmitPage("发布讨论")) {
-        updateRunLog("讨论答案已发布", "success", true);
-        return "published";
-      }
-      updateRunLog("讨论答案已填入；未自动发布", "success", true);
-      setStatus("讨论答案已填入，等待手动发布");
-      return true;
+    const editor = discussionEditor();
+    if (!editor) {
+      updateRunLog("讨论页未找到评论输入框", "warn");
+      return false;
     }
-    updateRunLog("讨论页未找到评论输入框", "warn");
-    return false;
+    if (currentUserPostedDiscussion()) {
+      updateRunLog("当前账号在本讨论区已有发布，跳过重复发布", "info");
+      return "duplicate";
+    }
+    // Prefer the parsed prompt; on the real board currentQuestion() also
+    // swallows the whole comment list, so cut everything from 全部评论 onward.
+    const parsed = (currentQuestion() || "").trim();
+    const head = (document.body.innerText || "").split("全部评论")[0].trim();
+    const text = (parsed && !parsed.includes("全部评论") ? parsed : head || parsed).slice(0, 1500);
+    if (!text) return false;
+    setStatus("正在生成讨论答案…");
+    const result = await request("/api/answer", {
+      question: text,
+      question_type: "discussion",
+    });
+    if (!result.answer) return false;
+    if (await discussionAnswerExists(result.answer)) {
+      updateRunLog("讨论区已存在相同评论，跳过重复发布", "warn");
+      return "duplicate";
+    }
+    writeText(editor, result.answer.slice(0, 500));
+    await wait(500);
+    if (autoSubmitEnabled && await autoSubmitPage("发布讨论")) {
+      updateRunLog("讨论答案已发布", "success", true);
+      return "published";
+    }
+    updateRunLog("讨论答案已填入；未自动发布", "success", true);
+    setStatus("讨论答案已填入，等待手动发布");
+    return true;
   }
 
   function pageActionButton() {
@@ -3502,9 +3673,7 @@
       return false;
     }
     if (isDiscussionPage()) {
-      const editor = pageDocuments().map((doc) => doc.querySelector(
-        "textarea[placeholder*='评论'], [contenteditable='true'][data-placeholder*='评论']"
-      )).find((element) => element && visible(element));
+      const editor = discussionEditor();
       const text = editor ? String(editor.value || editor.textContent || "").trim() : "";
       if (!text) {
         updateRunLog("讨论编辑器为空，跳过自动发布", "warn");
@@ -3514,7 +3683,13 @@
         updateRunLog("讨论区已存在相同评论，跳过重复发布", "warn");
         return true;
       }
-      const publish = findDiscussionPublishButton(editor);
+      // The 发布 button stays disabled until the editor emits its input event,
+      // and the framework may need a tick before it enables the button.
+      let publish = findDiscussionPublishButton(editor);
+      for (let attempt = 0; attempt < 12 && !publish; attempt += 1) {
+        await wait(250);
+        publish = findDiscussionPublishButton(editor);
+      }
       if (publish) {
         armSubmitHandoff("发布");
         updateRunLog("自动提交：发布讨论评论", "warn");
@@ -5585,7 +5760,7 @@
     const initialVideo = videoForAutomation().video;
     const initialVideoWithQuestions = Boolean(
       initialVideo && initialQuestion &&
-      ["choice", "dropdown", "blank", "blanks", "oral"].includes(initialControls.type)
+      VIDEO_ANSWERABLE_TYPES.includes(initialControls.type)
     );
     const initialAnswerable =
       Boolean(initialQuestion && looksLikeQuestion(initialQuestion)) ||
@@ -5698,7 +5873,7 @@
     const previewQuestion = currentQuestion();
     const videoWithQuestions = Boolean(
       detectedVideo.video && previewQuestion &&
-      ["choice", "dropdown", "blank", "blanks", "oral"].includes(previewControls.type)
+      VIDEO_ANSWERABLE_TYPES.includes(previewControls.type)
     );
     if (detectedVideo.error && !videoWithQuestions) {
       if (unsupportedVideoSignal()) {
@@ -6194,7 +6369,7 @@
 
   function clearSubmitHandoff(reason = "") {
     submitHandoff = null;
-    gmSet(SUBMIT_HANDOFF_KEY, null);
+    store.set("submitHandoff", null);
     if (reason) updateRunLog(reason, "warn");
   }
 
@@ -6206,7 +6381,7 @@
       url: location.href,
       label: label || "提交",
     };
-    gmSet(SUBMIT_HANDOFF_KEY, submitHandoff);
+    store.set("submitHandoff", submitHandoff);
     manualStop = true;
     automationRunning = false;
     updateRunLog(`检测到你点击“${label || "提交"}”，等待页面切换后自动继续`);
@@ -6314,8 +6489,10 @@
 
   async function runAutomation() {
     if (automationRunning) return;
+    if (!store.loaded) await store.load();
     runState = loadRunState();
     automationRunning = true;
+    staleTargetLabels.clear();
     clearPanelAnswer();
     const visited = new Set();
     const visitCounts = new Map();
@@ -6449,6 +6626,14 @@
               pendingNavigation = true;
               continue;
             }
+          }
+          if (!staleTargetLabels.has(next.label) && staleTargetLabels.size < 6) {
+            // Content that merely looks like a tab (sentence chips on the
+            // Functions pages).  Skip it and keep looking for a real target.
+            staleTargetLabels.add(next.label);
+            updateRunLog(`“${next.label}”点击后没有跳转，跳过这个目标`, "warn");
+            setStatus(`“${next.label}”没有跳转，已跳过`);
+            continue;
           }
           const message = `点击“${next.label}”后页面没有变化，自动流程已停止。`;
           await reportUnknown(currentQuestion(), message);
@@ -6598,7 +6783,7 @@
       runHalted = false;
       showAiButton(true);
       runState = { completed: 0, entries: [] };
-      gmSet(RUN_STATE_KEY, runState);
+      store.set("runState", runState);
       if (isCourseDetailPage()) await startFromCourseDetail();
       else await runAutomation();
       return;
@@ -6678,7 +6863,7 @@
       if (host && host.classList.contains("collapsed")) {
         controlPanelCollapsed = false;
         host.classList.remove("collapsed");
-        gmSet("panelCollapsed", false);
+        store.set("panelCollapsed", false);
       }
     }
   }
@@ -6742,14 +6927,14 @@
 
   function saveControlPanelPosition(host) {
     const rect = host.getBoundingClientRect();
-    gmSet("panelPosition", {
+    store.set("panelPosition", {
       left: Math.round(rect.left),
       top: Math.round(rect.top),
     });
   }
 
   function resetControlPanelPosition(host) {
-    gmSet("panelPosition", null);
+    store.set("panelPosition", null);
     host.style.left = "";
     host.style.top = "";
     host.style.right = "";
@@ -6762,7 +6947,7 @@
       if (document.getElementById("freeocs-ucampus-panel")) {
         return document.getElementById("freeocs-ucampus-panel");
       }
-      controlPanelCollapsed = Boolean(gmGet("panelCollapsed", false));
+      controlPanelCollapsed = Boolean(store.get("panelCollapsed", false));
       const host = document.createElement("div");
       host.id = "freeocs-ucampus-panel";
       host.innerHTML = `
@@ -6850,7 +7035,7 @@
         }`;
       document.documentElement.appendChild(style);
       document.documentElement.appendChild(host);
-      const savedPosition = gmGet("panelPosition", null);
+      const savedPosition = store.get("panelPosition", null);
       if (savedPosition && Number.isFinite(savedPosition.left) && Number.isFinite(savedPosition.top)) {
         positionControlPanel(host, savedPosition.left, savedPosition.top);
       }
@@ -6915,7 +7100,8 @@
         autoSubmit.checked = autoSubmitEnabled;
         autoSubmit.addEventListener("change", () => {
           autoSubmitEnabled = Boolean(autoSubmit.checked);
-          gmSet("ucaAutoSubmit", autoSubmitEnabled);
+          request("/set-option", { key: "auto_submit", value: autoSubmitEnabled }, 1)
+            .catch(() => {});
           updateRunLog(autoSubmitEnabled ? "已开启自动提交" : "已关闭自动提交", "warn");
           if (autoSubmitEnabled) {
             void (async () => {
@@ -6929,7 +7115,8 @@
         directToggle.checked = directAnswerEnabled;
         directToggle.addEventListener("change", () => {
           directAnswerEnabled = Boolean(directToggle.checked);
-          gmSet("ucaDirectAnswer", directAnswerEnabled);
+          request("/set-option", { key: "direct_answer", value: directAnswerEnabled }, 1)
+            .catch(() => {});
           updateRunLog(
             directAnswerEnabled
               ? "已开启直接生成（缺少上下文也作答）"
@@ -6941,7 +7128,7 @@
       collapse.addEventListener("click", () => {
         controlPanelCollapsed = !controlPanelCollapsed;
         host.classList.toggle("collapsed", controlPanelCollapsed);
-        gmSet("panelCollapsed", controlPanelCollapsed);
+        store.set("panelCollapsed", controlPanelCollapsed);
       });
       host.classList.toggle("collapsed", controlPanelCollapsed);
       renderPanelAnswer();
@@ -7195,13 +7382,13 @@
 
   function restoreSubmitHandoff() {
     if (window.top !== window.self) return;
-    const saved = gmGet(SUBMIT_HANDOFF_KEY, null);
+    const saved = store.get("submitHandoff", null);
     if (saved && typeof saved.at === "number" && Date.now() - saved.at < 180000) {
       submitHandoff = saved;
       manualStop = true;
       window.setTimeout(() => void watchSubmitHandoff(), 1500);
     } else if (saved) {
-      gmSet(SUBMIT_HANDOFF_KEY, null);
+      store.set("submitHandoff", null);
     }
   }
 
@@ -7211,16 +7398,16 @@
   } catch (_) {
     // Ignore diagnostic failures.
   }
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => {
-      createControlPanel();
-      restoreSubmitHandoff();
-      void pollController();
-    }, { once: true });
-  } else {
+  async function boot() {
+    await store.load();
     createControlPanel();
     restoreSubmitHandoff();
-    void pollController();
+    await pollController();
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => void boot(), { once: true });
+  } else {
+    void boot();
   }
   window.setInterval(pollController, 1500);
 })();

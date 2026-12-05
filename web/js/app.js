@@ -141,20 +141,34 @@
     }
   }
 
+  // Shell toggles are persisted by the backend (data/ui-state.json); the shell
+  // only mirrors the last known values, so a WebView profile reset cannot
+  // silently change the layout.
   const SHELL_KEYS = {
-    nav: "freeocs.ui.navCollapsed",
-    header: "freeocs.ui.headerHidden",
+    nav: "navCollapsed",
+    header: "headerHidden",
   };
   let headerBound = false;
+  const uiState = { navCollapsed: false, headerHidden: false, lastSite: "" };
+  let uiStateHydrated = false;
+
+  function hydrateUiState() {
+    // bootstrap arrives asynchronously, so pick it up on the first use.
+    if (uiStateHydrated) return;
+    const saved = (state.bootstrap && state.bootstrap.ui_state) || null;
+    if (saved) Object.assign(uiState, saved);
+    uiStateHydrated = Boolean(saved);
+  }
 
   function readShellFlag(key) {
-    try { return window.localStorage.getItem(key) === "1"; }
-    catch (_) { return false; }
+    hydrateUiState();
+    return Boolean(uiState[key]);
   }
 
   function writeShellFlag(key, value) {
-    try { window.localStorage.setItem(key, value ? "1" : "0"); }
-    catch (_) { /* ignore storage errors */ }
+    uiState[key] = Boolean(value);
+    if (typeof API === "undefined" || !API.call) return;
+    API.call("update_ui_state", { [key]: Boolean(value) }).catch(() => {});
   }
 
   function applyShellVisibility() {

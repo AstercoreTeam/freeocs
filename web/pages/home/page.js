@@ -8,7 +8,9 @@
 (function () {
   "use strict";
 
-  const SELECTED_SITE_KEY = "freeocs.home.site";
+  // The last opened site is stored by the backend (data/ui-state.json); the
+  // home page keeps it in memory for the current render only.
+  const uiState = { lastSite: "" };
 
   function statusLabel(state) {
     if (state && state.running) return "运行中";
@@ -25,21 +27,33 @@
   }
 
   function readSelectedSite() {
-    try { return window.localStorage.getItem(SELECTED_SITE_KEY) || ""; }
-    catch (_) { return ""; }
+    return uiState.lastSite || "";
   }
 
   function writeSelectedSite(siteId) {
-    try {
-      if (siteId) window.localStorage.setItem(SELECTED_SITE_KEY, siteId);
-      else window.localStorage.removeItem(SELECTED_SITE_KEY);
-    } catch (_) { /* ignore storage failures */ }
+    uiState.lastSite = siteId || "";
+    if (typeof API === "undefined" || !API.call) return;
+    API.call("update_ui_state", { lastSite: uiState.lastSite }).catch(() => {});
+  }
+
+  function hydrateSelectedSite(home) {
+    const saved = (home && home.ui_state) || null;
+    if (!saved && typeof API !== "undefined" && API.call) {
+      API.call("get_ui_state")
+        .then((result) => {
+          if (result && result.ok && result.state) uiState.lastSite = result.state.lastSite || "";
+        })
+        .catch(() => {});
+      return;
+    }
+    if (saved) uiState.lastSite = saved.lastSite || "";
   }
 
   function mount(target, initialHome, sections, initialValues, initialVoiceSample) {
     let home = initialHome;
     let values = initialValues;
     let voiceSample = initialVoiceSample;
+    hydrateSelectedSite(initialHome);
     let selectedSiteId =
       new URLSearchParams(window.location.search).get("site") || readSelectedSite();
     let events = Array.isArray(home.events) ? home.events.slice() : [];

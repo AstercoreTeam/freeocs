@@ -9,15 +9,14 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import threading
 import time
-import uuid
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from freeocs.agent_state import AgentStateError, AgentStateStore
 from freeocs.sdk import Module, ModuleContext, ModuleError
 
 STORAGE_FORMAT = "freeocs.chaoxing.agent-state"
@@ -159,6 +158,37 @@ def _split_ocr_line(line: str) -> list[str]:
     return pieces or [line]
 
 
+_OCR_STOP_LINES = ("我的答案", "正确答案", "答案解析", "解析", "得分", "答案", "提交", "查看")
+
+
+def _split_tail_options(lines: list[str], expected: int) -> tuple[list[str], list[str]]:
+    """Pull option texts off the tail when OCR dropped the option letters.
+
+    学习通 draws the option letters in small light circles; RapidOCR often
+    returns ``上海\nA\n武汉\nB`` (letter after its text) or skips a letter
+    entirely, so the letter-based patterns below never match and the whole
+    question ends up as one long stem.
+    """
+    limit = max(2, min(8, expected or 8))
+    tail: list[str] = []
+    index = len(lines) - 1
+    while index >= 0 and len(tail) < limit:
+        line = lines[index]
+        # 题干通常带“()”空位或很长；选项短。OCR 的字母行不稳定（可能漏、可能
+        # 排到文本前后），所以用“像不像题干”来截断，而不是数 OCR 的字母。
+        if (
+            len(line) > 60
+            or re.search(r"\(\s*\)|（\s*）", line)
+            or any(word in line for word in _OCR_STOP_LINES)
+        ):
+            break
+        tail.insert(0, line)
+        index -= 1
+    if len(tail) < 2:
+        return [], lines
+    return tail, lines[: index + 1]
+
+
 def parse_ocr_question(
     text: str,
     *,
@@ -178,35 +208,42 @@ def parse_ocr_question(
         expanded.extend(_split_ocr_line(line))
 
     header_type = _ocr_type(raw)
+    # 学习通把选项字母画在小圆圈里：OCR 会把字母单独识别成一行，而且可能排在
+    # 文本前面（A\n上海）或后面（上海\nA），有时干脆漏掉。先把孤立字母摘出来，
+    # 再按“末尾 N 行即选项”回填，避免整道题被当成一长串题干。
+    lone_letters = [line for line in expanded if re.fullmatch(r"[A-H]", line)]
+    body = [line for line in expanded if not re.fullmatch(r"[A-H]", line)]
+
     stem_lines: list[str] = []
     options: list[dict[str, str]] = []
     index = 0
-    expected = "A"
-    while index < len(expanded):
-        line = expanded[index]
+    while index < len(body):
+        line = body[index]
         option_match = (
             OCR_OPTION_RE.match(line)
             or OCR_OPTION_LOOSE_RE.match(line)
             or OCR_OPTION_SPACE_RE.match(line)
         )
-        option: tuple[str, str] | None = None
-        if option_match:
-            option = (option_match.group(1).upper(), option_match.group(2))
-        elif re.fullmatch(r"[A-H]", line) and line == expected:
-            # 学习通的选项有时被 OCR 拆成“A”一行、“黄河”一行。
-            following = expanded[index + 1] if index + 1 < len(expanded) else ""
-            if following and not re.fullmatch(r"[A-H]", following):
-                option = (line, following)
-                index += 1
-        if option and len(options) < 12:
-            options.append({"key": option[0], "text": option[1].strip()[:1000]})
-            expected = chr(ord(option[0]) + 1)
+        if option_match and len(options) < 12:
+            options.append({
+                "key": option_match.group(1).upper(),
+                "text": option_match.group(2).strip()[:1000],
+            })
             index += 1
             continue
         if options:
             # 选项之后通常是“我的答案/正确答案/解析/得分”，不参与题干。
             index += 1
             continue
+        if (
+            re.match(r"^\s*\d+\.\d+", line)
+            or re.match(r"^\s*题量\s*[：:]", line)
+            or re.match(r"^\s*[一二三四五六七八九十]{1,3}\s*[.、．]", line)
+        ):
+            # 章节标题 / 题量行 / “一.多选题”小标题
+            index += 1
+            continue
+        line = re.sub(r"^\s*\d{1,3}\s*(?=[【\[])", "", line)
         line = re.sub(r"^\s*\d{1,3}\s*[.、．)）]\s*", "", line)
         line = re.sub(r"^\s*\d{1,3}\s+", "", line)
         line = OCR_TYPE_RE.sub("", line).strip()
@@ -214,20 +251,40 @@ def parse_ocr_question(
             stem_lines.append(line)
         index += 1
 
+    keys = [str(key).upper() for key in (letters or []) if str(key).strip()]
+    if not options:
+        expected_options = len(keys) or len(lone_letters)
+        tail, rest = _split_tail_options(stem_lines, expected_options)
+        if tail:
+            options = [{"key": "", "text": text} for text in tail]
+            stem_lines = rest
+
+    # 章节标题 / “题量: 2 满分: 100” / “一.多选题” 都不是题干。
+    stem_lines = [
+        line for line in stem_lines
+        if not re.match(r"^\s*\d+\.\d+", line)
+        and not re.match(r"^\s*题量\s*[：:]", line)
+        and not re.match(r"^\s*[一二三四五六七八九十]{1,3}\s*[.、．]", line)
+    ]
     stem = "\n".join(stem_lines).strip()
     # 去掉剩余单独的题号行；“1中华民族…”这种紧跟中文的只剥离开头 1-2 位。
     stem = re.sub(r"^\s*\d{1,3}\s*\n", "", stem).strip()
     if header_type:
         stem = re.sub(r"^\s*\d{1,2}(?=[\u4e00-\u9fff])", "", stem).strip()
 
-    keys = [str(key).upper() for key in (letters or []) if str(key).strip()]
-    if options and keys and len(options) == len(keys):
+    if options and not any(option["key"] for option in options):
+        if len(lone_letters) == len(options):
+            for option, letter in zip(options, lone_letters, strict=False):
+                option["key"] = letter
+        elif keys and len(keys) == len(options):
+            for option, key in zip(options, keys, strict=False):
+                option["key"] = key
+        else:
+            for position, option in enumerate(options):
+                option["key"] = chr(ord("A") + position)
+    elif options and keys and len(options) == len(keys):
         for option, key in zip(options, keys, strict=False):
             option["key"] = key
-    if options and not keys:
-        # 没有 DOM 选项字母时按顺序补 A/B/C...
-        for index, option in enumerate(options):
-            option["key"] = chr(ord("A") + index)
 
     question_type = header_type or str(type_hint or "")
     if options and len(options) == 2 and all(
@@ -240,7 +297,7 @@ def parse_ocr_question(
 
     # 选项前的单选圈/图标可能被 OCR 成“广”“○”“口”，统一去掉。
     for option in options:
-        cleaned = re.sub(r"^[广○口◯〇●○\s]+", "", option["text"])
+        cleaned = re.sub(r"^[○◯〇●◎◉\s]+", "", option["text"])
         cleaned = re.sub(r"^[^\w\u4e00-\u9fff]+", "", cleaned).strip()
         if cleaned:
             option["text"] = cleaned
@@ -263,6 +320,37 @@ def parse_ocr_question(
         "type": question_type,
         "blanks": blank_count,
     }
+
+
+def _upscale_for_ocr(image: bytes, *, target_width: int = 1600) -> bytes:
+    """Enlarge small screenshots before OCR.
+
+    学习通 renders the brackets ``()`` and the option circles in a small font;
+    at 1:1 RapidOCR drops one of the two ``()`` and often misses the letters,
+    which then breaks option parsing.  A 2x LANCZOS resize fixed both in tests.
+    """
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:  # pragma: no cover - PIL ships with the OCR plugin
+        return image
+    try:
+        with Image.open(io.BytesIO(image)) as source:
+            width, height = source.size
+            if width >= target_width or width <= 0:
+                return image
+            scale = min(3.0, target_width / width)
+            if scale <= 1.05:
+                return image
+            resized = source.convert("RGB").resize(
+                (int(width * scale), int(height * scale)), Image.LANCZOS
+            )
+        buffer = io.BytesIO()
+        resized.save(buffer, format="PNG")
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - OCR still runs on the original bytes
+        return image
 
 
 def _decode_image(value: Any) -> bytes:
@@ -363,8 +451,14 @@ class ChaoxingModule(Module):
         self._answered = 0
         self._errors = 0
         self._agent_last_seen = 0.0
-        self._storage_path = ctx.data_dir / "agent-state.json"
-        self._storage_lock = threading.Lock()
+        self._agent_state = AgentStateStore(
+            ctx.data_dir / "agent-state.json",
+            label="学习通",
+            format_id=STORAGE_FORMAT,
+            version=STORAGE_VERSION,
+            limit=STORAGE_LIMIT,
+        )
+        self._storage_path = self._agent_state.path
 
     # -- Module API --------------------------------------------------------
     def start(self) -> None:
@@ -750,7 +844,7 @@ class ChaoxingModule(Module):
         return {"data_url": data_url}
 
     def _read_question(self, payload: dict[str, Any]) -> dict[str, Any]:
-        image = _decode_image(payload.get("image"))
+        image = _upscale_for_ocr(_decode_image(payload.get("image")))
         provider = self.ctx.optional("media.ocr")
         if provider is None:
             raise ModuleError("未安装 OCR 组件（ocr_rapid），无法识别截图")
@@ -780,71 +874,19 @@ class ChaoxingModule(Module):
 
     # -- cross-subdomain storage ------------------------------------------
     def _storage_load(self, _payload: dict[str, Any]) -> dict[str, Any]:
-        with self._storage_lock:
-            try:
-                if self._storage_path.stat().st_size > STORAGE_LIMIT:
-                    raise ModuleError("学习通页面状态文件过大，未覆盖原文件")
-                data = json.loads(self._storage_path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return {"data": {}}
-            except ModuleError:
-                raise
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ModuleError(f"无法读取学习通页面状态：{exc}") from exc
-            if (
-                not isinstance(data, dict)
-                or data.get("format") != STORAGE_FORMAT
-                or data.get("version") != STORAGE_VERSION
-                or not isinstance(data.get("data"), dict)
-                or len(data.get("data", {})) > 100
-                or any(not isinstance(key, str) or len(key) > 100 for key in data.get("data", {}))
-            ):
-                raise ModuleError("学习通页面状态格式未知或已损坏，未覆盖原文件")
-            return {"data": data["data"]}
+        try:
+            return {"data": self._agent_state.load()}
+        except AgentStateError as exc:
+            raise ModuleError(str(exc)) from exc
 
     def _storage_save(self, payload: dict[str, Any]) -> dict[str, Any]:
         data = payload.get("data")
         if not isinstance(data, dict):
             raise ModuleError("页面状态 data 必须是对象")
-        if len(data) > 100 or any(not isinstance(key, str) or len(key) > 100 for key in data):
-            raise ModuleError("页面状态字段过多或键名无效")
-        agent_id = str(payload.get("agent_id", "") or "")
-        tab_id = str(payload.get("__tab_id", "") or "")
-        with self._lock:
-            if self._active and (
-                agent_id != self._lease_client
-                or tab_id != self._lease_tab_id
-                or time.time() - self._lease_seen > LEASE_TIMEOUT
-            ):
-                raise ModuleError("当前页面没有学习通自动化控制权")
         try:
-            encoded = json.dumps(
-                {
-                    "format": STORAGE_FORMAT,
-                    "version": STORAGE_VERSION,
-                    "data": data,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        except (TypeError, ValueError) as exc:
-            raise ModuleError(f"页面状态不能序列化：{exc}") from exc
-        if len(encoded.encode("utf-8")) > STORAGE_LIMIT:
-            raise ModuleError("页面状态过大")
-        with self._storage_lock:
-            temp_path = self._storage_path.with_name(
-                f"{self._storage_path.name}.{uuid.uuid4().hex}.tmp"
-            )
-            try:
-                self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-                temp_path.write_text(encoded, encoding="utf-8")
-                os.replace(temp_path, self._storage_path)
-            except OSError as exc:
-                try:
-                    temp_path.unlink(missing_ok=True)
-                except OSError:
-                    self.ctx.log("warn", f"清理学习通临时状态文件失败：{temp_path}")
-                raise ModuleError(f"无法保存学习通页面状态：{exc}") from exc
+            self._agent_state.save(data)
+        except AgentStateError as exc:
+            raise ModuleError(str(exc)) from exc
         return {"saved": True}
 
     def _touch(self) -> None:

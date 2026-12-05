@@ -61,6 +61,9 @@ def poll_stub(*, active=True, auto_submit=False, auto_advance=True, extra=""):
         + submit_js
         + ",fill_interval_ms:30,max_questions:10};"
         + "if(p.endsWith('/transcribe-url')) return {text:'LISTENING TRANSCRIPT ABOUT ROBBIE'};"
+        + "if(p.endsWith('/storage-load')) return {data:window.__storage||{}};"
+        + "if(p.endsWith('/storage-save')){window.__storage=(o.body||{}).data||window.__storage||{};"
+        + "window.__storageSaves=(window.__storageSaves||0)+1;return {saved:true};}"
         + "if(p.endsWith('/tts')) return {audio_base64:wavB64(),mime:'audio/wav',ext:'wav',duration:0.6};"
         + "if(p.endsWith('/answer')){window.__answers.push(o.body.question);"
         + "const q=o.body.question||{};if(q.type==='fill'){const n=q.blanks||1;"
@@ -309,9 +312,12 @@ def case_panel_drag(browser):
     page.mouse.up()
     page.wait_for_timeout(400)
     data = page.evaluate("""() => { const h=document.querySelector('#freeocs-welearn-panel');
-      return {left:h.style.left, top:h.style.top, saved:localStorage.getItem('freeocs:welearn:panelPosition')}; }""")
+      return {left:h.style.left, top:h.style.top,
+        saved: JSON.stringify((window.__storage||{}).panelPosition||null),
+        saves: window.__storageSaves||0}; }""")
     page.close()
-    return bool(data["left"]) and bool(data["saved"]), data
+    ok = bool(data["left"]) and data["saved"] not in ("null", "undefined") and data["saves"] >= 1
+    return ok, data
 
 
 def case_console(browser):

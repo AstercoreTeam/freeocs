@@ -58,6 +58,9 @@ STUB = r"""
         state.logs.push(String(body.message || ""));
         return ok({ ok: true });
       }
+      if (path.endsWith("/transcribe-url")) {
+        return ok({ text: "VIDEO TRANSCRIPT: GRANDAD BROKE HIS ARM, NOT HIS LEG." });
+      }
       if (path.endsWith("/answer")) {
         state.answerBodies.push(body);
         return ok({ answer: window.__answerText || "B", question_type: "choice" });
@@ -224,21 +227,118 @@ DISCUSSION = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Discussion fixture</title>
 <style>
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
-  #stage { max-width: 720px; margin: 20px; }
-  textarea { width: 100%; height: 60px; margin-top: 12px; }
-  button { margin-top: 8px; }
-  .discussion-cloud-recordList-item { margin-top: 20px; padding: 8px; border-top: 1px solid #eee; }
+  #stage { max-width: 760px; margin: 20px; }
+  .discussion-cloud-recordList-content-scroll { max-height: 220px; overflow: auto; }
+  .discussion-cloud-recordList-item { margin-top: 12px; padding-top: 8px; border-top: 1px solid #eee; }
+  .ds-discussion-bottom { margin-top: 16px; }
+  .uai-bbs-ant-input { width: 100%; height: 60px; }
+  .submit-btn { margin-top: 8px; }
+  .submit-btn-disabled { opacity: .5; }
 </style></head>
 <body>
 <div id="stage">
-  <h2>Discussion</h2>
-  <p>Think about the following questions and share your answers on the discussion board.</p>
-  <p>1. What are the key characteristics of "I" in the video?</p>
-  <p>2. How does the video use imagery and symbolism?</p>
-  <textarea placeholder="我来评论"></textarea>
-  <button class="btnSubmit" id="publish">发布</button>
-  <div class="discussion-cloud-recordList-item">孙缘 2026.11.15 —— 已有评论内容。</div>
+  <h2>Warming up</h2>
+  <p>Look at the photos and discuss the following questions. Share your answers on the discussion board.</p>
+  <p>1. Who are the people in the photos?</p>
+  <p>2. Where do you think they are?</p>
+  <div class="ds-discussion-recordList">
+    <div class="discussion-cloud-recordList-title">
+      <span class="discussion-cloud-recordList-title-text">全部评论（15条）</span>
+      <span class="order-item active">倒序</span><span class="order-item">正序</span>
+    </div>
+    <div class="discussion-cloud-recordList-content">
+      <div class="discussion-cloud-recordList-content-scroll">
+        <div class="discussion-cloud-recordList-item"><div class="item-content">
+          <div class="avator"><img class="avator-img" alt=""></div>
+          <div class="content"><div class="top"><span class="user-name">孙缘</span></div>
+          <div class="text">They are a daughter and her parents.</div></div>
+        </div></div>
+        <div class="discussion-cloud-recordList-item"><div class="item-content">
+          <div class="avator"><img class="avator-img" alt=""></div>
+          <div class="content"><div class="top"><span class="user-name">钟道辉</span></div>
+          <div class="text">Photo A is in a bedroom and photo B is in the garden.</div></div>
+        </div></div>
+      </div>
+    </div>
+  </div>
+  <div class="ds-discussion-bottom">
+    <div class="ds-discussion-bottom-textArea-container">
+      <div class="uai-bbs-ant-input-textarea discussion-cloud-bottom-textArea">
+        <textarea class="uai-bbs-ant-input" placeholder="说点什么..."></textarea>
+      </div>
+      <div class="ds-discussion-bottom-textArea-count">
+        <span class="discussion-cloud-bottom-textArea-count-terms">0</span> / 5000字符
+      </div>
+    </div>
+    <div class="ds-discussion-bottom-btns">
+      <div class="btns-container">
+        <div class="btns-emoji"><span class="text">表情</span></div>
+        <div class="btns-submit student-btns-submit">
+          <button type="button" class="uai-bbs-ant-btn submit-btn submit-btn-disabled" disabled>
+            <span>发 布</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
+<script>
+  window.__answerText = "THE-UNIQUE-DISCUSSION-ANSWER-FOR-TESTING";
+  const box = document.querySelector(".ds-discussion-bottom textarea");
+  const publish = document.querySelector(".btns-submit .submit-btn");
+  const counter = document.querySelector(".discussion-cloud-bottom-textArea-count-terms");
+  function sync() {
+    counter.textContent = String(box.value.length);
+    publish.disabled = !box.value.trim();
+    publish.classList.toggle("submit-btn-disabled", !box.value.trim());
+  }
+  box.addEventListener("input", sync);
+  publish.addEventListener("click", () => {
+    if (publish.disabled) return;
+    window.__published = (window.__published || 0) + 1;
+    const item = document.createElement("div");
+    item.className = "discussion-cloud-recordList-item";
+    item.innerHTML = '<div class="item-content"><div class="content">' +
+      '<div class="top"><span class="user-name">我</span></div>' +
+      '<div class="text"></div></div></div>';
+    item.querySelector(".text").textContent = box.value;
+    document.querySelector(".discussion-cloud-recordList-content-scroll").appendChild(item);
+    box.value = "";
+    sync();
+  });
+</script>
+</body></html>"""
+
+
+VIDEO_ESSAYS = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Video + essays fixture</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+  #stage { max-width: 720px; margin: 20px; }
+  .item { margin: 12px 0; }
+  textarea { width: 100%; height: 44px; }
+</style></head>
+<body>
+<div id="stage">
+  <h2>Exercise 1</h2>
+  <p>Directions: Watch the video again. Correct the false statements. Write "Correct" if the statement is true.</p>
+  <div class="video-box"><video class="vjs-tech" style="width:480px;height:270px"
+    src="/media/test.webm" preload="auto"></video></div>
+  <div class="item"><p>1. Grandad broke his leg in the fall.</p>
+    <textarea placeholder="Your answer"></textarea></div>
+  <div class="item"><p>2. He fell in the kitchen.</p>
+    <textarea placeholder="Your answer"></textarea></div>
+  <div class="item"><p>3. He had to go to the hospital.</p>
+    <textarea placeholder="Your answer"></textarea></div>
+  <div class="item"><p>4. He stayed in the hospital for several days.</p>
+    <textarea placeholder="Your answer"></textarea></div>
+  <div class="item"><p>5. Grandad is feeling anxious.</p>
+    <textarea placeholder="Your answer"></textarea></div>
+  <button class="cmd_submit">提交</button>
+</div>
+<script>
+  window.__answerText = "Correct";
+</script>
 </body></html>"""
 
 
@@ -265,6 +365,136 @@ BLANK_NUMBERS = r"""<!doctype html>
   // "Room number" is answered with a bare number; the numbering prefix must not
   // eat it (regression: Lee / Janet / 5 -> two answers).
   window.__answerText = "Lee\nJanet\n5";
+</script>
+</body></html>"""
+
+
+PRONUNCIATION = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Pronunciation fixture</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+  #stage { max-width: 760px; margin: 20px; }
+  .abs-direction { font-weight: 600; margin-bottom: 12px; }
+  .option { display: flex; gap: 8px; padding: 6px 0; cursor: pointer; }
+  .option .caption { width: 22px; }
+  .option.picked { background: #e8f0ff; }
+</style></head>
+<body>
+<div id="stage">
+  <div class="question-basic question-abs-question">
+    <div class="layout-container">
+      <div class="layout-direction-container">
+        <div class="abs-direction"><span class="title">Directions:</span>
+          <div class="component-htmlview content">
+            <p>Choose the words in which the stressed syllable changes.</p>
+          </div>
+        </div>
+      </div>
+      <div class="layoutBody-container has-reply">
+        <div class="question-common-abs-reply">
+          <div class="question-common-abs-choice multipleChoice">
+            <div class="component-htmlview ques-title"></div>
+            <div class="option-wrap">
+              <div class="option isNotReview"><div class="caption">A</div>
+                <div class="component-htmlview content"><p>achieve &nbsp; achievement</p></div></div>
+              <div class="option isNotReview"><div class="caption">B</div>
+                <div class="component-htmlview content"><p>standardized &nbsp; standardization</p></div></div>
+              <div class="option isNotReview"><div class="caption">C</div>
+                <div class="component-htmlview content"><p>scenery &nbsp; scenic</p></div></div>
+              <div class="option isNotReview"><div class="caption">D</div>
+                <div class="component-htmlview content"><p>nominate &nbsp; nomination</p></div></div>
+              <div class="option isNotReview"><div class="caption">E</div>
+                <div class="component-htmlview content"><p>publish &nbsp; publication</p></div></div>
+              <div class="option isNotReview"><div class="caption">F</div>
+                <div class="component-htmlview content"><p>possible &nbsp; possibility</p></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <button class="cmd_submit">提交</button>
+</div>
+<script>
+  window.__answerText = "B,D,F";
+  document.querySelectorAll(".option").forEach((option) => {
+    option.addEventListener("click", () => {
+      option.dataset.clicked = "1";
+      option.classList.add("picked");
+    });
+  });
+</script>
+</body></html>"""
+
+
+ACTIVITY_PAGER = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Activity pager fixture</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+  #stage { max-width: 760px; margin: 20px; }
+  .abs-direction { font-weight: 600; margin-bottom: 12px; }
+  .option { display: flex; gap: 8px; padding: 6px 0; cursor: pointer; }
+  .option .caption { width: 22px; }
+  .option.picked { background: #e8f0ff; }
+  .question-common-course-page { margin-top: 16px; display: flex; gap: 12px; }
+</style></head>
+<body>
+<div id="stage">
+  <div id="item-1">
+    <h2>Oral practice 1</h2>
+    <p>Directions: Listen and repeat. Notice how the stressed syllable changes.</p>
+    <div class="question-common-course-page">
+      <button class="prev-btn" disabled>上一题</button>
+      <button class="next-btn" id="next">下一题</button>
+    </div>
+  </div>
+</div>
+<script>
+  window.__nextClicked = 0;
+  window.__answerText = "B,D,F";
+  document.getElementById("next").addEventListener("click", () => {
+    window.__nextClicked += 1;
+    document.getElementById("stage").innerHTML = `
+      <div class="question-basic question-abs-question">
+        <div class="layout-container">
+          <div class="layout-direction-container">
+            <div class="abs-direction"><span class="title">Directions:</span>
+              <div class="component-htmlview content">
+                <p>Choose the words in which the stressed syllable changes.</p>
+              </div>
+            </div>
+          </div>
+          <div class="layoutBody-container has-reply">
+            <div class="question-common-abs-reply">
+              <div class="question-common-abs-choice multipleChoice">
+                <div class="component-htmlview ques-title"></div>
+                <div class="option-wrap">
+                  <div class="option isNotReview"><div class="caption">A</div>
+                    <div class="component-htmlview content"><p>achieve &nbsp; achievement</p></div></div>
+                  <div class="option isNotReview"><div class="caption">B</div>
+                    <div class="component-htmlview content"><p>standardized &nbsp; standardization</p></div></div>
+                  <div class="option isNotReview"><div class="caption">C</div>
+                    <div class="component-htmlview content"><p>scenery &nbsp; scenic</p></div></div>
+                  <div class="option isNotReview"><div class="caption">D</div>
+                    <div class="component-htmlview content"><p>nominate &nbsp; nomination</p></div></div>
+                  <div class="option isNotReview"><div class="caption">E</div>
+                    <div class="component-htmlview content"><p>publish &nbsp; publication</p></div></div>
+                  <div class="option isNotReview"><div class="caption">F</div>
+                    <div class="component-htmlview content"><p>possible &nbsp; possibility</p></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <button class="cmd_submit">提交</button>`;
+    document.querySelectorAll(".option").forEach((option) => {
+      option.addEventListener("click", () => {
+        option.dataset.clicked = "1";
+        option.classList.add("picked");
+      });
+    });
+  });
 </script>
 </body></html>"""
 
@@ -361,6 +591,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return self._send(SELF_EVAL, "text/html; charset=utf-8")
         if path == "/blank-numbers":
             return self._send(BLANK_NUMBERS, "text/html; charset=utf-8")
+        if path == "/video-essays":
+            return self._send(VIDEO_ESSAYS, "text/html; charset=utf-8")
+        if path == "/pronunciation":
+            return self._send(PRONUNCIATION, "text/html; charset=utf-8")
+        if path == "/activity-pager":
+            return self._send(ACTIVITY_PAGER, "text/html; charset=utf-8")
         if path == "/media/test.webm" and self.video_path.exists():
             data = self.video_path.read_bytes()
             self.send_response(200)
@@ -551,6 +787,89 @@ def scenario_discussion_manual(page, base: str) -> tuple[bool, str]:
     return ok, f"manual={manual} filled={text[:24]!r}"
 
 
+def scenario_discussion_publish(page, base: str) -> tuple[bool, str]:
+    """The real course-v2 board: textarea "说点什么..." + disabled 发布 button."""
+    open_fixture(page, f"{base}/discussion?auto_submit=1")
+    deadline = time.time() + 40
+    published = 0
+    while time.time() < deadline:
+        published = page.evaluate("() => window.__published || 0")
+        if published:
+            break
+        time.sleep(1)
+    logs = page.evaluate("() => window.__focTest.logs")
+    clicked = any("发布讨论" in item for item in logs)
+    text = page.evaluate(
+        "() => document.querySelector('.discussion-cloud-recordList-content-scroll')"
+        ".lastElementChild?.innerText || ''"
+    )
+    ok = published == 1 and clicked and "THE-UNIQUE-DISCUSSION-ANSWER" in text
+    return ok, f"published={published} log={clicked} text={text[:40]!r}"
+
+
+def scenario_video_essays(page, base: str) -> tuple[bool, str]:
+    """A <video> plus five textareas must be answered, not skipped as video-only."""
+    open_fixture(page, f"{base}/video-essays")
+    deadline = time.time() + 45
+    filled: list[str] = []
+    while time.time() < deadline:
+        filled = page.evaluate(
+            "() => [...document.querySelectorAll('textarea')].map((e) => e.value.trim())"
+        )
+        if filled and all(filled):
+            break
+        time.sleep(1)
+    logs = page.evaluate("() => window.__focTest.logs")
+    detected = any("检测到视频+题目" in item for item in logs)
+    ok = detected and len(filled) == 5 and all(value == "Correct" for value in filled)
+    return ok, f"detected={detected} filled={filled[:2]}"
+
+
+def scenario_pronunciation(page, base: str) -> tuple[bool, str]:
+    """Stem lives in .abs-direction (empty .ques-title) and it is a multi-choice."""
+    open_fixture(page, f"{base}/pronunciation")
+    deadline = time.time() + 30
+    clicked: list[str] = []
+    while time.time() < deadline:
+        clicked = page.evaluate(
+            "() => [...document.querySelectorAll('.option')]"
+            ".filter((o) => o.dataset.clicked)"
+            ".map((o) => o.querySelector('.caption').textContent.trim())"
+        )
+        if clicked:
+            break
+        time.sleep(1)
+    bodies = page.evaluate("() => window.__focTest.answerBodies")
+    stem_ok = any("stressed syllable" in (body.get("question") or "") for body in bodies)
+    multi_ok = any(body.get("question_type") == "multi-choice" for body in bodies)
+    ok = stem_ok and multi_ok and set(clicked) == {"B", "D", "F"}
+    return ok, f"stem={stem_ok} multi={multi_ok} clicked={clicked}"
+
+
+def scenario_activity_pager(page, base: str) -> tuple[bool, str]:
+    """Item 1 is content with 下一题; the agent must click it instead of leaving."""
+    open_fixture(page, f"{base}/activity-pager")
+    deadline = time.time() + 45
+    clicked: list[str] = []
+    next_clicks = 0
+    while time.time() < deadline:
+        state = page.evaluate(
+            """() => ({
+              next: window.__nextClicked || 0,
+              options: [...document.querySelectorAll('.option')]
+                .filter((o) => o.dataset.clicked)
+                .map((o) => o.querySelector('.caption').textContent.trim()),
+            })"""
+        )
+        next_clicks = state["next"]
+        clicked = state["options"]
+        if len(clicked) >= 3:
+            break
+        time.sleep(1)
+    ok = next_clicks == 1 and set(clicked) == {"B", "D", "F"}
+    return ok, f"next_clicked={next_clicks} clicked={clicked}"
+
+
 def scenario_blank_numbers(page, base: str) -> tuple[bool, str]:
     open_fixture(page, f"{base}/blank-numbers")
     deadline = time.time() + 30
@@ -639,6 +958,10 @@ def main() -> int:
                     ("manual-answer-submitted-page", scenario_manual_answer, {}),
                     ("direct-toggle-answer-flag", scenario_direct_toggle, {}),
                     ("discussion-manual-answer", scenario_discussion_manual, {}),
+                    ("discussion-auto-publish", scenario_discussion_publish, {}),
+                    ("video-with-essays", scenario_video_essays, {}),
+                    ("pronunciation-multi-choice", scenario_pronunciation, {}),
+                    ("activity-item-pager", scenario_activity_pager, {}),
                     ("self-evaluation-scored", scenario_self_eval, {}),
                     ("numeric-blank-answers", scenario_blank_numbers, {}),
                 ):

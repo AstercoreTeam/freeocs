@@ -33,6 +33,7 @@ from .packages import PackageManager
 from .paths import AppPaths, build_paths, ensure_writable
 from .server import LocalServer
 from .transports.browser_bridge import BrowserBridge
+from .ui_state import UiStateStore
 from .usage import UsageStore
 
 logger = logging.getLogger("freeocs.app")
@@ -68,6 +69,10 @@ class Application:
                 self.onboarding.begin()
         self.chromium = ChromiumDownloadManager(self.paths.data_dir / "chromium")
         self.settings = SettingsStore(self.paths.settings_file)
+        # Shell state (sidebar/header toggles, last opened site) lives next to the
+        # data dir instead of the WebView profile so cleaning the browser cache
+        # does not reset the UI.
+        self.ui_state = UiStateStore(self.paths.data_dir / "ui-state.json")
         level = log_level or str(self.settings.core_get("ui", "log_level", "info"))
         setup_logging(self.paths.log_file, level)
         self.events = EventBus()
@@ -397,6 +402,7 @@ class Application:
                 "running": len(running),
                 "items": modules,
             },
+            "ui_state": self.ui_state.load(),
             "events": self.events.since(0, limit=12)["events"],
             "usage": self.usage.summary(),
             "memory": self.memory.snapshot(),

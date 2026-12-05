@@ -86,7 +86,7 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 
 没有可填写控件的页面（单词表、阅读页、无题视频）会自动点“下节”跳过；有题目但模型没有给出答案、或处理出错时，也会跳到下一节，不再停在当前页。
 
-悬浮窗可拖动标题栏移动，位置按站点保存在 `localStorage`；双击标题栏复位。
+悬浮窗可拖动标题栏移动，位置由后端 `package-data/welearn/agent-state.json` 保存（`panelPosition`）；双击标题栏复位。
 
 `data-restoremodel="first"` 的题默认选中第一项，回填前不依赖该状态；点击前会重新读取
 `data-choiced`，只点目标选项。

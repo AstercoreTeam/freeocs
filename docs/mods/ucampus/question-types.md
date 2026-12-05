@@ -19,10 +19,10 @@
 | 问答题 | 多个 textarea | 每个框单独请求模型并填入 | ✅ |
 | 排序/匹配 | `.sortable-list-wrapper` + `.sequence-reply-view-item-text` | 只显示正确顺序，不自动拖拽 | 🧭 源码 |
 | 听力选择 | 音频 + 多道选择题 | 先转写音频，再把转写+题目给模型 | ⚠️ 依赖 ASR |
-| 视频+题目 | `<video>` + 题目 | 先转写音轨；转写失败则停止，不凭题干/选项猜答案 | ⚠️ 依赖 ASR |
+| 视频+题目 | `<video>` + 选择题/填空/问答题（如 “Watch the video again and correct the false statements”） | 先转写音轨并把原文作为材料，再按题型作答；转写失败则停止，不凭题干猜答案 | ⚠️ 依赖 ASR |
 | 纯视频 | 只有 `<video>` | 播放到结束，再进入下一子模块 | ⚠️ 依赖编解码 |
 | 口语上传 | `input[type=file]` + Speaking task / 录音上传 | 生成 TTS 音频写入上传框，停在提交前 | ✅ 依赖 TTS |
-| 讨论区 | “全部评论” + 编辑器 | 填入回答，不点发布 | ⚠️ 需手动发布 |
+| 讨论区（course-v2） | `.ds-discussion-recordList` + `.ds-discussion-bottom` 里的 `textarea`（占位符“说点什么…”）与 `.btns-submit` 下的「发 布」按钮 | 取题干生成英文回答写入编辑器；按钮在输入后才可点，所以会等它启用；默认不点发布，开启自动提交时点「发 布」 | ⚠️ 发布后公开，建议保持手动 |
 | 朗读评分/dubbing | `.button-record` / `.record-icon`；单词朗读页可能是 `.dialog-follow-question-wrapper > .question-reply-content` | 逐句 TTS → 模拟麦克风 → 录音并读分，停在提交前 | ✅ 依赖 TTS |
 | 角色扮演/roleplay | `.question-role-play`；Step 1 `.role-list .role`，Step 2 `.role-reply` + `.record-seat svg` | 自动选角色；逐句按 `.list-item-review.active` 同步配音，每句用独立麦克风流，逐段读分，停在提交前 | ✅ 依赖 TTS |
 | Word bank/纯内容 | 无输入、无题目 | 无题内容页返回 content，自动切下一个 Tab | ✅ 源码 |
@@ -30,6 +30,7 @@
 | 仅 App 端题型 | 正文“该题型暂不支持pc端，请在app端查看”（如 AI dialogue） | 记“仅支持 App 端，已跳过”，不再当成无题目页空等 | ✅ |
 | 登录页/门户页 | 密码框 / sso / portal | 提示先登录后停止 | ✅ |
 | 视频源不可用 | `.video-js` 存在但无 `<video>` 源 | 按内容页跳过，不记录未识别 | ✅ |
+| 一活动多小题 | 底部「上一题 / 下一题」，同一子标签内切换小题（如 Pronunciation › Oral practice 1：先朗读，再选重音变化的单词） | 小题做完点「下一题」继续留在本活动，做满后再提交并切子标签；只认「下一题/下一小题」这类，不会误点「下一步/下一节」 | ✅ 源码 |
 | 其它未知题型 | 无匹配控件 | 保存页面 + AI 网页兜底 | ✅ 源码 |
 
 ## 2. 模型上下文规则

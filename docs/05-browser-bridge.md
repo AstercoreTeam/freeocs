@@ -515,3 +515,17 @@ Thorium 下载内置了 4 个镜像：GitHub、`ghproxy.net`、`gh-proxy.com`、
 - 从任意网页 console 执行 `fetch('http://127.0.0.1:8765/api/module/ucampus/answer', ...)`，应被 CORS/头部校验拒绝。
 - 非白名单页面请求模块 API，应 403。
 - 路径穿越请求 `/packages/../../etc/passwd`，应 400/404。
+
+## 页面状态与设置（后端持久化）
+
+页面 Agent 不再用 `localStorage` 保存状态：它是按浏览器 profile 隔离的，换浏览器或清站点数据就会把「自动提交」、提交交接、悬浮窗位置全部重置。现在分三类落盘：
+
+| 数据 | 位置 | 读/写接口 |
+| --- | --- | --- |
+| 模块设置（自动提交、直接生成、填空直接填写…） | `config/settings.json` 的模块段 | 面板开关 → `/api/module/<id>/set-option`；设置页直接改 |
+| 页面运行时状态（`clientId`、`runState`、`submitHandoff`、`courseStart`、`panelPosition`、`panelCollapsed`） | `package-data/<模块>/agent-state.json` | `/api/module/<id>/storage-load`、`storage-save` |
+| 外壳界面状态（侧边栏/顶栏折叠、上次打开的站点） | `data/ui-state.json` | pywebview `get_ui_state` / `update_ui_state` |
+
+- `agent-state.json` 带 `format`/`version` 头，写入走临时文件 + `os.replace`，超过 1 MB 或字段过多会被拒绝；
+- 页面 Agent 首次加载会把旧的 `freeocs:<模块>:*` 值迁到后端再删除；两个开关会被重放成模块设置；
+- `ui-state.json` 损坏时按默认值启动，不阻塞外壳。

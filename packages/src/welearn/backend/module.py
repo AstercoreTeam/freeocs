@@ -9,18 +9,17 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import shutil
 import subprocess
 import threading
 import time
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from freeocs.agent_state import AgentStateError, AgentStateStore
 from freeocs.sdk import Module, ModuleContext, ModuleError
 
 STORAGE_FORMAT = "freeocs.welearn.agent-state"
@@ -193,8 +192,14 @@ class WelearnModule(Module):
         self._filled = 0
         self._errors = 0
         self._agent_last_seen = 0.0
-        self._storage_path = ctx.data_dir / "agent-state.json"
-        self._storage_lock = threading.Lock()
+        self._agent_state = AgentStateStore(
+            ctx.data_dir / "agent-state.json",
+            label="WE Learn",
+            format_id=STORAGE_FORMAT,
+            version=STORAGE_VERSION,
+            limit=STORAGE_LIMIT,
+        )
+        self._storage_path = self._agent_state.path
         self._transcript_cache: dict[str, dict[str, Any]] = {}
 
     # -- lifecycle ---------------------------------------------------------
@@ -737,34 +742,15 @@ class WelearnModule(Module):
 
     # -- cross-page storage ------------------------------------------------
     def _storage_load(self, _payload: dict[str, Any]) -> dict[str, Any]:
-        with self._storage_lock:
-            try:
-                if self._storage_path.stat().st_size > STORAGE_LIMIT:
-                    raise ModuleError("WE Learn 页面状态文件过大，未覆盖原文件")
-                data = json.loads(self._storage_path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return {"data": {}}
-            except ModuleError:
-                raise
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ModuleError(f"无法读取 WE Learn 页面状态：{exc}") from exc
-            if (
-                not isinstance(data, dict)
-                or data.get("format") != STORAGE_FORMAT
-                or data.get("version") != STORAGE_VERSION
-                or not isinstance(data.get("data"), dict)
-                or len(data.get("data", {})) > 100
-                or any(not isinstance(key, str) or len(key) > 100 for key in data.get("data", {}))
-            ):
-                raise ModuleError("WE Learn 页面状态格式未知或已损坏，未覆盖原文件")
-            return {"data": data["data"]}
+        try:
+            return {"data": self._agent_state.load()}
+        except AgentStateError as exc:
+            raise ModuleError(str(exc)) from exc
 
     def _storage_save(self, payload: dict[str, Any]) -> dict[str, Any]:
         data = payload.get("data")
         if not isinstance(data, dict):
             raise ModuleError("页面状态 data 必须是对象")
-        if len(data) > 100 or any(not isinstance(key, str) or len(key) > 100 for key in data):
-            raise ModuleError("页面状态字段过多或键名无效")
         agent_id = str(payload.get("agent_id", "") or "")
         tab_id = str(payload.get("__tab_id", "") or "")
         with self._lock:
@@ -775,29 +761,9 @@ class WelearnModule(Module):
             ):
                 raise ModuleError("当前页面没有 WE Learn 自动化控制权")
         try:
-            encoded = json.dumps(
-                {"format": STORAGE_FORMAT, "version": STORAGE_VERSION, "data": data},
-                ensure_ascii=False,
-                indent=2,
-            )
-        except (TypeError, ValueError) as exc:
-            raise ModuleError(f"页面状态不能序列化：{exc}") from exc
-        if len(encoded.encode("utf-8")) > STORAGE_LIMIT:
-            raise ModuleError("页面状态过大")
-        with self._storage_lock:
-            temp_path = self._storage_path.with_name(
-                f"{self._storage_path.name}.{uuid.uuid4().hex}.tmp"
-            )
-            try:
-                self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-                temp_path.write_text(encoded, encoding="utf-8")
-                os.replace(temp_path, self._storage_path)
-            except OSError as exc:
-                try:
-                    temp_path.unlink(missing_ok=True)
-                except OSError:
-                    self.ctx.log("warn", f"清理 WE Learn 临时状态文件失败：{temp_path}")
-                raise ModuleError(f"无法保存 WE Learn 页面状态：{exc}") from exc
+            self._agent_state.save(data)
+        except AgentStateError as exc:
+            raise ModuleError(str(exc)) from exc
         return {"saved": True}
 
     def _touch(self) -> None:
