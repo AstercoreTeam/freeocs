@@ -4308,23 +4308,23 @@
           role = (firstCard.innerText || "").trim().split(/\s+/)[0];
         }
         let step2 = false;
-        for (let attempt = 0; attempt < 25; attempt += 1) {
-          if (attempt === 0 || attempt % 2 === 1) {
-            const card = freshCard() || firstCard;
-            if (card) {
-              const target = card.querySelector("label") || card;
-              // 选中角色的是 .role 卡片本身的 onClick；label 只切换 radio 外观。
-              if (!reactClick(card) && !reactClick(target)) {
-                virtualClick(card);
-              }
-              nativeClick(card);
+        // 每次点击后给页面最多 4 秒反应；不要连续点击，二元切换可能把选中取消。
+        for (let round = 0; round < 4 && !step2; round += 1) {
+          const card = freshCard() || firstCard;
+          if (card) {
+            const target = card.querySelector("label") || card;
+            // 选中角色的是 .role 卡片本身的 onClick；label 只切换 radio 外观。
+            if (!reactClick(card) && !reactClick(target)) {
+              virtualClick(card);
             }
           }
-          await wait(400);
-          if (doc.querySelector(".role-reply") ||
-            doc.querySelector(".role-reply .record-seat")) {
-            step2 = true;
-            break;
+          for (let tick = 0; tick < 10; tick += 1) {
+            await wait(400);
+            if (doc.querySelector(".role-reply") ||
+              doc.querySelector(".role-reply .record-seat")) {
+              step2 = true;
+              break;
+            }
           }
         }
         if (!step2) {
