@@ -32,6 +32,27 @@
   // course tab for the single automation client slot.
   if (location.hostname === "ucloud.unipus.cn") return;
 
+  // 角色扮演的“启动录音超时”若是 alert/confirm，会阻塞整页并让自动化卡死。
+  // 这里接管原生弹窗，记录文本后直接返回，交给流程决定是否重试。
+  try {
+    if (!globalThis.__freeocs_ucampus_dialog_patched__) {
+      const notify = (message) => {
+        try {
+          globalThis.__freeocs_ucampus_last_dialog = String(message || "");
+        } catch (_) {
+          // Ignore.
+        }
+        return true;
+      };
+      window.alert = notify;
+      window.confirm = () => true;
+      window.prompt = () => "";
+      globalThis.__freeocs_ucampus_dialog_patched__ = true;
+    }
+  } catch (_) {
+    // Ignore.
+  }
+
   const RUN_STATE_KEY = "ucampusAssistantRunState";
   const COURSE_START_KEY = "ucampusAssistantPendingCourseStart";
   function gmGet(key, fallback) {
@@ -4335,11 +4356,20 @@
         await wait(1500);
         continue;
       }
+      const nativeDialog = String(globalThis.__freeocs_ucampus_last_dialog || "");
+      if (/启动录音超时|录音超时|请检查麦克风/.test(nativeDialog)) {
+        globalThis.__freeocs_ucampus_last_dialog = "";
+        updateRunLog("角色扮演：弹出“启动录音超时”，关闭后重试", "warn");
+        await wait(800);
+        clickMic();
+        await wait(1500);
+        continue;
+      }
       const row = activeRow();
       const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
       if (isMine && recorderRunning() && !stopping) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
-        await wait(700);
+        await wait(1500);
         const stillMine = activeRow() &&
           rowRole(activeRow()).toLowerCase() === role.toLowerCase();
         if (!stillMine || !recorderRunning()) {
