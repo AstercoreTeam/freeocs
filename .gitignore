@@ -40,7 +40,7 @@ tools/
 .inspect/
 
 # Downloaded Chromium dev snapshot (portable, not synced with code)
-chromium/
+/chromium/
 chrome-win/
 chrome-linux/
 chrome-mac/

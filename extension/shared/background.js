@@ -7,7 +7,7 @@
 
 /* llmFWL browser bridge - background service worker / event page. */
 const ext = globalThis.browser || globalThis.chrome;
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 const CLIENT_HEADER = "X-FreeOCS-Client";
 const CLIENT_VALUE = "browser-bridge";
 const DEFAULT_PORT = 8765;
@@ -312,6 +312,30 @@ async function handleMessage(message, sender) {
         return { ok: false, error: (data && data.error) || `HTTP ${response.status}` };
       }
       return data;
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  }
+  if (message.type === "freeocs:inject-agent") {
+    const tabId = sender.tab && sender.tab.id;
+    const frameId = typeof sender.frameId === "number" ? sender.frameId : 0;
+    if (tabId == null) return { ok: false, error: "缺少目标标签页" };
+    try {
+      const response = await fetch(String(message.url || ""));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const code = await response.text();
+      if (!code) throw new Error("Agent 脚本为空");
+      // MAIN-world injection bypasses a strict page CSP (Firefox 128+ /
+      // Chromium 95+), unlike a <script src> element the page can block.
+      await ext.scripting.executeScript({
+        target: { tabId, frameIds: [frameId] },
+        world: "MAIN",
+        func: (source) => {
+          (0, eval)(source);
+        },
+        args: [code],
+      });
+      return { ok: true };
     } catch (error) {
       return { ok: false, error: String(error && error.message ? error.message : error) };
     }

@@ -174,7 +174,8 @@ content script 通过 `<script src="bundle_url">` 把 Agent 注入**页面主世
 - 服务端读取 Agent 文件时做路径校验与大小限制（默认 2 MB）。
 - content script 用 DOM dataset 防重复注入；Agent 自身也有 guard。
 - 如果模块未运行，Agent 仍然注入，但只做轻量轮询/等待，不执行自动化。
-- 如果目标页面 CSP 禁止 `http://127.0.0.1` 脚本，注入会失败；content script 会上报错误。v1 以“目标站点允许 localhost 脚本”为前提；后续可评估 `chrome.userScripts` 或扩展内打包 Agent 的回退方案。
+- 如果目标页面 CSP 禁止 `http://127.0.0.1` 脚本（例如学习通的课程页），`<script src>` 会触发 `onerror`；content script 随即回退到扩展后台：由后台 `fetch` 取回 bundle，再用 `scripting.executeScript({world:"MAIN", func})` 在主世界执行。扩展注入不受页面 CSP 约束（Firefox 128+、Chromium 95+），因此学习通也能弹出面板。
+- 回退路径依赖 `world: "MAIN"`，Firefox 清单的 `strict_min_version` 已提升到 128；更旧的浏览器仍会走 `<script src>`，失败时日志会带上具体错误原因。
 
 ### 3.6 模块 API 代理
 

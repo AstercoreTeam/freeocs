@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "llmFWL Browser Bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "llmFWL 本地学习助手的浏览器中继（仅连接 127.0.0.1）。",
   "permissions": [
     "tabs",
@@ -26,7 +26,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "freeocs-bridge@local",
-      "strict_min_version": "115.0",
+      "strict_min_version": "128.0",
       "data_collection_permissions": {
         "required": [
           "none"
