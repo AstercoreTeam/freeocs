@@ -4231,16 +4231,27 @@
     ).filter(Boolean);
     const chosenMatch = /Choose a role\s*[：:]\s*([A-Za-z]+)/i.exec(text);
     let role = chosenMatch ? chosenMatch[1] : "";
-    if (!role) {
-      // 新版角色扮演是「Step 1. Choose a role」的卡片：Mark / Kate / Janet。
-      // 没有预设角色时默认选最后一个（通常是学习者要扮演的一方）。
-      const roleCard = cardElements.length ? cardElements[cardElements.length - 1] : null;
+    const roleReplyShown = () => Boolean(doc.querySelector(".role-reply"));
+    // 页面正文里可能残留上次选择的角色名（"Choose a role：Mark"），但 UI 仍停在
+    // 选角页；所以只要第二步没出现，就一定要重新点一次角色卡片。
+    if (!role || !roleReplyShown()) {
+      const pickCard = () => {
+        if (role) {
+          const match = cardElements.find((element) =>
+            (element.innerText || "").trim().split(/\s+/)[0]
+              .toLowerCase() === role.toLowerCase()
+          );
+          if (match) return match;
+        }
+        return cardElements.length ? cardElements[cardElements.length - 1] : null;
+      };
+      const roleCard = pickCard();
       if (roleCard) {
-        role = (roleCard.innerText || "").trim().split(/\s+/)[0];
-        // 和录音按钮一样，React 的处理挂在卡片内部的 label/svg 上。
+        if (!role) {
+          role = (roleCard.innerText || "").trim().split(/\s+/)[0];
+        }
         const roleTarget = roleCard.querySelector("label") || roleCard;
-        // 选中角色的是 .role 卡片本身的 onClick；label 的 handler 只做 radio
-        // 外观切换，先调用卡片本身。
+        // 选中角色的是 .role 卡片本身的 onClick；label 只切换 radio 外观。
         if (!reactClick(roleCard) && !reactClick(roleTarget)) {
           virtualClick(roleCard);
         }
@@ -4258,7 +4269,7 @@
           }
         }
         if (!step2) {
-          throw new Error("角色选择后没有进入录音步骤（角色卡片可能要点内部 label/svg）");
+          throw new Error("角色选择后没有进入录音步骤（角色卡片点不动，或页面停在选角页）");
         }
         updateRunLog(`角色扮演：已选择 ${role}，进入录音步骤`, "info");
         await wait(500);
