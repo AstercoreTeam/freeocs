@@ -4338,6 +4338,14 @@
       const row = activeRow();
       const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
       if (isMine && recorderRunning() && !stopping) {
+        // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
+        await wait(700);
+        const stillMine = activeRow() &&
+          rowRole(activeRow()).toLowerCase() === role.toLowerCase();
+        if (!stillMine || !recorderRunning()) {
+          await wait(300);
+          continue;
+        }
         playLine(buffers[nextIndex]);
         updateRunLog(
           `角色扮演：播放第 ${nextIndex + 1}/${buffers.length} 句`,
