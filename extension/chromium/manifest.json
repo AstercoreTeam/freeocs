@@ -30,6 +30,18 @@
       ],
       "run_at": "document_start",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "*://ucontent.unipus.cn/*",
+        "*://ucloud.unipus.cn/*"
+      ],
+      "js": [
+        "mic-shim.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
     }
   ]
 }
