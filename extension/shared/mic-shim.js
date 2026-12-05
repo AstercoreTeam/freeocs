@@ -15,9 +15,37 @@
 
   const state = { enabled: false };
 
+  const ensureContext = () => {
+    if (state.context) return state.context;
+    const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      state.context = new AC();
+      globalThis.__ucaVirtualContext = state.context;
+    } catch (error) {
+      return null;
+    }
+    return state.context;
+  };
+
+  // 页面每次录音结束可能会 stop() 掉音轨，复用同一个 stream 会导致第二句
+  // 起不来（表现为“录音启动超时”），所以每次请求都新建一个 destination。
+  const freshStream = () => {
+    const context = ensureContext();
+    if (!context) return null;
+    try {
+      state.destination = context.createMediaStreamDestination();
+      globalThis.__ucaVirtualDest = state.destination;
+      globalThis.__ucaDubbingStream = state.destination.stream;
+      return state.destination.stream;
+    } catch (error) {
+      return null;
+    }
+  };
+
   const virtualStream = () => {
     if (!state.enabled) return null;
-    return globalThis.__ucaDubbingStream || null;
+    return freshStream();
   };
 
   globalThis.__freeocsSetVirtualMic = (enabled) => {

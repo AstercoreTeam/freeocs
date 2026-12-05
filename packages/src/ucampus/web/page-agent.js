@@ -4502,9 +4502,11 @@
 
     const playLine = (buffer) => {
       try {
+        const sink = pageWindow.__ucaVirtualDest || destination;
+        try { pageWindow.__ucaVirtualContext?.resume?.(); } catch (error) { /* ignore */ }
         const node = context.createBufferSource();
         node.buffer = buffer;
-        node.connect(destination);
+        node.connect(sink);
         // 同时从扬声器放出来：如果页面没使用注入的流（而是真实麦克风），
         // 声音也能被麦克风采到。
         try { node.connect(context.destination); } catch (error) { /* ignore */ }
