@@ -17,6 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_STAGE = ROOT / "build" / "tools"
+
+
+def _platform() -> str:
+    """Return the running platform; tests replace this to simulate other OSes."""
+    return sys.platform
 _SOURCE_ITEMS = (
     "main.py",
     "pyproject.toml",
@@ -72,7 +77,7 @@ _PLATFORM_TOOLS_FILES = {
 
 
 def platform_tools_files(platform: str | None = None) -> tuple[str, ...]:
-    key = platform or ("win32" if sys.platform == "win32" else "linux")
+    key = platform or ("win32" if _platform() == "win32" else "linux")
     return _PLATFORM_TOOLS_FILES.get(key, ("adb",))
 
 
@@ -126,7 +131,7 @@ def resolve_platform_tools(explicit: Path | None = None) -> Path | None:
     found = shutil.which("adb")
     if found:
         candidates.append(Path(found).resolve().parent)
-    if sys.platform == "win32":
+    if _platform() == "win32":
         local = os.environ.get("LOCALAPPDATA", "").strip()
         if local:
             candidates.append(Path(local) / "Android" / "Sdk" / "platform-tools")
@@ -180,7 +185,7 @@ def build(
         import PyInstaller  # noqa: F401
     except ImportError:
         raise SystemExit("未安装 PyInstaller：uv pip install pyinstaller（或安装 dev extra）") from None
-    sep = ";" if sys.platform == "win32" else ":"
+    sep = ";" if _platform() == "win32" else ":"
     dist_dir = Path(output_dir).expanduser().resolve() if output_dir else ROOT / "dist"
     work_dir = dist_dir.parent / "build" / name
     data_dirs = ["web", "packages/dist", "extension/dist"]
@@ -203,9 +208,9 @@ def build(
         "--collect-submodules=webview",
     ]
     icon = ROOT / "assets" / "app.ico"
-    if sys.platform == "win32" and icon.is_file():
+    if _platform() == "win32" and icon.is_file():
         cmd.extend(["--icon", str(icon)])
-    if sys.platform.startswith("linux"):
+    if _platform().startswith("linux"):
         cmd.extend(
             [
                 "--hidden-import=webview.platforms.gtk",
@@ -289,7 +294,7 @@ def build(
     if result.returncode != 0:
         raise SystemExit(f"PyInstaller 失败，退出码 {result.returncode}")
     if onefile:
-        output = dist_dir / (name + (".exe" if sys.platform == "win32" else ""))
+        output = dist_dir / (name + (".exe" if _platform() == "win32" else ""))
         print(f"[build] 单文件：{output}")
     else:
         output = dist_dir / name
@@ -380,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cleanup_residual_dirs()
     requested_platform = "windows" if args.windows else "linux" if args.linux else None
-    current_platform = "windows" if sys.platform == "win32" else "linux" if sys.platform.startswith("linux") else None
+    current_platform = "windows" if _platform() == "win32" else "linux" if _platform().startswith("linux") else None
     if requested_platform and requested_platform != current_platform:
         parser.error(f"PyInstaller 不支持跨平台构建；请在 {requested_platform} 主机上运行")
     output = build(
@@ -394,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         console=args.console,
     )
     dist_dir = args.output_dir.expanduser().resolve() if args.output_dir else ROOT / "dist"
-    if args.tar and sys.platform != "win32" and output.suffix != ".exe":
+    if args.tar and _platform() != "win32" and output.suffix != ".exe":
         if output.is_dir():
             package_onedir(args.name, "gztar", dist_dir)
     if args.zip:

@@ -24,7 +24,7 @@ def test_windows_build_does_not_collect_gtk(monkeypatch: pytest.MonkeyPatch) -> 
         commands.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app, "_platform", lambda: "win32")
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
     monkeypatch.setattr(build_app, "resolve_platform_tools", lambda _explicit=None: None)
 
@@ -43,7 +43,7 @@ def test_linux_build_collects_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
         commands.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(build_app.sys, "platform", "linux")
+    monkeypatch.setattr(build_app, "_platform", lambda: "linux")
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
     monkeypatch.setattr(build_app, "resolve_platform_tools", lambda _explicit=None: None)
 
@@ -54,14 +54,14 @@ def test_linux_build_collects_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_windows_target_option_is_supported(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app, "_platform", lambda: "win32")
     monkeypatch.setattr(build_app, "build", lambda **_: Path("llmFWL.exe"))
 
     assert build_app.main(["--windows"]) == 0
 
 
 def test_cross_platform_target_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(build_app.sys, "platform", "linux")
+    monkeypatch.setattr(build_app, "_platform", lambda: "linux")
 
     with pytest.raises(SystemExit) as exc_info:
         build_app.main(["--windows"])
@@ -115,7 +115,7 @@ def test_build_adds_bundled_platform_tools(
         commands.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app, "_platform", lambda: "win32")
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
     monkeypatch.setattr(build_app, "TOOLS_STAGE", tmp_path / "stage")
 
@@ -138,7 +138,7 @@ def test_build_can_skip_platform_tools(
         commands.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app, "_platform", lambda: "win32")
     monkeypatch.setattr(build_app.subprocess, "run", fake_run)
 
     build_app.build(

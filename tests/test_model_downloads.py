@@ -20,6 +20,9 @@ from freeocs.model_downloads import ModelDownloadError, ModelDownloadManager
 def _skip_mirror_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     # Most tests assert the deterministic fallback order; probing has its own test.
     monkeypatch.setattr(model_downloads, "probe_mirrors", lambda *args, **kwargs: [])
+    # An ambient HF_ENDPOINT would collapse the mirror list to a single "custom"
+    # entry; tests that need it set it explicitly.
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
 
 
 class FakeResponse:
