@@ -4072,36 +4072,50 @@
       await wait(1800);
     }
 
-    const lines = text.split(/\n+/)
-      .map((item) => item.replace(/\s+/g, " ").trim())
-      .filter(Boolean);
-    // 角色名从页面角色卡/台词里动态取（Mark / Kate / Janet …），不再写死
-    // Janet/Porter；每行形如 "Mark You know, it sounds crazy …"，续行并入
-    // 当前角色。
-    const roleNames = [...new Set([
-      ...roleCards,
-      role,
-    ].map((name) => String(name || "").trim()).filter(Boolean))];
-    const scoreIndex = Math.max(0, lines.lastIndexOf("Score"));
-    const dialogue = [];
-    let currentRole = "";
-    for (let index = scoreIndex; index < lines.length; index += 1) {
-      const line = lines[index];
-      if (/^Score$/i.test(line)) continue;
-      const matched = roleNames.find((name) =>
-        line === name || line.toLowerCase().startsWith(name.toLowerCase() + " ")
-      );
-      if (matched) {
-        currentRole = matched;
-        const rest = line.slice(matched.length).trim();
-        if (rest) dialogue.push({ role: matched, text: rest });
-        continue;
-      }
-      if (currentRole && line) dialogue.push({ role: currentRole, text: line });
-    }
-    const learnerLines = dialogue.filter((item) =>
-      item.role.toLowerCase() === role.toLowerCase()
+    // 真实结构：.role-play-quiz > .list-item-review > .role-text-wrapper
+    //   .role（角色名） + .text（台词） + .score（该句评分）
+    // 直接按 DOM 解析，避免用 innerText 时把目录/面包屑也算进来。
+    const rows = [...doc.querySelectorAll(".role-play-quiz .list-item-review")]
+      .map((row) => {
+        const roleEl = row.querySelector(".role-text-wrapper .role");
+        const textEl = row.querySelector(".role-text-wrapper .text");
+        return {
+          row,
+          role: (roleEl?.innerText || "").trim().split(/\s+/)[0] || "",
+          text: (textEl?.innerText || "").trim().replace(/\s+/g, " ") || "",
+          score: row.querySelector(".score"),
+        };
+      })
+      .filter((item) => item.role && item.text);
+    let learnerLines = rows.filter(
+      (item) => item.role.toLowerCase() === role.toLowerCase()
     );
+    if (!learnerLines.length) {
+      // 兼容旧版纯文本布局：按 "角色名 台词" 逐行解析。
+      const lines = text.split(/\n+/)
+        .map((item) => item.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      const scoreIndex = Math.max(0, lines.lastIndexOf("Score"));
+      let currentRole = "";
+      const dialogue = [];
+      for (let index = scoreIndex; index < lines.length; index += 1) {
+        const line = lines[index];
+        if (/^Score$/i.test(line)) continue;
+        const matched = roleNames.find((name) =>
+          line === name || line.toLowerCase().startsWith(name.toLowerCase() + " ")
+        );
+        if (matched) {
+          currentRole = matched;
+          const rest = line.slice(matched.length).trim();
+          if (rest) dialogue.push({ role: matched, text: rest });
+          continue;
+        }
+        if (currentRole && line) dialogue.push({ role: currentRole, text: line });
+      }
+      learnerLines = dialogue.filter((item) =>
+        item.role.toLowerCase() === role.toLowerCase()
+      );
+    }
     const findMic = () => [...doc.querySelectorAll(
       ".role-reply .record-seat, .role-reply .button-record, " +
       "img[alt='录音'], img[help='录音'], [class*='record']"
@@ -4215,7 +4229,15 @@
     dismissRecordingError();
     await wait(500);
 
-    const readScores = () => [...doc.querySelectorAll("*")]
+    const readScores = () => {
+      const rowScores = [...doc.querySelectorAll(".role-play-quiz .list-item-review .score")]
+        .filter((element) => !/\bhide\b/.test(String(element.className || "")))
+        .map((element) => Number((element.innerText || "").trim()))
+        .filter((value) => Number.isFinite(value) && value > 0 && value <= 100);
+      if (rowScores.length) return rowScores;
+      return readLooseScores();
+    };
+    const readLooseScores = () => [...doc.querySelectorAll("*")]
       .filter((element) => {
         const value = (element.innerText || "").trim();
         return /^\d{1,3}$/.test(value) && !element.querySelector("*") &&
