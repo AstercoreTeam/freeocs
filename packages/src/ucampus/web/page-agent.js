@@ -6047,8 +6047,11 @@
     // A video page may carry any question type below the player.  Only the
     // content-based types need the video transcript; matching/sorting and the
     // self-check style pages can be answered from the page itself.
+    // 排序/匹配题经常要求"根据视频内容把句子配给说话人"，同样需要转写；
+    // 之前只给选择/填空类转写，匹配题只能凭页面零散信息作答。
     const videoNeedsTranscript = ["choice", "multi-choice", "vocabulary", "dropdown",
-      "blank", "blanks", "essays", "oral"].includes(previewControls.type);
+      "blank", "blanks", "essays", "oral", "matching", "matching-letters",
+      "paragraph", "banked"].includes(previewControls.type);
     const videoAnswerable = !["unsupported", "video", "content"].includes(
       previewControls.type
     );
