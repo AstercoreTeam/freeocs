@@ -4073,26 +4073,78 @@
     return "";
   }
 
+  function splitSpeechChunks(text, limit = 280) {
+    const sentences = String(text || "")
+      .split(/(?<=[.!?;:])\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const chunks = [];
+    let current = "";
+    for (const sentence of sentences) {
+      if (!current) {
+        current = sentence;
+      } else if ((current + " " + sentence).length <= limit) {
+        current += " " + sentence;
+      } else {
+        chunks.push(current);
+        current = sentence;
+      }
+      while (current.length > limit) {
+        chunks.push(current.slice(0, limit));
+        current = current.slice(limit);
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks.length ? chunks : [String(text || "")];
+  }
+
   async function recordDubbingItem(item) {
     const speech = item.speechText || item.text;
     let blob = null;
-    for (let attempt = 0; attempt < 3 && !blob; attempt += 1) {
-      try {
-        blob = await request("/api/speech", { text: speech }, "blob");
-      } catch (error) {
-        if (attempt >= 2) throw error;
-        updateRunLog(`第 ${item.index + 1} 句语音合成失败，重试：${error.message}`, "warn");
-        await wait(1500);
+    // 整段朗读会远超 TTS 单次上限，长文本改成按句切块合成。
+    if (speech.length <= 300) {
+      for (let attempt = 0; attempt < 3 && !blob; attempt += 1) {
+        try {
+          blob = await request("/api/speech", { text: speech }, "blob");
+        } catch (error) {
+          if (attempt >= 2) throw error;
+          updateRunLog(`第 ${item.index + 1} 句语音合成失败，重试：${error.message}`, "warn");
+          await wait(1500);
+        }
       }
+      if (!blob) throw new Error("语音合成未返回音频。");
     }
-    if (!blob) throw new Error("语音合成未返回音频。");
     const pageWindow = installDubbingMic();
     if (!pageWindow) throw new Error("页面没有可用的麦克风接口。");
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
     if (!AudioContextClass) throw new Error("页面不支持 Web Audio。");
     const context = new AudioContextClass();
     await resumeAudioContext(context);
-    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    let buffer = null;
+    if (speech.length > 300) {
+      const chunks = splitSpeechChunks(speech);
+      updateRunLog(`整段朗读：分 ${chunks.length} 段合成`, "info");
+      const pieces = [];
+      for (const chunk of chunks) {
+        const chunkBlob = await request("/api/speech", { text: chunk }, "blob");
+        pieces.push(await context.decodeAudioData(await chunkBlob.arrayBuffer()));
+      }
+      const rate = context.sampleRate;
+      const total = pieces.reduce((sum, piece) => sum + piece.duration, 0) +
+        0.15 * Math.max(0, pieces.length - 1);
+      const combined = context.createBuffer(1, Math.ceil(total * rate), rate);
+      let offset = 0;
+      for (const piece of pieces) {
+        combined.getChannelData(0).set(
+          piece.getChannelData(0),
+          Math.floor(offset * rate)
+        );
+        offset += piece.duration + 0.15;
+      }
+      buffer = combined;
+    } else {
+      buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    }
     const destination = context.createMediaStreamDestination();
     const source = context.createBufferSource();
     source.buffer = buffer;
