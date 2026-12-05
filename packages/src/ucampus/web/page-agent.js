@@ -4256,27 +4256,41 @@
         }
         return cardElements.length ? cardElements[cardElements.length - 1] : null;
       };
-      const roleCard = pickCard();
-      if (roleCard) {
-        if (!role) {
-          role = (roleCard.innerText || "").trim().split(/\s+/)[0];
+      const freshCard = () => {
+        // React 重渲染会替换节点，每次点击前重新查询，避免点到已脱离文档的旧节点。
+        const list = [...doc.querySelectorAll(".role-list .role")].filter(visible);
+        if (role) {
+          const match = list.find((element) =>
+            (element.innerText || "").trim().split(/\s+/)[0]
+              .toLowerCase() === role.toLowerCase()
+          );
+          if (match) return match;
         }
-        const roleTarget = roleCard.querySelector("label") || roleCard;
-        // 选中角色的是 .role 卡片本身的 onClick；label 只切换 radio 外观。
-        if (!reactClick(roleCard) && !reactClick(roleTarget)) {
-          virtualClick(roleCard);
+        return list.length ? list[list.length - 1] : null;
+      };
+      const firstCard = freshCard() || pickCard();
+      if (firstCard) {
+        if (!role) {
+          role = (firstCard.innerText || "").trim().split(/\s+/)[0];
         }
         let step2 = false;
         for (let attempt = 0; attempt < 25; attempt += 1) {
+          if (attempt === 0 || attempt % 2 === 1) {
+            const card = freshCard() || firstCard;
+            if (card) {
+              const target = card.querySelector("label") || card;
+              // 选中角色的是 .role 卡片本身的 onClick；label 只切换 radio 外观。
+              if (!reactClick(card) && !reactClick(target)) {
+                virtualClick(card);
+              }
+              nativeClick(card);
+            }
+          }
           await wait(400);
           if (doc.querySelector(".role-reply") ||
             doc.querySelector(".role-reply .record-seat")) {
             step2 = true;
             break;
-          }
-          if ((attempt < 4 || attempt % 2 === 0) &&
-            !reactClick(roleCard) && !reactClick(roleTarget)) {
-            virtualClick(roleCard);
           }
         }
         if (!step2) {
