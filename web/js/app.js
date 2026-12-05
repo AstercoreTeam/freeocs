@@ -279,7 +279,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261205-1";
+      const assetVersion = "20261205-4";
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });
@@ -475,7 +475,7 @@
   window.App = {
     navigate,
     loadScript,
-    assetVersion: "20261203-5",
+    assetVersion: "20261205-4",
     toast: UI.toast,
     get params() { return state.params; },
     get bootstrap() { return state.bootstrap; },

@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 from freeocs.agent_state import AgentStateError, AgentStateStore
 from freeocs.sdk import Module, ModuleContext, ModuleError
 
+from .question_log import QuestionLog
+
 STORAGE_FORMAT = "freeocs.chaoxing.agent-state"
 STORAGE_VERSION = 1
 STORAGE_LIMIT = 1024 * 1024
@@ -133,6 +135,78 @@ def _parse_answers(reply: str, question_type: str, blanks: int) -> list[str]:
         if len(parts) >= blanks:
             normalized = parts
     return normalized
+
+
+def _batch_prompt(questions: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for position, question in enumerate(questions, 1):
+        index = question.get("index", position)
+        parts.append(f"### 题目 {index}\n{_question_prompt(question)}")
+    header = (
+        f"下面有 {len(questions)} 道题，请逐题作答。只输出 JSON："
+        '{"answers":[{"index":1,"answers":["答案"]}]}；'
+        "index 用题目编号；选择题 answers 填选项字母（多选拆成多项），"
+        "填空题按空顺序给出，主观题给一段完整文字。不要输出解释。"
+    )
+    return header + "\n\n" + "\n\n".join(parts)
+
+
+def _batch_json(reply: str) -> Any:
+    text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", str(reply or ""), flags=re.IGNORECASE)
+    decoder = json.JSONDecoder()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        for index, character in enumerate(text):
+            if character not in "{[":
+                continue
+            try:
+                parsed, _ = decoder.raw_decode(text[index:])
+                return parsed
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def _parse_batch_answers(reply: str, questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+    parsed = _batch_json(reply)
+    items: list[Any] = []
+    if isinstance(parsed, dict):
+        raw_items = parsed.get("answers", parsed.get("answer"))
+        if isinstance(raw_items, list):
+            items = raw_items
+        elif isinstance(raw_items, dict):
+            items = [{"index": key, "answers": value} for key, value in raw_items.items()]
+    elif isinstance(parsed, list):
+        items = parsed
+    by_index = {
+        str(question.get("index", position)): question
+        for position, question in enumerate(questions, 1)
+    }
+    result: dict[str, list[str]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("index", "")).strip()
+        question = by_index.get(key)
+        if question is None:
+            continue
+        values = item.get("answers", item.get("answer"))
+        if isinstance(values, (str, int, float)):
+            values = [values]
+        if not isinstance(values, list) or not values:
+            continue
+        try:
+            answers = _parse_answers(
+                json.dumps(values, ensure_ascii=False),
+                str(question.get("type", "single")),
+                int(question.get("blanks", 0) or 0),
+            )
+        except ModuleError:
+            continue
+        if answers:
+            result[key] = answers
+    return result
 
 
 def _ocr_type(text: str) -> str:
@@ -459,6 +533,7 @@ class ChaoxingModule(Module):
             limit=STORAGE_LIMIT,
         )
         self._storage_path = self._agent_state.path
+        self._question_log = QuestionLog(ctx.data_dir / "question-log")
 
     # -- Module API --------------------------------------------------------
     def start(self) -> None:
@@ -527,6 +602,16 @@ class ChaoxingModule(Module):
                 },
             }
 
+    # -- question log ------------------------------------------------------
+    def _log_question(self, record: dict[str, Any]) -> None:
+        """Append a structured record when the user enabled the question log."""
+        if not bool(self.ctx.settings.get("question_log", False)):
+            return
+        payload = dict(record)
+        payload.setdefault("url", self._page_url)
+        payload.setdefault("page", self._page_title)
+        self._question_log.append(payload)
+
     def actions(self) -> list[dict[str, Any]]:
         return [{"id": "read", "label": "读取当前页", "style": "default"}]
 
@@ -551,6 +636,7 @@ class ChaoxingModule(Module):
             "poll": self._poll,
             "event": self._event,
             "answer": self._answer,
+            "answer-batch": self._answer_batch,
             "start": self._start_from_page,
             "stop": self._stop_from_page,
             "screenshot": self._screenshot,
@@ -822,9 +908,137 @@ class ChaoxingModule(Module):
             },
             message="已生成学习通答案",
         )
+        self._log_question(
+            {
+                "kind": "answer",
+                "index": question.get("id") or question.get("index"),
+                "type": qtype,
+                "stem": str(question.get("stem", ""))[:8000],
+                "options": question.get("options") or [],
+                "answers": answers,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+            }
+        )
         return {
             "answers": answers,
             "latency_ms": round((time.perf_counter() - started) * 1000),
+        }
+
+    def _answer_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Answer several questions with one model call (page agent batches them)."""
+        page_url = _allowed_page_url(payload.get("url") or self._page_url)
+        agent_id = str(payload.get("agent_id", "") or "")
+        tab_id = str(payload.get("__tab_id", "") or "")
+        raw_questions = payload.get("questions")
+        if not isinstance(raw_questions, list) or not raw_questions:
+            raise ModuleError("请求必须包含非空 questions 数组")
+        with self._lock:
+            if (
+                not self._active
+                or not agent_id
+                or agent_id != self._lease_client
+                or tab_id != self._lease_tab_id
+                or time.time() - self._lease_seen > LEASE_TIMEOUT
+            ):
+                raise ModuleError("当前页面没有学习通自动化控制权")
+            if self._target_tab_id and tab_id != self._target_tab_id:
+                raise ModuleError("当前标签页不是目标学习通页面")
+            self._lease_seen = time.time()
+        limit = 6
+        try:
+            limit = int(self.ctx.settings.get("max_questions_per_batch", 6) or 6)
+        except (TypeError, ValueError):
+            limit = 6
+        limit = max(1, min(12, limit))
+        questions = [item for item in raw_questions if isinstance(item, dict)][:limit]
+        if not questions:
+            raise ModuleError("questions 里没有有效题目")
+
+        prompt = _batch_prompt(questions)
+        llm = self.ctx.require("llm.chat")
+        timeout = float(self.ctx.settings.get("answer_timeout", 180) or 180)
+        temperature = float(self.ctx.settings.get("answer_temperature", 0.2))
+        started = time.perf_counter()
+        system = (
+            "你是严谨的课程学习助手。按题目要求逐题作答，优先使用题目材料和选项，"
+            "不要编造题目中没有的信息。"
+        )
+        result = llm.chat(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=temperature,
+            timeout=timeout,
+        )
+        raw = str((result.message or {}).get("content") or "")
+        answers = _parse_batch_answers(raw, questions)
+        missing = [q for q in questions if str(q.get("index")) not in answers]
+        if missing:
+            retry_prompt = (
+                prompt
+                + '\n上一次输出缺少题目或格式无效。请重新作答，只输出 '
+                '{"answers":[{"index":1,"answers":["答案"]}]} 这一种 JSON 格式，'
+                f"必须覆盖全部 {len(questions)} 道题的编号。"
+            )
+            result = llm.chat(
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": retry_prompt},
+                ],
+                temperature=temperature,
+                timeout=timeout,
+            )
+            raw = str((result.message or {}).get("content") or "")
+            answers = _parse_batch_answers(raw, questions)
+        if not answers:
+            raise ModuleError("模型没有返回可用答案")
+        with self._lock:
+            self._page_url = page_url
+            first = questions[0]
+            self._question_type = str(first.get("type", ""))[:40]
+            self._question = str(first.get("stem", ""))[:12000]
+            self._options = [
+                str(item.get("key", "")) + ". " + str(item.get("text", ""))
+                for item in first.get("options", [])
+                if isinstance(item, dict)
+            ][:30]
+            self._last_answer = "; ".join(
+                f"{index}: {', '.join(value)}" for index, value in list(answers.items())[:6]
+            )[:2000]
+            self._answered += len(answers)
+            self._message = f"已生成 {len(answers)} 道答案（共 {len(questions)} 题）"
+            self._touch()
+        self.ctx.emit(
+            "answer",
+            {
+                "question_type": self._question_type,
+                "question": self._question[:1000],
+                "answers": answers,
+                "batch": len(questions),
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+            },
+            message=f"已批量生成 {len(answers)} 道学习通答案",
+        )
+        latency = round((time.perf_counter() - started) * 1000)
+        for question in questions:
+            key = str(question.get("index"))
+            self._log_question(
+                {
+                    "kind": "answer",
+                    "index": question.get("index"),
+                    "type": question.get("type"),
+                    "stem": str(question.get("stem", ""))[:8000],
+                    "options": question.get("options") or [],
+                    "answers": answers.get(key, []),
+                    "batch": len(questions),
+                    "latency_ms": latency,
+                }
+            )
+        return {
+            "answers": answers,
+            "batch": len(questions),
+            "latency_ms": latency,
         }
 
     # -- screenshot + OCR --------------------------------------------------
@@ -867,6 +1081,23 @@ class ChaoxingModule(Module):
         )
         preview = (parsed["stem"] or parsed["text"]).replace("\n", " ")[:60]
         self.ctx.log("info", f"截图 OCR：{preview or '未识别到文本'}")
+        page_url = ""
+        try:
+            page_url = _allowed_page_url(payload.get("url") or self._page_url)
+        except ModuleError:
+            page_url = self._page_url
+        self._log_question(
+            {
+                "kind": "ocr",
+                "url": page_url,
+                "index": payload.get("index"),
+                "type": parsed["type"],
+                "stem": parsed["stem"],
+                "options": parsed["options"],
+                "blanks": parsed["blanks"],
+                "ocr_text": str(getattr(result, "text", "") or "")[:20000],
+            }
+        )
         with self._lock:
             self._message = f"OCR 识别：{preview or '无文本'}"
             self._touch()

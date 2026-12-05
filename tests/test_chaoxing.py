@@ -478,3 +478,173 @@ def test_chaoxing_parse_ocr_keeps_normal_characters() -> None:
     )
 
     assert [item["text"] for item in parsed["options"]] == ["北京", "上海", "广州"]
+
+def test_chaoxing_parse_batch_answers() -> None:
+    from packages.src.chaoxing.backend.module import _parse_batch_answers
+
+    questions = [
+        {"index": 1, "type": "multiple", "blanks": 0},
+        {"index": 2, "type": "single", "blanks": 0},
+        {"index": 3, "type": "fill", "blanks": 2},
+    ]
+    reply = (
+        '{"answers":[{"index":1,"answers":["A","B"]},{"index":2,"answers":["C"]},'
+        '{"index":3,"answers":["北京","上海"]}]}'
+    )
+
+    parsed = _parse_batch_answers(reply, questions)
+
+    assert parsed == {"1": ["A", "B"], "2": ["C"], "3": ["北京", "上海"]}
+
+
+def test_chaoxing_parse_batch_answers_tolerates_fences_and_gaps() -> None:
+    from packages.src.chaoxing.backend.module import _parse_batch_answers
+
+    questions = [{"index": 1, "type": "single", "blanks": 0}, {"index": 2, "type": "single", "blanks": 0}]
+    reply = "```json\n{\"answers\": [{\"index\": 2, \"answers\": [\"B\"]}]}\n```"
+
+    parsed = _parse_batch_answers(reply, questions)
+
+    assert parsed == {"2": ["B"]}
+
+
+def test_chaoxing_answer_batch_endpoint(tmp_path: Path, monkeypatch) -> None:
+    batch_reply = (
+        '{"answers":[{"index":1,"answers":["B"]},{"index":2,"answers":["A"]}]}'
+    )
+    host, manager, _web, llm = build_host(tmp_path, monkeypatch, content=batch_reply)
+    try:
+        host.start("chaoxing")
+        host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-1",
+                "url": "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=1",
+                "title": "军事课",
+                "mode": "course",
+                "has_content": True,
+                "__tab_id": "42",
+            },
+        )
+
+        result = host.handle_agent_request(
+            "chaoxing",
+            "answer-batch",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "42",
+                "url": "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=1",
+                "questions": [
+                    {"index": 1, "type": "single", "stem": "1+1=?", "options": [
+                        {"key": "A", "text": "1"}, {"key": "B", "text": "2"}], "blanks": 0},
+                    {"index": 2, "type": "single", "stem": "2+2=?", "options": [
+                        {"key": "A", "text": "4"}, {"key": "B", "text": "5"}], "blanks": 0},
+                ],
+            },
+        )
+
+        assert result["answers"] == {"1": ["B"], "2": ["A"]}
+        assert result["batch"] == 2
+        assert len(llm.calls) == 1
+        prompt = llm.calls[0][-1]["content"]
+        assert "下面有 2 道题" in prompt
+        assert "1+1=?" in prompt and "2+2=?" in prompt
+    finally:
+        host.close()
+        manager.close()
+
+def test_chaoxing_question_log_writes_structured_records(tmp_path: Path, monkeypatch) -> None:
+    from packages.src.chaoxing.backend.question_log import QuestionLog
+
+    log = QuestionLog(tmp_path / "question-log")
+
+    path = log.append({"kind": "ocr", "index": 1, "stem": "题干", "options": [{"key": "A", "text": "甲"}]})
+    log.append({"kind": "answer", "index": 1, "answers": ["A"]})
+
+    assert path and Path(path).is_file()
+    records = log.tail(10)
+    assert [record["kind"] for record in records] == ["ocr", "answer"]
+    assert records[0]["stem"] == "题干"
+    assert records[1]["answers"] == ["A"]
+
+
+def test_chaoxing_question_log_drops_invalid_records(tmp_path: Path) -> None:
+    from packages.src.chaoxing.backend.question_log import QuestionLog
+
+    log = QuestionLog(tmp_path / "question-log")
+
+    assert log.append({}) == ""
+    assert log.append({"bad": object()}) == ""
+    assert log.tail(5) == []
+
+
+def test_chaoxing_question_log_off_by_default(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch, ocr_text="题干\nA\n甲\nB\n乙")
+    try:
+        module = host.get("chaoxing").module
+        module.handle_agent_request(
+            "read-question", {"image": ONE_PIXEL_PNG, "type": "single", "letters": ["A", "B"]}
+        )
+
+        folder = manager.paths.package_data("chaoxing") / "question-log"
+        assert not list(folder.glob("*.jsonl")) if folder.is_dir() else True
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_question_log_when_enabled(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch, ocr_text="题干\nA\n甲\nB\n乙")
+    try:
+        manager.settings.save_section("chaoxing", {"question_log": True})
+        module = host.get("chaoxing").module
+        module.handle_agent_request(
+            "read-question",
+            {"image": ONE_PIXEL_PNG, "type": "single", "letters": ["A", "B"], "index": 3},
+        )
+
+        folder = manager.paths.package_data("chaoxing") / "question-log"
+        files = list(folder.glob("*.jsonl"))
+        assert files, "question_log 开启后应当写入文件"
+        content = files[0].read_text(encoding="utf-8")
+        assert '"kind": "ocr"' in content
+        assert '"index": 3' in content
+        assert "题干" in content
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_skip_toggles_live_in_console_settings(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        host.start("chaoxing")
+        section = manager.settings.section("chaoxing")
+        fields = {field["key"]: field for field in section["fields"]}
+        assert fields["skip_video"]["type"] == "boolean"
+        assert fields["skip_answer"]["type"] == "boolean"
+        assert fields["skip_video"]["default"] is False
+        assert fields["skip_answer"]["default"] is False
+
+        manager.settings.save_section("chaoxing", {"skip_video": True, "skip_answer": True})
+        values = manager.settings.package_values("chaoxing")
+        assert values["skip_video"] is True
+        assert values["skip_answer"] is True
+
+        poll = host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-1",
+                "url": "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=1",
+                "mode": "course",
+                "has_content": True,
+                "__tab_id": "42",
+            },
+        )
+        assert poll["settings"]["skip_video"] is True
+        assert poll["settings"]["skip_answer"] is True
+    finally:
+        host.close()
+        manager.close()

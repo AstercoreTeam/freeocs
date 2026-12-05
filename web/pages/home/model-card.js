@@ -132,6 +132,19 @@
 
     saveButton.addEventListener("click", () => void saveModel(false));
     testButton.addEventListener("click", () => void saveModel(true));
+
+    // The home page's setup checklist jumps here when no model is configured.
+    return {
+      expand() {
+        modelExpanded = true;
+        renderModelCollapse();
+        if (keyInput) keyInput.focus({ preventScroll: true });
+      },
+      collapse() {
+        modelExpanded = false;
+        renderModelCollapse();
+      },
+    };
   }
 
   window.HomeModelCard = { setup };

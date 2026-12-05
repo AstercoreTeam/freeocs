@@ -17,6 +17,8 @@
 
   const CFG = {
     playVideo: true,
+  skipVideo: false,
+  skipAnswer: false,
     muteVideo: true,
     keepMouseActive: true,
     playbackRate: 1,
@@ -24,8 +26,10 @@
     autoNextChapter: true,
     autoSubmit: false,
     ocrQuestions: true,
+  questionLog: false,
     allowShortAnswer: true,
     maxQuestions: 100,
+  maxQuestionsPerBatch: 6,
     answerTimeoutMs: 180000,
     clickIntervalMs: 1200,
     clickJitterMs: 400,
@@ -1067,6 +1071,8 @@
       type: question.type,
       blanks: question.blanks,
       letters,
+      index: question.index,
+      url: location.href,
     });
     if (!result || !result.stem) return null;
     const options = Array.isArray(result.options) ? result.options : [];
@@ -1085,6 +1091,37 @@
       blanks: Number(result.blanks) || question.blanks,
       context,
     };
+  }
+
+  async function askModelBatch(batch) {
+    const result = await moduleRequest('answer-batch', {
+      agent_id: S.agentId,
+      url: location.href,
+      questions: batch.map((item) => ({
+        index: item.index,
+        type: item.ask.type,
+        stem: item.ask.stem,
+        options: (item.ask.options || []).map(({ key, text }) => ({ key, text })),
+        blanks: item.ask.blanks || 0,
+        context: item.ask.context || '',
+      })),
+    });
+    const raw = result && result.answers;
+    if (!raw || typeof raw !== 'object') throw new Error('模型没有返回批量答案');
+    const answers = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (Array.isArray(value) && value.length) {
+        answers[String(key)] = value.map((entry) => String(entry));
+      }
+    }
+    if (!Object.keys(answers).length) throw new Error('模型没有返回批量答案');
+    S.lastQuestion = batch.map((item) => `#${item.index}`).join(' ');
+    S.lastAnswer = Object.entries(answers)
+      .map(([key, value]) => `${key}: ${value.join('')}`)
+      .join(' | ')
+      .slice(0, 300);
+    log(`批量答案：${S.lastAnswer}`);
+    return answers;
   }
 
   async function askModel(question) {
@@ -1267,7 +1304,8 @@
       log('当前页没有识别到题目', true);
       return 'empty';
     }
-    let processed = 0;
+    // 1) 先数题：逐题截图 + OCR，把题目文本准备好（这一步不请求模型）。
+    const queue = [];
     for (let index = 0; index < roots.length && index < CFG.maxQuestions; index++) {
       if (S.stopped) return 'stopped';
       const question = buildQuestion(roots[index], index + 1);
@@ -1282,40 +1320,71 @@
         reportEvent('stopped', { message: '主观题已禁用' });
         return 'stopped';
       }
-      setStatus(`答题：第 ${index + 1} 题（${question.type}）`);
-      log(`第 ${index + 1} 题：${question.type} / ${question.options.length} 个选项 / ${question.blanks} 个空`);
-      try {
-        const context = pageContext(question);
-        let ask = { ...question, context };
-        if (CFG.ocrQuestions) {
-          try {
-            const fromOcr = await ocrQuestionPayload(question, context);
-            if (fromOcr) {
-              ask = fromOcr;
-              log(`截图 OCR：${fromOcr.type} / ${fromOcr.options.length} 个选项 / ${fromOcr.stem.slice(0, 60)}`);
-            } else {
-              log('截图 OCR 没有识别出完整题目，回退 DOM 文本');
+      setStatus(`识别第 ${index + 1} 题（${question.type}）`);
+      const context = pageContext(question);
+      let ask = { ...question, context };
+      if (CFG.ocrQuestions) {
+        try {
+          const fromOcr = await ocrQuestionPayload(question, context);
+          if (fromOcr) {
+            ask = fromOcr;
+            log(`第 ${index + 1} 题截图 OCR：${fromOcr.type} / ${fromOcr.options.length} 个选项 / ${fromOcr.stem.slice(0, 60)}`);
+            if (CFG.questionLog) {
+              log(`第 ${index + 1} 题已写入题目日志（可在 package-data/chaoxing/question-log 查看）`);
             }
-          } catch (error) {
-            log(`截图 OCR 失败，回退 DOM 文本：${error.message || error}`, true);
+          } else {
+            log(`第 ${index + 1} 题截图 OCR 没有识别出完整题目，回退 DOM 文本`);
           }
+        } catch (error) {
+          log(`第 ${index + 1} 题截图 OCR 失败，回退 DOM 文本：${error.message || error}`, true);
         }
-        const answers = await askModel(ask);
-        if (S.stopped) return 'stopped';
-        if (question.type === 'fill' || question.type === 'short') {
-          await applyFill(question, answers);
-        } else {
-          await applyChoice(question.options, answers, question.type);
-        }
-        S.answered++;
-        processed++;
+      }
+      queue.push({ index: index + 1, question, ask });
+    }
+    const batchSize = Math.max(1, Math.min(12, Number(CFG.maxQuestionsPerBatch) || 6));
+    log(`共识别 ${queue.length} 道题；按每批 ${batchSize} 题提交模型`);
+    setStatus(`识别完成：${queue.length} 题`);
+    let processed = 0;
+    // 2) 分批交给模型（每批不超过 batchSize），再逐题回填。
+    for (let start = 0; start < queue.length; start += batchSize) {
+      if (S.stopped) return 'stopped';
+      const batch = queue.slice(start, start + batchSize);
+      setStatus(`请求模型：第 ${start + 1}-${start + batch.length} 题`);
+      log(`本批 ${batch.length} 题：第 ${start + 1}-${start + batch.length} 题`);
+      let answersByIndex = {};
+      try {
+        answersByIndex = await askModelBatch(batch);
       } catch (error) {
         S.errors++;
-        log(`第 ${index + 1} 题失败：${error.message || error}`, true);
-        setStatus('答题失败，已停止');
-        return 'stopped';
+        log(`批量请求失败，改为逐题：${error.message || error}`, true);
       }
-      await sleep(250);
+      for (const item of batch) {
+        if (S.stopped) return 'stopped';
+        let answers = answersByIndex[String(item.index)];
+        if (!answers || !answers.length) {
+          try {
+            answers = await askModel(item.ask);
+          } catch (error) {
+            S.errors++;
+            log(`第 ${item.index} 题失败：${error.message || error}`, true);
+            continue;
+          }
+        }
+        try {
+          if (item.question.type === 'fill' || item.question.type === 'short') {
+            await applyFill(item.question, answers);
+          } else {
+            await applyChoice(item.question.options, answers, item.question.type);
+          }
+          S.answered++;
+          processed++;
+          log(`第 ${item.index} 题已填写：${answers.join(' ')}`);
+        } catch (error) {
+          S.errors++;
+          log(`第 ${item.index} 题回填失败：${error.message || error}`, true);
+        }
+        await sleep(250);
+      }
     }
     if (!processed) {
       log('没有需要填写的新题目');
@@ -1680,6 +1749,21 @@
         const key = quizPageKey();
         if (key && !handledQuizzes.has(key)) {
           log('检测到章节内题目');
+          if (CFG.skipAnswer) {
+            log('已开启“跳过答题”，本节题目不处理');
+            handledQuizzes.add(key);
+            if (!CFG.autoNextChapter) {
+              reportEvent('finished', { message: '跳过答题，等待人工进入下一节' });
+              return true;
+            }
+            if (await advanceNextSection()) {
+              lastNext = null;
+              sameNext = 0;
+              continue;
+            }
+            reportEvent('finished', { message: '跳过答题，未找到下一节' });
+            return true;
+          }
           const outcome = await solveQuiz();
           if (outcome === 'stopped') return false;
           if (outcome === 'waiting') {
@@ -1717,7 +1801,10 @@
         continue;
       }
       const video = findVideo(played);
-      if (video && CFG.playVideo) {
+      if (video && CFG.playVideo && CFG.skipVideo) {
+        log('已开启“跳过视频”，不播放本视频');
+        played.add(video);
+      } else if (video && CFG.playVideo) {
         if (!(await playVideoToEnd(video))) return false;
         played.add(video);
         await sleep(1200);
@@ -1783,13 +1870,19 @@
       } else if (S.mode === 'chapter') {
         await runChapter();
       } else if (S.mode === 'video') {
-        if (!CFG.playVideo) {
+        if (CFG.skipVideo) {
+          log('已开启“跳过视频”，本页不播放');
+          reportEvent('finished', { message: '跳过视频' });
+        } else if (!CFG.playVideo) {
           log('设置中已关闭自动播放', true);
         } else {
           const video = findVideo();
           if (!video) log('当前视频页未找到 video 元素', true);
           else await playVideoToEnd(video);
         }
+      } else if (S.mode === 'quiz' && CFG.skipAnswer) {
+        log('已开启“跳过答题”，本页题目不处理');
+        reportEvent('finished', { message: '跳过答题' });
       } else if (S.mode === 'quiz') {
         const outcome = await solveQuiz();
         if (outcome === 'submitted') {
@@ -1856,16 +1949,23 @@
   function applySettings(settings) {
     if (!settings || typeof settings !== 'object') return;
     CFG.playVideo = settings.play_video !== false;
+    CFG.skipVideo = settings.skip_video === true;
+    CFG.skipAnswer = settings.skip_answer === true;
     CFG.muteVideo = settings.mute_video !== false;
     CFG.keepMouseActive = settings.keep_mouse_active !== false;
     CFG.keepPlaybackRate = settings.keep_playback_rate !== false;
     CFG.autoNextChapter = settings.auto_next_chapter !== false;
     CFG.ocrQuestions = settings.ocr_questions !== false;
+  CFG.questionLog = settings.question_log === true;
     CFG.allowShortAnswer = settings.allow_short_answer !== false;
     const rate = Number(settings.playback_rate);
     CFG.playbackRate = Number.isFinite(rate) ? Math.min(4, Math.max(0.5, rate)) : 1;
     const maxQuestions = Number(settings.max_questions_per_page);
     CFG.maxQuestions = Number.isFinite(maxQuestions) ? Math.min(300, Math.max(1, maxQuestions)) : 100;
+    const maxPerBatch = Number(settings.max_questions_per_batch);
+    CFG.maxQuestionsPerBatch = Number.isFinite(maxPerBatch)
+      ? Math.min(12, Math.max(1, Math.round(maxPerBatch)))
+      : 6;
     const timeout = Number(settings.answer_timeout);
     CFG.answerTimeoutMs = Number.isFinite(timeout) ? Math.max(10, timeout) * 1000 : 180000;
   }

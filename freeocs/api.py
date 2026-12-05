@@ -22,6 +22,7 @@ from urllib.parse import quote
 from .api_diagnostics import DiagnosticsApiMixin, _open_in_file_manager
 from .api_media import MediaApiMixin
 from .api_packages import PackagesApiMixin
+from .browser_launcher import find_site_tab, site_domain, supported_websites
 from .browser_launcher import launch_supported_website as launch_website
 
 logger = logging.getLogger("freeocs.api")
@@ -277,14 +278,93 @@ class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin):
 
     def launch_supported_website(self, site_id: str) -> dict[str, Any]:
         try:
-            result = launch_website(
-                str(site_id),
-                extension_dir=self.app.paths.extension_dir / "chromium",
-                profile_dir=self.app.paths.data_dir / "browser-profiles" / "chromium",
-                chromium_dir=self.app.chromium.target,
-            )
+            result = self._launch_site(site_id)
             logger.info("已打开 %s（%s）", result["site"], result["browser"])
             return self._ok(**result)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def _launch_site(self, site_id: str) -> dict[str, Any]:
+        return launch_website(
+            str(site_id),
+            extension_dir=self.app.paths.extension_dir / "chromium",
+            profile_dir=self.app.paths.data_dir / "browser-profiles" / "chromium",
+            chromium_dir=self.app.chromium.target,
+        )
+
+    def start_site(self, site_id: str) -> dict[str, Any]:
+        """Open the site (or focus its open tab) and start the module.
+
+        The home page offers a single "开始" button; this keeps the two steps
+        that used to be separate (open website, start module) consistent:
+        running it twice never opens a duplicate window or double-starts.
+        """
+        try:
+            wanted = str(site_id or "").strip()
+            site = next(
+                (item for item in supported_websites() if item["id"] == wanted), None
+            )
+            if site is None:
+                raise ValueError(f"未知的网站：{wanted or '（空）'}")
+            modules = self.app.modules
+            if modules is None:
+                raise RuntimeError("模块系统未初始化")
+            module_id = site["module_id"]
+            module = modules.public(module_id)
+            state = module.get("state") or {}
+            if state.get("running"):
+                return self._ok(
+                    site=site["name"],
+                    module_id=module_id,
+                    started=False,
+                    launched=False,
+                    already_running=True,
+                    state=state,
+                    message="模块已在运行",
+                )
+            if module.get("available") is False:
+                missing = "、".join(module.get("missing") or []) or "未知能力"
+                raise RuntimeError(
+                    f"{site['name']} 缺少依赖：{missing}；请先在“应用与插件”中处理"
+                )
+
+            bridge = self.app.server.bridge
+            tab: dict[str, Any] | None = None
+            try:
+                tab = find_site_tab(bridge.list_tabs(timeout=2.0), site["url"])
+            except Exception:  # noqa: BLE001 - no extension connected yet is normal
+                tab = None
+            launched = False
+            if tab is not None:
+                try:
+                    bridge.activate(site_domain(site["url"]), timeout=5)
+                except Exception:  # noqa: BLE001 - tab vanished between list and focus
+                    tab = None
+            if tab is None:
+                self._launch_site(site["id"])
+                launched = True
+
+            try:
+                started = modules.start(module_id)
+            except Exception as exc:  # noqa: BLE001
+                where = "已打开浏览器窗口" if launched else "已切换到已打开的窗口"
+                raise RuntimeError(f"{where}，但模块启动失败：{exc}") from exc
+            message = (
+                f"已打开浏览器并启动{site['name']}"
+                if launched
+                else f"已复用已打开的{site['name']}窗口并启动"
+            )
+            logger.info("%s", message)
+            return self._ok(
+                site=site["name"],
+                module_id=module_id,
+                started=True,
+                launched=launched,
+                reused_tab=not launched,
+                already_running=False,
+                state=started.get("state") or {},
+                message=message,
+            )
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 

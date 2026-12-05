@@ -17,8 +17,10 @@ from freeocs.browser_launcher import (
     BrowserLaunchError,
     extension_version,
     find_browsers,
+    find_site_tab,
     launch_supported_website,
     refresh_extension_cache,
+    site_domain,
     supported_websites,
 )
 
@@ -377,3 +379,30 @@ def test_launch_falls_back_when_bundled_chromium_crashes(
     assert "--no-sandbox" not in calls[1]
     assert calls[2][0] == "msedge.exe"
     assert f"--user-data-dir={tmp_path / 'profile' / 'Edge'}" in calls[2]
+
+
+def test_site_domain_keeps_registrable_domain() -> None:
+    assert site_domain("https://i.chaoxing.com/") == "chaoxing.com"
+    assert site_domain("https://mooc1.chaoxing.com/mycourse/studentstudy") == "chaoxing.com"
+    assert site_domain("https://welearn.sflep.com/student/index.aspx") == "sflep.com"
+    assert site_domain("https://ucloud.unipus.cn/home") == "unipus.cn"
+    assert site_domain("") == ""
+    assert site_domain("http://localhost:8765/") == "localhost"
+
+
+def test_find_site_tab_matches_any_page_of_the_site() -> None:
+    tabs = [
+        {"id": 1, "url": "https://www.example.com/"},
+        {"id": 2, "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?x=1"},
+    ]
+    tab = find_site_tab(tabs, "https://i.chaoxing.com/")
+    assert tab is not None
+    assert tab["id"] == 2
+
+
+def test_find_site_tab_ignores_other_sites() -> None:
+    tabs = [{"id": 3, "url": "https://welearn.sflep.com/student/index.aspx"}]
+    assert find_site_tab(tabs, "https://i.chaoxing.com/") is None
+    assert find_site_tab([], "https://i.chaoxing.com/") is None
+    assert find_site_tab(None, "") is None
+

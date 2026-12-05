@@ -5,12 +5,15 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+/* Home page: pick a website, press "开始", watch the run. */
+
 (function () {
   "use strict";
 
   // The last opened site is stored by the backend (data/ui-state.json); the
   // home page keeps it in memory for the current render only.
   const uiState = { lastSite: "" };
+  const LOG_ROWS = 6;
 
   function statusLabel(state) {
     if (state && state.running) return "运行中";
@@ -24,6 +27,13 @@
     if (state && state.state === "waiting") return "warning";
     if (state && state.state === "error") return "danger";
     return "";
+  }
+
+  function siteBadge(module) {
+    if (!module) return { text: "模块未加载", cls: "" };
+    if (module.available === false) return { text: "缺少依赖", cls: "danger" };
+    const state = module.state || {};
+    return { text: statusLabel(state), cls: statusClass(state) };
   }
 
   function readSelectedSite() {
@@ -54,16 +64,20 @@
     let values = initialValues;
     let voiceSample = initialVoiceSample;
     hydrateSelectedSite(initialHome);
+
     let selectedSiteId =
       new URLSearchParams(window.location.search).get("site") || readSelectedSite();
     let events = Array.isArray(home.events) ? home.events.slice() : [];
     let polling = false;
     let destroyed = false;
-    let lastStatusSig = "";
-    let lastTasksSig = "";
-    let lastUsageSig = "";
+    let lastSetupSig = "";
+    let lastRunSig = "";
     let lastLogsSig = "";
-    const expandedTasks = new Set();
+    let lastMemorySig = "";
+    let lastUsageSig = "";
+    let quickOpen = false;
+    let voiceOpen = false;
+    let modelCard = null;
 
     const sites = home.websites || [];
     if (!sites.some((site) => site.id === selectedSiteId)) selectedSiteId = "";
@@ -72,144 +86,125 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">首页</h1>
-          <p class="page-subtitle">选择网页、准备语音样本和常用配置；其余选项在对应页面中调整。</p>
+          <p class="page-subtitle">选一个网站，点“开始”。程序会打开专用浏览器并自动完成后面的操作。</p>
         </div>
         <div class="home-page-actions">
           <button class="btn btn-sm" data-action="guide">操作指南</button>
         </div>
       </div>
 
-      <div class="home-workbench">
-        <div class="home-col-main">
-          <section class="card home-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">选择要执行的网页</h2>
-                <p class="card-subtitle">选择后在下方展开操作与常用配置；双击卡片可直接打开控制台。</p>
-              </div>
-            </div>
-            <div class="home-site-grid" id="home-site-grid"></div>
-          </section>
+      <div class="home-setup" id="home-setup" hidden></div>
 
-          <div id="home-flow" class="home-flow-stack"></div>
-
-          <section class="card home-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">模块任务</h2>
-                <p class="card-subtitle">多个模块可同时运行；每个模块都能单独打开控制台窗口。</p>
-              </div>
-              <button class="btn btn-sm" data-action="refresh-tasks">刷新状态</button>
-            </div>
-            <div class="home-task-list" data-role="module-tasks"></div>
-          </section>
-
-          <section class="card home-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">全局运行日志</h2>
-                <p class="card-subtitle">实时聚合各模块与系统事件。</p>
-              </div>
-              <button class="btn btn-sm" data-action="logs">查看全部</button>
-            </div>
-            <ol class="home-log-list" data-role="logs" aria-live="polite"></ol>
-          </section>
+      <section class="card home-step">
+        <div class="home-step-head">
+          <span class="home-step-num">1</span>
+          <div class="home-step-title">
+            <h2 class="card-title">选择网站</h2>
+            <p class="card-subtitle">点一个网站选中，再点下面的“开始”；双击可直接打开控制台。</p>
+          </div>
         </div>
+        <div class="home-site-grid" id="home-site-grid"></div>
+      </section>
 
-        <aside class="home-col-side">
-          <section class="card home-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">当前状态</h2>
-                <p class="card-subtitle">模块、扩展与大模型连接概览。</p>
-              </div>
-              <button class="btn btn-sm" data-action="refresh">刷新</button>
-            </div>
-            <div data-role="status"></div>
-          </section>
+      <div id="home-flow" class="home-flow-stack"></div>
 
-          <section class="card home-section home-model-config">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">模型配置</h2>
-                <p class="card-subtitle">云端 API 与本地 Ollama 共用接口。</p>
-              </div>
-              <div class="flex gap-8">
-                <button class="btn btn-sm" data-action="toggle-model-edit">修改</button>
-                <button class="btn btn-sm" data-action="llm-models">本地模型</button>
-              </div>
-            </div>
-            <div class="home-model-summary" data-role="model-summary"></div>
-            <div class="home-model-body" data-role="model-body">
-              <div class="home-model-grid">
-                <div class="form-group">
-                  <label class="form-label" for="home-llm-mode">连接方式</label>
-                  <select class="input" id="home-llm-mode">
-                    <option value="cloud">云端大模型</option>
-                    <option value="ollama">本地 Ollama</option>
-                  </select>
-                </div>
-                <div class="form-group" data-role="api-key-group">
-                  <label class="form-label" for="home-llm-key">API Key</label>
-                  <input class="input" id="home-llm-key" type="password" autocomplete="new-password" />
-                </div>
-                <div class="form-group">
-                  <label class="form-label" for="home-llm-url">API 地址</label>
-                  <input class="input" id="home-llm-url" type="url" autocomplete="url" />
-                </div>
-                <div class="form-group">
-                  <label class="form-label" for="home-llm-model">模型名称</label>
-                  <input class="input" id="home-llm-model" type="text" />
-                </div>
-                <div class="form-group home-thinking-group">
-                  <label class="form-label">深度思考</label>
-                  <label class="form-inline">
-                    <input type="checkbox" id="home-llm-thinking" />
-                    开启深度思考
-                  </label>
-                  <span class="form-help">DeepSeek 思考模式；默认关闭，会产生 reasoning token 并增加耗时。</span>
-                </div>
-              </div>
-              <p class="form-help" data-role="model-help"></p>
-              <div class="home-model-actions">
-                <button class="btn btn-primary" data-action="save-model">保存配置</button>
-                <button class="btn" data-action="test-model">保存并测试连接</button>
-              </div>
-            </div>
-          </section>
+      <section class="card home-step home-run">
+        <div class="home-step-head">
+          <div class="home-step-title">
+            <h2 class="card-title">运行情况</h2>
+            <p class="card-subtitle">正在运行的模块和最近日志；完整记录在“日志”页。</p>
+          </div>
+          <button class="btn btn-sm btn-ghost" data-action="logs">全部日志</button>
+        </div>
+        <div class="home-run-grid">
+          <div class="home-run-block">
+            <div class="home-run-label">运行中的模块</div>
+            <div class="home-run-list" data-role="running-modules"></div>
+          </div>
+          <div class="home-run-block">
+            <div class="home-run-label">最近日志</div>
+            <ol class="home-feed" data-role="logs" aria-live="polite"></ol>
+          </div>
+        </div>
+      </section>
 
-          <section class="card home-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">内存占用</h2>
-                <p class="card-subtitle">仅统计本程序内 Python、Chromium 与已加载模型。</p>
-              </div>
-              <span class="badge primary" data-role="memory-total">0 B</span>
+      <section class="card home-step home-model-config" id="home-model-card">
+        <div class="home-step-head">
+          <div class="home-step-title">
+            <h2 class="card-title">模型配置</h2>
+            <p class="card-subtitle">云端 API 与本地 Ollama 共用同一套接口；配置一次即可。</p>
+          </div>
+          <div class="flex gap-8">
+            <button class="btn btn-sm" data-action="toggle-model-edit">修改</button>
+            <button class="btn btn-sm btn-ghost" data-action="llm-models">本地模型</button>
+          </div>
+        </div>
+        <div class="home-model-summary" data-role="model-summary"></div>
+        <div class="home-model-body" data-role="model-body">
+          <div class="home-model-grid">
+            <div class="form-group">
+              <label class="form-label" for="home-llm-mode">连接方式</label>
+              <select class="input" id="home-llm-mode">
+                <option value="cloud">云端大模型</option>
+                <option value="ollama">本地 Ollama</option>
+              </select>
+            </div>
+            <div class="form-group" data-role="api-key-group">
+              <label class="form-label" for="home-llm-key">API Key</label>
+              <input class="input" id="home-llm-key" type="password" autocomplete="new-password" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="home-llm-url">API 地址</label>
+              <input class="input" id="home-llm-url" type="url" autocomplete="url" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="home-llm-model">模型名称</label>
+              <input class="input" id="home-llm-model" type="text" />
+            </div>
+            <div class="form-group home-thinking-group">
+              <label class="form-label">深度思考</label>
+              <label class="form-inline">
+                <input type="checkbox" id="home-llm-thinking" />
+                开启深度思考
+              </label>
+              <span class="form-help">DeepSeek 思考模式；默认关闭，会产生 reasoning token 并增加耗时。</span>
+            </div>
+          </div>
+          <p class="form-help" data-role="model-help"></p>
+          <div class="home-model-actions">
+            <button class="btn btn-primary" data-action="save-model">保存配置</button>
+            <button class="btn" data-action="test-model">保存并测试连接</button>
+          </div>
+        </div>
+      </section>
+
+      <details class="card home-extra" id="home-extra">
+        <summary>系统信息 · 内存占用与 Token 消耗</summary>
+        <div class="home-extra-grid">
+          <section>
+            <div class="home-run-label">
+              内存占用 <span class="badge primary" data-role="memory-total">0 B</span>
             </div>
             <div data-role="memory"></div>
           </section>
-
-          <section class="card home-section home-usage-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">Token 消耗</h2>
-                <p class="card-subtitle">按模型 usage 统计；单价与限额在设置中调整。</p>
-              </div>
-              <button class="btn btn-sm" data-action="usage-settings">单价/限额</button>
+          <section>
+            <div class="home-run-label">
+              Token 消耗
+              <button class="btn btn-sm btn-ghost" data-action="usage-settings">单价/限额</button>
             </div>
             <div data-role="usage"></div>
           </section>
-        </aside>
-      </div>`;
+        </div>
+      </details>`;
 
+    const setupRoot = target.querySelector("#home-setup");
     const siteGrid = target.querySelector("#home-site-grid");
     const flow = target.querySelector("#home-flow");
-    const statusRoot = target.querySelector('[data-role="status"]');
+    const runsRoot = target.querySelector('[data-role="running-modules"]');
+    const logsRoot = target.querySelector('[data-role="logs"]');
     const memoryRoot = target.querySelector('[data-role="memory"]');
     const memoryTotalBadge = target.querySelector('[data-role="memory-total"]');
     const usageRoot = target.querySelector('[data-role="usage"]');
-    const logsRoot = target.querySelector('[data-role="logs"]');
-    const tasksRoot = target.querySelector('[data-role="module-tasks"]');
 
     const voiceCtrl = window.HomeVoice.createController({
       flow,
@@ -271,275 +266,9 @@
       return {
         id: section.id,
         title: "常用配置",
-        description: "直接在首页调整；完整选项仍在“更多配置”和设置页。",
+        description: "直接在首页调整；完整选项仍在控制台和设置页。",
         fields,
       };
-    }
-
-    function renderSites() {
-      siteGrid.innerHTML = sites.length
-        ? sites.map((site) => {
-          const module = findModule(site);
-          const state = (module && module.state) || {};
-          const selected = site.id === selectedSiteId;
-          const badges = [
-            needsTts(module) ? '<span class="badge primary">语音合成</span>' : "",
-            module && module.available === false ? '<span class="badge danger">缺少依赖</span>' : "",
-          ].join("");
-          return `
-            <button type="button" class="home-site-card ${selected ? "is-selected" : ""}"
-              data-site="${UI.escapeHtml(site.id)}" aria-pressed="${selected ? "true" : "false"}"
-              title="单击选择，双击打开模块控制台">
-              <span class="home-site-name">${UI.escapeHtml(site.name)}</span>
-              <span class="home-site-desc">${UI.escapeHtml(site.description || "")}</span>
-              <span class="home-site-meta">
-                ${badges}
-                <span class="home-site-state ${state.running ? "is-running" : ""}" data-site-state="${UI.escapeHtml(site.id)}">
-                  ${UI.escapeHtml(module ? statusLabel(state) : "模块未加载")}
-                </span>
-              </span>
-            </button>`;
-        }).join("")
-        : UI.empty("暂无可执行的网页");
-
-      siteGrid.querySelectorAll("[data-site]").forEach((button) => {
-        button.addEventListener("click", () => {
-          const siteId = button.dataset.site;
-          if (siteId === selectedSiteId) return;
-          selectedSiteId = siteId;
-          writeSelectedSite(siteId);
-          renderSites();
-          renderFlow();
-        });
-        button.addEventListener("dblclick", () => {
-          const site = siteById(button.dataset.site);
-          if (site) void openConsole(siteModuleId(site));
-        });
-      });
-    }
-
-    function renderStatusCards() {
-      const bridge = home.bridge || {};
-      const llm = home.llm || {};
-      const mem = home.memory || {};
-      const modules = (home.modules && home.modules.items) || [];
-      const running = modules.filter((item) => item.state && item.state.running).length;
-      const sig = JSON.stringify({
-        b: Boolean(bridge.connected),
-        s: bridge.server || "",
-        lc: Boolean(llm.configured),
-        lm: llm.provider_mode || "",
-        lmod: llm.model || "",
-        r: running,
-        t: modules.length,
-        m: mem.total_bytes || 0,
-      });
-      if (sig === lastStatusSig) return;
-      lastStatusSig = sig;
-      const mode = llm.provider_mode === "ollama" ? "本地 Ollama" : "云端大模型";
-      statusRoot.innerHTML = `
-        <div class="home-status-grid">
-          <article class="home-status-card">
-            <span class="home-status-label">自动化模块</span>
-            <strong>${running} / ${modules.length}</strong>
-            <span class="home-status-detail">正在运行 / 已加载</span>
-          </article>
-          <article class="home-status-card">
-            <span class="home-status-label">浏览器扩展</span>
-            <strong class="${bridge.connected ? "home-state-ok" : ""}">${bridge.connected ? "已连接" : "未连接"}</strong>
-            <span class="home-status-detail">${UI.escapeHtml(bridge.server || "等待扩展连接")}</span>
-          </article>
-          <article class="home-status-card">
-            <span class="home-status-label">大模型</span>
-            <strong class="${llm.configured ? "home-state-ok" : "home-state-warn"}">${llm.configured ? "已配置" : "未配置"}</strong>
-            <span class="home-status-detail">${UI.escapeHtml(`${mode} · ${llm.model || "未选择模型"}`)}</span>
-          </article>
-        </div>`;
-
-      if (memoryTotalBadge) {
-        memoryTotalBadge.textContent = UI.formatBytes(mem.total_bytes || 0);
-      }
-      if (memoryRoot) {
-        const modelNames = (mem.model_names || []).join(", ");
-        memoryRoot.innerHTML = `
-          <div class="home-usage-grid">
-            <div class="home-usage-main">
-              <span class="home-usage-label">Python</span>
-              <strong>${UI.escapeHtml(UI.formatBytes(mem.python_bytes || 0))}</strong>
-              <span class="form-help">主进程与内置模型</span>
-            </div>
-            <div class="home-usage-main">
-              <span class="home-usage-label">Chromium</span>
-              <strong>${UI.escapeHtml(UI.formatBytes(mem.chromium_bytes || 0))}</strong>
-              <span class="form-help">${mem.chromium_processes ? `${mem.chromium_processes} 个进程` : "未运行"}</span>
-            </div>
-            <div class="home-usage-main" title="${UI.escapeHtml(modelNames)}">
-              <span class="home-usage-label">独立模型</span>
-              <strong>${UI.escapeHtml(UI.formatBytes(mem.models_bytes || 0))}</strong>
-              <span class="form-help">${UI.escapeHtml(modelNames || "Ollama / 显存")}</span>
-            </div>
-          </div>`;
-      }
-    }
-
-    function renderLogs() {
-      const recent = events.slice()
-        .sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0))
-        .slice(0, 50);
-      const sig = recent.length ? `${recent[0].seq}:${recent.length}` : "empty";
-      if (sig === lastLogsSig) return;
-      lastLogsSig = sig;
-      logsRoot.innerHTML = recent.length ? recent.map((event) => {
-        const level = ["error", "warn", "warning", "debug"].includes(event.level)
-          ? event.level
-          : "info";
-        return `
-          <li class="home-log-row">
-            <time>${UI.escapeHtml(UI.formatDateTime(event.ts))}</time>
-            <span class="home-log-level level-${UI.escapeHtml(level)}">${UI.escapeHtml(level.toUpperCase())}</span>
-            <span class="home-log-source">${UI.escapeHtml(event.source || "core")}</span>
-            <span class="home-log-message">${UI.escapeHtml(event.message || "")}</span>
-          </li>`;
-      }).join("") : '<li class="home-log-row"><span class="home-log-message">暂无运行日志</span></li>';
-    }
-
-    function renderTaskLogsHtml(moduleId) {
-      const list = events
-        .filter((e) => e.package === moduleId || e.source === moduleId)
-        .slice(-12)
-        .reverse();
-      if (!list.length) {
-        return '<div class="home-task-log-empty">暂无该模块日志</div>';
-      }
-      return list.map((e) => {
-        const time = UI.formatTime(e.ts || e.time);
-        const level = ["error", "warn", "warning", "debug"].includes(e.level) ? e.level : "info";
-        return `
-          <div class="home-task-log-row">
-            <time>${UI.escapeHtml(time)}</time>
-            <span class="home-log-level level-${UI.escapeHtml(level)}">${UI.escapeHtml(level.toUpperCase())}</span>
-            <span class="home-task-log-msg">${UI.escapeHtml(e.message || "")}</span>
-          </div>`;
-      }).join("");
-    }
-
-    function updateExpandedTaskLogs() {
-      if (!tasksRoot || !expandedTasks.size) return;
-      expandedTasks.forEach((moduleId) => {
-        const box = tasksRoot.querySelector(`[data-task-logbox="${CSS.escape(moduleId)}"]`);
-        if (box) box.innerHTML = renderTaskLogsHtml(moduleId);
-      });
-    }
-
-    function renderModuleTasks() {
-      if (!tasksRoot) return;
-      const modules = ((home.modules && home.modules.items) || []).filter(
-        (item) => item.enabled !== false
-      );
-      const sig = JSON.stringify(modules.map((m) => [
-        m.id,
-        m.available !== false,
-        Boolean(m.state && m.state.running),
-        (m.state && m.state.state) || "",
-        (m.state && m.state.message) || "",
-      ]));
-      if (sig === lastTasksSig) {
-        updateExpandedTaskLogs();
-        return;
-      }
-      lastTasksSig = sig;
-      if (!modules.length) {
-        tasksRoot.innerHTML = '<p class="form-help">没有已启用的自动化模块。</p>';
-        return;
-      }
-      tasksRoot.innerHTML = modules.map((module) => {
-        const state = module.state || {};
-        const running = Boolean(state.running);
-        const expanded = expandedTasks.has(module.id);
-        const message = state.message || (module.available === false ? "缺少所需能力，请查看设置。" : "等待启动");
-        return `
-          <div class="home-task-item">
-            <article class="home-task">
-              <div class="home-task-main">
-                <strong>${UI.escapeHtml(module.name || module.id)}</strong>
-                <span class="home-task-state ${running ? "is-running" : ""}">${UI.escapeHtml(statusLabel(state))}</span>
-              </div>
-              <p class="home-task-message" title="${UI.escapeHtml(message)}">${UI.escapeHtml(message)}</p>
-              <div class="home-task-actions">
-                <button class="btn btn-sm ${running ? "" : "btn-primary"}" data-task-toggle="${UI.escapeHtml(module.id)}" data-running="${running ? "1" : "0"}" ${module.available === false && !running ? "disabled" : ""}>${running ? "停止" : "启动"}</button>
-                <button class="btn btn-sm" data-task-console="${UI.escapeHtml(module.id)}">控制台</button>
-                <button type="button" class="btn btn-sm btn-ghost home-task-expand ${expanded ? "is-open" : ""}" data-task-logs="${UI.escapeHtml(module.id)}" title="展开/收起模块日志" aria-expanded="${expanded ? "true" : "false"}">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-              </div>
-            </article>
-            <div class="home-task-logbox" data-task-logbox="${UI.escapeHtml(module.id)}" ${expanded ? "" : "hidden"}>
-              ${expanded ? renderTaskLogsHtml(module.id) : ""}
-            </div>
-          </div>`;
-      }).join("");
-
-      tasksRoot.querySelectorAll("[data-task-toggle]").forEach((button) => {
-        button.addEventListener("click", async () => {
-          const moduleId = button.dataset.taskToggle;
-          const running = button.dataset.running === "1";
-          button.disabled = true;
-          try {
-            await API.must(running ? "module_stop" : "module_start", moduleId);
-            UI.toast(running ? "模块已停止" : "模块已启动", "success");
-            await refreshHome();
-          } catch (error) {
-            UI.toast(error.message || "模块操作失败", "error", 6000);
-            button.disabled = false;
-          }
-        });
-      });
-      tasksRoot.querySelectorAll("[data-task-console]").forEach((button) => {
-        button.addEventListener("click", () => void openConsole(button.dataset.taskConsole));
-      });
-      tasksRoot.querySelectorAll("[data-task-logs]").forEach((button) => {
-        button.addEventListener("click", () => {
-          const id = button.dataset.taskLogs;
-          const box = tasksRoot.querySelector(`[data-task-logbox="${CSS.escape(id)}"]`);
-          const next = !expandedTasks.has(id);
-          if (next) expandedTasks.add(id);
-          else expandedTasks.delete(id);
-          button.classList.toggle("is-open", next);
-          button.setAttribute("aria-expanded", next ? "true" : "false");
-          if (box) {
-            box.hidden = !next;
-            if (next) box.innerHTML = renderTaskLogsHtml(id);
-          }
-        });
-      });
-    }
-
-    function updateSiteStates() {
-      for (const site of sites) {
-        const element = siteGrid.querySelector(`[data-site-state="${CSS.escape(site.id)}"]`);
-        if (!element) continue;
-        const module = findModule(site);
-        const state = (module && module.state) || {};
-        element.classList.toggle("is-running", Boolean(state.running));
-        element.textContent = module ? statusLabel(state) : "模块未加载";
-      }
-      updateFlowState();
-    }
-
-    function updateFlowState() {
-      const site = siteById(selectedSiteId);
-      const module = findModule(site);
-      const state = (module && module.state) || {};
-      const status = flow.querySelector('[data-role="module-status"]');
-      const start = flow.querySelector('[data-action="start"]');
-      const stop = flow.querySelector('[data-action="stop"]');
-      if (status) {
-        status.innerHTML = module
-          ? `<span class="badge ${statusClass(state)}">${UI.escapeHtml(statusLabel(state))}</span><span>${UI.escapeHtml(state.message || "")}</span>`
-          : '<span class="badge danger">模块未加载</span><span>请到“应用与插件”确认对应模块已启用。</span>';
-      }
-      if (start) start.disabled = !module || module.available === false || Boolean(state.running);
-      if (stop) stop.disabled = !module || !state.running;
     }
 
     function ttsField() {
@@ -563,41 +292,182 @@
       return option ? (option.label || provider) : (provider || "未绑定");
     }
 
-    function renderFlow() {
-      voiceCtrl.stopRecording(false);
-      voiceCtrl.resetRecorder();
-      const site = siteById(selectedSiteId);
-      if (!site) {
-        flow.innerHTML = '<section class="card home-section"><p class="form-help">请选择要执行的网页。</p></section>';
+    // -- setup checklist ---------------------------------------------------
+    function renderSetup() {
+      const llm = home.llm || {};
+      const bridge = home.bridge || {};
+      const modules = ((home.modules && home.modules.items) || []).filter(
+        (item) => item.enabled !== false
+      );
+      const broken = modules.filter((item) => item.available === false);
+      const items = [];
+      if (!llm.configured) {
+        items.push({
+          id: "llm",
+          text: "还没有配置大模型：答题、写作和听力都依赖它。",
+          label: "去配置",
+          level: "warn",
+        });
+      }
+      if (bridge.stale) {
+        items.push({
+          id: "stale",
+          text: "浏览器插件版本过旧，抓取音频等新功能会失败，需要重新加载一次。",
+          label: "处理方法",
+          level: "warn",
+        });
+      }
+      if (broken.length) {
+        items.push({
+          id: "modules",
+          text: `${broken.map((item) => item.name || item.id).join("、")} 缺少依赖，无法运行。`,
+          label: "查看",
+          level: "danger",
+        });
+      }
+
+      const sig = items.map((item) => item.id).join(",");
+      setupRoot.hidden = !items.length;
+      if (sig === lastSetupSig) return;
+      lastSetupSig = sig;
+      if (!items.length) {
+        setupRoot.innerHTML = "";
         return;
       }
+      setupRoot.innerHTML = items.map((item) => `
+        <div class="home-setup-row">
+          <span class="dot ${item.level === "danger" ? "bad" : "warn"}"></span>
+          <span class="home-setup-text">${UI.escapeHtml(item.text)}</span>
+          <button class="btn btn-sm" data-setup="${UI.escapeHtml(item.id)}">${UI.escapeHtml(item.label)}</button>
+        </div>`).join("");
+      setupRoot.querySelectorAll("[data-setup]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const id = button.dataset.setup;
+          if (id === "llm") {
+            if (modelCard) modelCard.expand();
+            const card = target.querySelector("#home-model-card");
+            if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+          } else if (id === "stale") {
+            App.navigate("guide");
+          } else {
+            App.navigate("apps");
+          }
+        });
+      });
+    }
+
+    // -- website picker ----------------------------------------------------
+    function renderSites() {
+      if (!sites.length) {
+        siteGrid.innerHTML = UI.empty("暂无可执行的网页，请先在“应用与插件”中启用模块。");
+        return;
+      }
+      siteGrid.innerHTML = sites.map((site) => {
+        const badge = siteBadge(findModule(site));
+        const selected = site.id === selectedSiteId;
+        return `
+          <button type="button" class="home-site-chip ${selected ? "is-selected" : ""}"
+            data-site="${UI.escapeHtml(site.id)}" aria-pressed="${selected ? "true" : "false"}"
+            title="${UI.escapeHtml(site.description || "")}">
+            <span class="home-site-name">${UI.escapeHtml(site.name)}</span>
+            <span class="badge ${badge.cls}">${UI.escapeHtml(badge.text)}</span>
+          </button>`;
+      }).join("");
+    }
+
+    // Delegated on the container: selecting a site re-renders the chips, and a
+    // per-button listener would break the second click of a double-click.
+    siteGrid.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-site]");
+      if (!chip) return;
+      const siteId = chip.dataset.site;
+      if (siteId === selectedSiteId) return;
+      selectedSiteId = siteId;
+      writeSelectedSite(siteId);
+      renderSites();
+      renderFlow();
+    });
+    siteGrid.addEventListener("dblclick", (event) => {
+      const chip = event.target.closest("[data-site]");
+      if (!chip) return;
+      const site = siteById(chip.dataset.site);
+      if (site) void openConsole(siteModuleId(site));
+    });
+
+    function updateSiteStates() {
+      for (const site of sites) {
+        const button = siteGrid.querySelector(`[data-site="${CSS.escape(site.id)}"]`);
+        if (!button) continue;
+        const badge = button.querySelector(".badge");
+        if (!badge) continue;
+        const info = siteBadge(findModule(site));
+        badge.textContent = info.text;
+        badge.className = `badge ${info.cls}`;
+      }
+      updateFlowState();
+    }
+
+    // -- step 2: start -----------------------------------------------------
+    function flowHint(module, state) {
+      if (!module) return "模块没有加载，请到“应用与插件”确认它已启用。";
+      if (module.available === false) {
+        const missing = (module.missing || []).join("、") || "未知能力";
+        return `缺少依赖：${missing}；请先在“应用与插件”中处理。`;
+      }
+      if (state.running && state.state === "waiting") {
+        return "已启动，正在等待浏览器页面连接（浏览器窗口会自动打开）。";
+      }
+      if (state.running) return "运行中；可以最小化窗口，进度会显示在下面的“运行情况”里。";
+      return "点“开始”会打开浏览器并自动操作；中途不需要你动手。";
+    }
+
+    function updateFlowState() {
+      const site = siteById(selectedSiteId);
+      if (!site || !flow) return;
       const module = findModule(site);
       const state = (module && module.state) || {};
-      const quick = quickSection(site);
-      const clone = ttsProvider() === "tts_kokoclone";
-      const ttsHtml = needsTts(module) ? `
-        <section class="card home-section">
-          <div class="home-section-head">
-            <div>
-              <h2 class="card-title">语音样本</h2>
-              <p class="card-subtitle">${UI.escapeHtml(site.name)}需要语音合成；当前提供者：${UI.escapeHtml(ttsProviderLabel())}。</p>
-            </div>
-            <div class="home-flow-actions">
-              <button class="btn btn-sm" data-action="models">模型下载</button>
-              <button class="btn btn-sm btn-ghost" data-action="tts-settings">语音设置</button>
-            </div>
-          </div>
-          ${clone ? `
-          <div class="home-voice" data-role="voice-panel">
-            <div class="home-voice-head">
-              <strong>样本音频</strong>
-              <span class="home-voice-current" data-role="voice-current"></span>
-            </div>
-            <p class="form-help">用于克隆音色：3–10 秒、单人、无背景音乐的清晰人声。可以直接上传音频，也可以朗读下面的示例。</p>
+      const running = Boolean(state.running);
+      const badge = flow.querySelector('[data-role="module-badge"]');
+      const start = flow.querySelector('[data-action="start"]');
+      const stop = flow.querySelector('[data-action="stop"]');
+      const launch = flow.querySelector('[data-action="launch"]');
+      const hint = flow.querySelector('[data-role="start-hint"]');
+      if (badge) {
+        const info = siteBadge(module);
+        badge.textContent = info.text;
+        badge.className = `badge ${info.cls}`;
+      }
+      if (start) {
+        start.disabled = !module || module.available === false || running;
+        start.textContent = running ? "运行中…" : "开始";
+      }
+      if (stop) stop.disabled = !module || !running;
+      if (launch) launch.hidden = !module || running;
+      if (hint) hint.textContent = flowHint(module, state);
+    }
+
+    function voiceDetails() {
+      if (ttsProvider() !== "tts_kokoclone") {
+        return `
+          <p class="form-help home-voice-note">
+            当前语音提供者不是克隆语音（${UI.escapeHtml(ttsProviderLabel())}），样本音频暂不生效；
+            可在“设置 → 能力绑定”切换为 KokoClone。
+          </p>`;
+      }
+      return `
+        <details class="home-more home-voice-details" data-role="voice-details">
+          <summary>
+            <span>语音样本（可选）</span>
+            <span class="home-voice-current" data-role="voice-current"></span>
+          </summary>
+          <div class="home-more-body">
+            <p class="form-help">用于克隆音色：3–10 秒、单人、无背景音乐的清晰人声；也可以直接上传音频。</p>
             <div class="home-voice-actions">
-              <button class="btn btn-sm" data-action="voice-upload">上传音频文件</button>
+              <button class="btn btn-sm" data-action="voice-upload">上传音频</button>
               <button class="btn btn-sm" data-action="voice-record">朗读示例并录制</button>
               <button class="btn btn-sm btn-ghost" data-action="voice-clear">清除</button>
+              <button class="btn btn-sm btn-ghost" data-action="models">模型下载</button>
+              <button class="btn btn-sm btn-ghost" data-action="tts-settings">语音设置</button>
             </div>
             <div class="home-voice-recorder" data-role="recorder" hidden>
               <blockquote class="home-voice-script">${UI.escapeHtml(window.HomeVoice.RECORD_SCRIPT)}</blockquote>
@@ -609,45 +479,75 @@
               </div>
               <audio data-role="voice-preview" controls hidden></audio>
             </div>
-          </div>` : `
-          <p class="form-help">
-            当前语音提供者不是克隆语音，样本音频暂不生效。请到“设置 → 能力绑定”选择 KokoClone 克隆语音。
-          </p>`}
-          <p class="form-help home-model-hint">
-            模型下载：左侧“模型下载”页面可下载 Kokoro / Kanade 语音模型，也可拉取 Ollama 模型（推荐 qwen2.5vl:7b）。
-          </p>
-        </section>` : "";
+          </div>
+        </details>`;
+    }
 
+    function renderFlow() {
+      voiceCtrl.stopRecording(false);
+      voiceCtrl.resetRecorder();
+      const site = siteById(selectedSiteId);
+      if (!site) {
+        flow.innerHTML = `
+          <section class="card home-step home-start">
+            <div class="home-step-head">
+              <span class="home-step-num">2</span>
+              <div class="home-step-title">
+                <h2 class="card-title">开始</h2>
+                <p class="card-subtitle">先从上面选一个网站，这里就会出现“开始”按钮。</p>
+              </div>
+            </div>
+          </section>`;
+        return;
+      }
+      const module = findModule(site);
+      const quick = quickSection(site);
       flow.innerHTML = `
-        <section class="card home-section">
-          <div class="home-flow-head">
-            <div>
-              <h2 class="card-title">${UI.escapeHtml(site.name)} 操作</h2>
+        <section class="card home-step home-start">
+          <div class="home-step-head">
+            <span class="home-step-num">2</span>
+            <div class="home-step-title">
+              <h2 class="card-title">开始 · ${UI.escapeHtml(site.name)}</h2>
               <p class="card-subtitle">${UI.escapeHtml((module && module.description) || site.description || "")}</p>
             </div>
-            <div class="home-flow-actions">
-              <button class="btn btn-primary" data-action="launch">打开 ${UI.escapeHtml(site.name)}</button>
-              <button class="btn" data-action="start" ${!module || module.available === false || state.running ? "disabled" : ""}>启动模块</button>
-              <button class="btn" data-action="stop" ${!module || !state.running ? "disabled" : ""}>停止</button>
-              <button class="btn btn-sm btn-primary" data-action="console" ${module ? "" : "disabled"}>打开控制台</button>
-              <button class="btn btn-sm" data-action="details" ${module ? "" : "disabled"}>模块详情</button>
-              <button class="btn btn-sm btn-ghost" data-action="module-settings" ${module ? "" : "disabled"}>更多配置</button>
-            </div>
+            <span class="badge" data-role="module-badge"></span>
           </div>
-          <p class="home-flow-status" data-role="module-status"></p>
-          ${quick
-            ? '<div class="home-quick" data-role="quick-settings"></div>'
-            : '<p class="form-help">该模块没有首页快捷配置；详细选项见“模块详情”或“设置”。</p>'}
-        </section>
-        ${ttsHtml}`;
+          <div class="home-start-row">
+            <button class="btn btn-primary home-start-btn" data-action="start">开始</button>
+            <button class="btn" data-action="stop" disabled>停止</button>
+            <button class="btn btn-sm btn-ghost" data-action="launch" title="只打开网站，不启动自动化">只打开网页</button>
+          </div>
+          <p class="home-start-hint" data-role="start-hint"></p>
+          <div class="home-start-links">
+            <button class="btn btn-sm" data-action="console" ${module ? "" : "disabled"}>打开控制台</button>
+            <button class="btn btn-sm" data-action="details" ${module ? "" : "disabled"}>模块详情</button>
+            <button class="btn btn-sm btn-ghost" data-action="module-settings" ${module ? "" : "disabled"}>更多设置</button>
+          </div>
+          ${quick ? `
+          <details class="home-more" data-role="quick-details">
+            <summary>常用配置（${quick.fields.length} 项）</summary>
+            <div class="home-more-body" data-role="quick-settings"></div>
+          </details>` : ""}
+          ${needsTts(module) ? voiceDetails() : ""}
+        </section>`;
 
-      if (quick) {
-        SettingsUI.renderSections(
-          flow.querySelector('[data-role="quick-settings"]'),
-          [quick],
-          values,
-          reloadValues
-        );
+      const quickDetails = flow.querySelector('[data-role="quick-details"]');
+      if (quickDetails) {
+        quickDetails.open = quickOpen;
+        quickDetails.addEventListener("toggle", () => { quickOpen = quickDetails.open; });
+        if (quick) {
+          SettingsUI.renderSections(
+            flow.querySelector('[data-role="quick-settings"]'),
+            [quick],
+            values,
+            reloadValues
+          );
+        }
+      }
+      const voiceBox = flow.querySelector('[data-role="voice-details"]');
+      if (voiceBox) {
+        voiceBox.open = voiceOpen;
+        voiceBox.addEventListener("toggle", () => { voiceOpen = voiceBox.open; });
       }
 
       updateFlowState();
@@ -655,8 +555,7 @@
       bindFlow(site);
     }
 
-    async function reloadValues() {
-      try {
+    async function reloadValues() {      try {
         const result = await API.must("get_settings_values");
         values = result.values || {};
       } catch (error) {
@@ -675,44 +574,53 @@
     }
 
     function bindFlow(site) {
-      flow.querySelector('[data-action="launch"]').addEventListener("click", async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          const result = await API.must("launch_supported_website", site.id);
-          UI.toast(`已在 ${result.browser} 新窗口打开 ${result.site}`, "success");
-        } catch (error) {
-          UI.toast(error.message || "无法打开网页", "error", 6000);
-        } finally {
-          button.disabled = false;
-        }
-      });
+      const start = flow.querySelector('[data-action="start"]');
+      if (start) {
+        start.addEventListener("click", async () => {
+          start.disabled = true;
+          start.textContent = "正在启动…";
+          try {
+            const result = await API.must("start_site", site.id);
+            UI.toast(result.message || "已开始", "success", 4000);
+            await refreshHome();
+          } catch (error) {
+            UI.toast(error.message || "无法开始", "error", 7000);
+          } finally {
+            updateFlowState();
+          }
+        });
+      }
 
-      flow.querySelector('[data-action="start"]').addEventListener("click", async (event) => {
-        event.currentTarget.disabled = true;
-        try {
-          await API.must("module_start", siteModuleId(site));
-          UI.toast("模块已启动", "success");
-          await refreshHome();
-        } catch (error) {
-          UI.toast(error.message || "无法启动模块", "error", 6000);
-        } finally {
-          updateFlowState();
-        }
-      });
+      const stop = flow.querySelector('[data-action="stop"]');
+      if (stop) {
+        stop.addEventListener("click", async () => {
+          stop.disabled = true;
+          try {
+            await API.must("module_stop", siteModuleId(site));
+            UI.toast("已停止", "success");
+            await refreshHome();
+          } catch (error) {
+            UI.toast(error.message || "无法停止模块", "error", 6000);
+          } finally {
+            updateFlowState();
+          }
+        });
+      }
 
-      flow.querySelector('[data-action="stop"]').addEventListener("click", async (event) => {
-        event.currentTarget.disabled = true;
-        try {
-          await API.must("module_stop", siteModuleId(site));
-          UI.toast("模块已停止", "success");
-          await refreshHome();
-        } catch (error) {
-          UI.toast(error.message || "无法停止模块", "error", 6000);
-        } finally {
-          updateFlowState();
-        }
-      });
+      const launch = flow.querySelector('[data-action="launch"]');
+      if (launch) {
+        launch.addEventListener("click", async () => {
+          launch.disabled = true;
+          try {
+            const result = await API.must("launch_supported_website", site.id);
+            UI.toast(`已在 ${result.browser} 新窗口打开 ${result.site}`, "success");
+          } catch (error) {
+            UI.toast(error.message || "无法打开网页", "error", 6000);
+          } finally {
+            launch.disabled = false;
+          }
+        });
+      }
 
       const consoleButton = flow.querySelector('[data-action="console"]');
       if (consoleButton) consoleButton.addEventListener("click", () => void openConsole(siteModuleId(site)));
@@ -734,6 +642,119 @@
       voiceCtrl.bind();
     }
 
+    // -- run overview ------------------------------------------------------
+    function renderRuns() {
+      const modules = ((home.modules && home.modules.items) || []).filter(
+        (item) => item.enabled !== false
+      );
+      const running = modules.filter((item) => item.state && item.state.running);
+      const sig = JSON.stringify(running.map((item) => [
+        item.id,
+        item.state.state,
+        item.state.message,
+      ]));
+      if (sig === lastRunSig) return;
+      lastRunSig = sig;
+
+      if (!running.length) {
+        runsRoot.innerHTML = '<p class="home-run-empty">当前没有运行中的模块。选一个网站点“开始”，这里会显示进度。</p>';
+        return;
+      }
+      runsRoot.innerHTML = running.map((module) => {
+        const state = module.state || {};
+        const info = siteBadge(module);
+        const message = state.message || "运行中";
+        return `
+          <div class="home-run-row">
+            <span class="home-run-name">${UI.escapeHtml(module.name || module.id)}</span>
+            <span class="badge ${info.cls}">${UI.escapeHtml(info.text)}</span>
+            <span class="home-run-msg" title="${UI.escapeHtml(message)}">${UI.escapeHtml(message)}</span>
+            <button class="btn btn-sm" data-run-stop="${UI.escapeHtml(module.id)}">停止</button>
+            <button class="btn btn-sm btn-ghost" data-run-console="${UI.escapeHtml(module.id)}">控制台</button>
+          </div>`;
+      }).join("");
+
+      runsRoot.querySelectorAll("[data-run-stop]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try {
+            await API.must("module_stop", button.dataset.runStop);
+            UI.toast("已停止", "success");
+            await refreshHome();
+          } catch (error) {
+            UI.toast(error.message || "无法停止模块", "error", 6000);
+            button.disabled = false;
+          }
+        });
+      });
+      runsRoot.querySelectorAll("[data-run-console]").forEach((button) => {
+        button.addEventListener("click", () => void openConsole(button.dataset.runConsole));
+      });
+    }
+
+    function renderLogs() {
+      const recent = events.slice()
+        .sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0))
+        .slice(0, LOG_ROWS);
+      const sig = recent.map((item) => item.seq).join(",");
+      if (sig === lastLogsSig) return;
+      lastLogsSig = sig;
+      logsRoot.innerHTML = recent.length
+        ? recent.map((event) => {
+          const level = ["error", "warn", "warning", "debug"].includes(event.level)
+            ? event.level
+            : "info";
+          return `
+            <li class="home-feed-row">
+              <time>${UI.escapeHtml(UI.formatTime(event.ts))}</time>
+              <span class="home-feed-level level-${UI.escapeHtml(level)}">${UI.escapeHtml(level.toUpperCase())}</span>
+              <span class="home-feed-msg" title="${UI.escapeHtml(event.source || "core")}">${UI.escapeHtml(event.message || "")}</span>
+            </li>`;
+        }).join("")
+        : '<li class="home-feed-empty">暂无日志</li>';
+    }
+
+    function renderMemory() {
+      const mem = home.memory || {};
+      if (memoryTotalBadge) memoryTotalBadge.textContent = UI.formatBytes(mem.total_bytes || 0);
+      if (!memoryRoot) return;
+      const sig = JSON.stringify([
+        mem.python_bytes || 0,
+        mem.chromium_bytes || 0,
+        mem.models_bytes || 0,
+        mem.chromium_processes || 0,
+        mem.model_names || [],
+      ]);
+      if (sig === lastMemorySig) return;
+      lastMemorySig = sig;
+      const modelNames = (mem.model_names || []).join(", ");
+      memoryRoot.innerHTML = `
+        <div class="home-usage-grid">
+          <div class="home-usage-main">
+            <span class="home-usage-label">Python</span>
+            <strong>${UI.escapeHtml(UI.formatBytes(mem.python_bytes || 0))}</strong>
+            <span class="form-help">主进程与内置模型</span>
+          </div>
+          <div class="home-usage-main">
+            <span class="home-usage-label">Chromium</span>
+            <strong>${UI.escapeHtml(UI.formatBytes(mem.chromium_bytes || 0))}</strong>
+            <span class="form-help">${mem.chromium_processes ? `${mem.chromium_processes} 个进程` : "未运行"}</span>
+          </div>
+          <div class="home-usage-main" title="${UI.escapeHtml(modelNames)}">
+            <span class="home-usage-label">独立模型</span>
+            <strong>${UI.escapeHtml(UI.formatBytes(mem.models_bytes || 0))}</strong>
+            <span class="form-help">${UI.escapeHtml(modelNames || "Ollama / 显存")}</span>
+          </div>
+        </div>`;
+    }
+
+    function renderUsage() {
+      const sig = JSON.stringify(home.usage || {});
+      if (sig === lastUsageSig) return;
+      lastUsageSig = sig;
+      window.HomeUsage.render(usageRoot, home.usage);
+    }
+
     async function refreshHome() {
       try {
         home = await API.must("get_home");
@@ -741,17 +762,16 @@
         if (latestEvents.length) {
           const bySeq = new Map(events.map((item) => [item.seq, item]));
           latestEvents.forEach((item) => bySeq.set(item.seq, item));
-          events = Array.from(bySeq.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-200);
+          events = Array.from(bySeq.values())
+            .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
+            .slice(-200);
           renderLogs();
         }
+        renderSetup();
         updateSiteStates();
-        renderModuleTasks();
-        renderStatusCards();
-        const usageSig = JSON.stringify(home.usage || {});
-        if (usageSig !== lastUsageSig) {
-          lastUsageSig = usageSig;
-          window.HomeUsage.render(usageRoot, home.usage);
-        }
+        renderRuns();
+        renderMemory();
+        renderUsage();
       } catch (error) {
         console.warn("刷新首页状态失败", error);
       }
@@ -765,23 +785,20 @@
       }
       events = events.slice(-200);
       renderLogs();
-      updateExpandedTaskLogs();
     }
 
     target.querySelector('[data-action="guide"]').addEventListener("click", () => App.navigate("guide"));
-    target.querySelector('[data-action="usage-settings"]').addEventListener("click", () => App.navigate("settings", { section: "usage" }));
-    const refreshTasks = target.querySelector('[data-action="refresh-tasks"]');
-    if (refreshTasks) refreshTasks.addEventListener("click", () => void refreshHome());
-    target.querySelector('[data-action="refresh"]').addEventListener("click", () => void refreshHome());
     target.querySelector('[data-action="logs"]').addEventListener("click", () => App.navigate("logs"));
+    target.querySelector('[data-action="usage-settings"]').addEventListener("click", () => App.navigate("settings", { section: "usage" }));
 
     renderSites();
-    renderModuleTasks();
     renderFlow();
-    window.HomeModelCard.setup({ target, values, getHome: () => home, refreshHome });
-    renderStatusCards();
-    window.HomeUsage.render(usageRoot, home.usage);
+    renderSetup();
+    renderRuns();
     renderLogs();
+    renderMemory();
+    renderUsage();
+    modelCard = window.HomeModelCard.setup({ target, values, getHome: () => home, refreshHome });
     document.addEventListener("focs:events", onEvents);
 
     const timer = window.setInterval(async () => {
@@ -808,7 +825,7 @@
     async init(params, root) {
       const target = root.querySelector("#home-root") || root;
       target.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在读取首页…</div>';
-      const v = App.assetVersion || "20261203-5";
+      const v = App.assetVersion || "20261205-2";
       try {
         await Promise.all([
           App.loadScript(`pages/home/voice.js?v=${v}`),

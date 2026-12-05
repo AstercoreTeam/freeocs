@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "chaoxing",
   "name": "学习通",
-  "version": "0.1.6",
+  "version": "0.1.11",
   "type": "module",
   "description": "学习通（超星）网页自动学习：自动播放课程视频、处理视频弹题、识别并作答章节测验/作业/考试，默认停在提交前。",
   "author": "llmFWL",
@@ -57,6 +57,20 @@
       "title": "学习通",
       "order": 320,
       "fields": [
+        {
+          "key": "skip_video",
+          "type": "boolean",
+          "label": "跳过视频",
+          "default": false,
+          "help": "开启后遇到视频任务点不播放，直接进入下一项（任务点可能不计入完成度）。"
+        },
+        {
+          "key": "skip_answer",
+          "type": "boolean",
+          "label": "跳过答题",
+          "default": false,
+          "help": "开启后遇到章节测验/作业不答题，直接进入下一项（成绩可能受影响）。"
+        },
         {
           "key": "play_video",
           "type": "boolean",
@@ -116,6 +130,13 @@
           "help": "学习通用字体反爬混淆题干；开启后截取题目区域并本地 OCR，再把识别出的文字交给模型。OCR 不可用时自动回退 DOM 文本。"
         },
         {
+          "key": "question_log",
+          "type": "boolean",
+          "label": "记录题目日志（OCR 原文与答案）",
+          "default": false,
+          "help": "开启后写入 package-data/chaoxing/question-log/YYYY-MM-DD.jsonl，一行一题，方便事后核对；默认关闭。"
+        },
+        {
           "key": "allow_short_answer",
           "type": "boolean",
           "label": "允许处理主观题/简答题",
@@ -129,6 +150,16 @@
           "min": 1,
           "max": 300,
           "step": 1
+        },
+        {
+          "key": "max_questions_per_batch",
+          "type": "integer",
+          "label": "每次交给模型的题目数",
+          "default": 6,
+          "min": 1,
+          "max": 12,
+          "step": 1,
+          "help": "同页题目按这个数量分批调用模型，超过的部分在下一批继续（默认 6）。"
         },
         {
           "key": "answer_timeout",

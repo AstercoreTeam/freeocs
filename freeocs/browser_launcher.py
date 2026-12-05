@@ -17,6 +17,8 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 from .chromium import bundled_chromium_dirs, find_chromium
 
@@ -87,6 +89,34 @@ def supported_websites() -> list[dict[str, str]]:
         }
         for site in SUPPORTED_WEBSITES
     ]
+
+
+def site_domain(url: str) -> str:
+    """Return the site's bare domain, used to spot an already-open tab.
+
+    ``https://i.chaoxing.com/`` becomes ``chaoxing.com`` so any page on that
+    site (course player, exam page, ...) counts as the same website.
+    """
+    host = (urlsplit(str(url or "")).hostname or "").strip(".").lower()
+    labels = [label for label in host.split(".") if label]
+    if len(labels) >= 2:
+        return ".".join(labels[-2:])
+    return host
+
+
+def find_site_tab(
+    tabs: Sequence[Mapping[str, Any]] | None, url: str
+) -> dict[str, Any] | None:
+    """Pick the first open tab that belongs to ``url``'s website."""
+    domain = site_domain(url)
+    if not domain:
+        return None
+    for tab in tabs or []:
+        if not isinstance(tab, Mapping):
+            continue
+        if domain in str(tab.get("url") or "").lower():
+            return dict(tab)
+    return None
 
 
 def find_browsers(

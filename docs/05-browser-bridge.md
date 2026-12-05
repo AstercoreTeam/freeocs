@@ -448,7 +448,9 @@ extension/
 
 ### 7.6 独立浏览器启动器
 
-首页的“选择要执行的网页”步骤提供 U校园（`https://ucloud.unipus.cn/`）、WE Learn（`https://welearn.sflep.com/`）、智慧树（`https://www.zhihuishu.com/`）和学习通（`https://i.chaoxing.com/`）。点击“打开”后会在 Windows/Linux 上检测 Chrome、Edge、Brave 或 Chromium，并通过独立进程打开新窗口，使用 Chromium 的 `--load-extension` 参数加载应用准备好的扩展目录。Firefox 不支持此命令行自动加载方式，不会用于快捷启动。
+首页的“选择网站”步骤提供 U校园（`https://ucloud.unipus.cn/`）、WE Learn（`https://welearn.sflep.com/`）、智慧树（`https://www.zhihuishu.com/`）和学习通（`https://i.chaoxing.com/`）。首页的“开始”按钮调用 `start_site(site_id)`，一次完成两步：先查找扩展上报的标签页里是否已经有该网站（按主域匹配），有就激活并复用，没有才启动浏览器；随后启动对应模块。重复点击时，已经在运行的模块直接返回 `already_running`，不会重复开窗或重复启动。单独打开网页仍保留 `launch_supported_website(site_id)`（卡片里的“只打开网页”）。
+
+启动时会在 Windows/Linux 上检测 Chrome、Edge、Brave 或 Chromium，并通过独立进程打开新窗口，使用 Chromium 的 `--load-extension` 参数加载应用准备好的扩展目录。Firefox 不支持此命令行自动加载方式，不会用于快捷启动。
 
 默认内置浏览器是 **Thorium 138.0.7204.303**（[Alex313031/Thorium-Win](https://github.com/Alex313031/Thorium-Win)，Chromium 分支）。选择它是因为标准 Chromium 快照不带 H.264/AAC 专有编解码器，学习通 MP4 视频会退回 Flash 提示；Thorium 的构建参数为 `proprietary_codecs=true`、`ffmpeg_branding="Chrome"`。可用 `python main.py --download-thorium` 先测速再下载最快镜像并替换内置浏览器。
 
