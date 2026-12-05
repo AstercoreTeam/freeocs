@@ -3986,7 +3986,9 @@
   // silent recording (score 0 / completeness 0), which is what short sentences
   // such as "Who am I?" used to hit.
   function dubbingRecordState(item) {
-    const root = item.item || item.button?.closest(".item");
+    // 整段朗读等页面没有逐条容器（item.item 为空），录音环在页面上，
+    // 此时必须回退到 document，否则永远读不到“已经在录”的状态。
+    const root = item.item || item.button?.closest(".item") || document;
     const circle = root?.querySelector(".record-icon circle[stroke-dasharray]");
     if (!circle) return { started: false, progress: null };
     const total = Number.parseFloat(circle.getAttribute("stroke-dasharray") || "0") || 0;
