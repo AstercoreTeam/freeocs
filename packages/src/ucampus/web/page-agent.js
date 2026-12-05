@@ -4228,6 +4228,26 @@
     return false;
   }
 
+  function forceClearTimeoutModal() {
+    // antd 的确定按钮调用后弹窗仍会复现（页面处于超时状态），直接移除遮罩，
+    // 否则它会挡住所有后续点击。
+    let removed = false;
+    for (const doc of pageDocuments()) {
+      for (const node of [...doc.querySelectorAll(".ant-modal-root, .ant-modal-wrap")]) {
+        const text = node.innerText || "";
+        if (!RECORD_TIMEOUT_TEXT.test(text)) continue;
+        const target = node.closest(".ant-modal-root") || node;
+        try {
+          target.remove();
+          removed = true;
+        } catch (error) {
+          // Ignore.
+        }
+      }
+    }
+    return removed;
+  }
+
   async function answerRoleplay(controls) {
     let doc = controls.doc;
     // pageDocuments() 可能先命中同内容的隐藏副本（iframe），点它不会改变可见 UI。
@@ -4527,6 +4547,13 @@
     while (nextIndex < buffers.length && Date.now() < deadline && automationRunning) {
       if (dismissRecordTimeout()) {
         updateRunLog("角色扮演：出现“启动录音超时”提示，已关闭并重试", "warn");
+        await wait(600);
+        clickMic();
+        await wait(1500);
+        continue;
+      }
+      if (forceClearTimeoutModal()) {
+        updateRunLog("角色扮演：超时弹窗关不掉，已强制移除遮罩", "warn");
         await wait(600);
         clickMic();
         await wait(1500);
