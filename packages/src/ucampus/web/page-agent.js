@@ -4187,69 +4187,81 @@
       }, "blob");
       buffers.push(await context.decodeAudioData(await blob.arrayBuffer()));
     }
-    const gap = 0.7;
-    const total = buffers.reduce((sum, item) => sum + item.duration, 0) +
-      gap * Math.max(0, buffers.length - 1);
-    const combined = context.createBuffer(1, Math.ceil(total * context.sampleRate),
-      context.sampleRate);
-    let offset = 0;
-    for (const buffer of buffers) {
-      combined.getChannelData(0).set(buffer.getChannelData(0),
-        Math.floor(offset * context.sampleRate));
-      offset += buffer.duration + gap;
-    }
     const destination = context.createMediaStreamDestination();
-    const source = context.createBufferSource();
-    source.buffer = combined;
-    source.connect(destination);
     pageWindow.__ucaDubbingStream = destination.stream;
 
-    const recorderState = () => {
-      const node = doc.querySelector(".role-reply .ucomp-recorder") ||
-        doc.querySelector(".ucomp-recorder");
-      return node ? String(node.className || "") : "";
+    const pageAudioPlaying = () => {
+      for (const audio of doc.querySelectorAll("audio")) {
+        try {
+          if (!audio.paused && !audio.ended && audio.currentTime > 0) return true;
+        } catch (error) {
+          /* ignore */
+        }
+      }
+      return false;
     };
     const pressMic = async () => {
       const hosts = [...doc.querySelectorAll(
         ".role-reply .record-seat, .role-reply .button-record"
       )].filter((element) => element.getBoundingClientRect().width > 3);
       for (const host of hosts) {
-        const targets = [
-          host.querySelector("svg path, svg use, svg *"),
-          host.querySelector("svg"),
-          host,
-        ].filter(Boolean);
-        for (const target of targets) {
-          virtualClick(target);
-          await wait(300);
-          if (!/disabled/.test(recorderState())) return true;
-        }
+        const target = host.querySelector("svg path, svg use, svg *") ||
+          host.querySelector("svg") || host;
+        virtualClick(target);
+        await wait(200);
+        virtualClick(host);
+        return true;
       }
       return false;
     };
-    await pressMic();
-    for (let attempt = 0; attempt < 3 && /disabled/.test(recorderState()); attempt += 1) {
-      await pressMic();
-      await wait(500);
-    }
-    if (/disabled/.test(recorderState())) {
-      // 录音没真正开始就不要播 TTS、也不要等完整时长，直接失败并说明原因。
+    if (!(await pressMic())) {
       try { await context.close(); } catch (error) { /* ignore */ }
       pageWindow.__ucaDubbingStream = null;
-      throw new Error(
-        "角色扮演录音控件没有启动（.ucomp-recorder 仍是 disabled），已中止本次录制"
-      );
+      throw new Error("未找到角色扮演麦克风按钮。");
     }
-    source.start();
-    updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
-    await wait(total * 1000 + 1800);
-    await pressMic();
-    await wait(2000);
-    try { source.stop(); } catch (_) {}
-    await context.close();
+    // 页面自己依次播放对话；轮到你的角色时它会自动开始录音（页面音频暂停），
+    // 这时必须立刻把该句已合成好的音频播出去，页面不会等你合成。
+    let sessionStarted = false;
+    const startDeadline = Date.now() + 20000;
+    while (!sessionStarted && Date.now() < startDeadline && automationRunning) {
+      if (pageAudioPlaying()) sessionStarted = true;
+      await wait(200);
+    }
+    updateRunLog(
+      sessionStarted
+        ? `角色扮演：对话开始播放，共 ${buffers.length} 句待朗读`
+        : `角色扮演：未检测到对话播放，改为按顺序朗读 ${buffers.length} 句`,
+      "info"
+    );
+
+    const playBuffer = (buffer) => {
+      try {
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(destination);
+        source.start();
+        return true;
+      } catch (error) {
+        return false;
+      }
+    };
+    let nextIndex = 0;
+    let playUntil = 0;
+    const deadline = Date.now() + 240000;
+    while (nextIndex < buffers.length && Date.now() < deadline && automationRunning) {
+      const quiet = !sessionStarted ? true : !pageAudioPlaying();
+      if (quiet && Date.now() > playUntil) {
+        playBuffer(buffers[nextIndex]);
+        playUntil = Date.now() + buffers[nextIndex].duration * 1000 +
+          (sessionStarted ? 400 : 4000);
+        nextIndex += 1;
+        updateRunLog(`角色扮演：播放第 ${nextIndex}/${buffers.length} 句`, "info");
+      }
+      await wait(120);
+    }
+    await wait(2500);
+    try { await context.close(); } catch (error) { /* ignore */ }
     pageWindow.__ucaDubbingStream = null;
-    dismissRecordingError();
-    await wait(500);
 
     const readScores = () => {
       const rowScores = [...doc.querySelectorAll(".role-play-quiz .list-item-review .score")]
