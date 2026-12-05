@@ -85,12 +85,11 @@ class DiagnosticsApiMixin:
     def get_bridge_status(self) -> dict[str, Any]:
         return self._ok(bridge=self.app.bridge_status())
 
-    def refresh_android_devices(self) -> dict[str, Any]:
+    def get_memory_usage(self, force: bool = False) -> dict[str, Any]:
         try:
-            devices = self.app.adb.list_devices()
-            return self._ok(devices=devices, adb=self.app.adb.adb_path)
+            return self._ok(memory=self.app.memory.snapshot(force=bool(force)))
         except Exception as exc:  # noqa: BLE001
-            return self._ok(devices=[], error=str(exc), adb="")
+            return self._fail(exc)
 
     def get_guide_data(self) -> dict[str, Any]:
         app = self.app

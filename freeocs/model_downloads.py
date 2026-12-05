@@ -107,9 +107,9 @@ MODEL_CATALOG = (
                 "kokoclone/voice/voices-v1.1-zh.bin",
             ),
             ModelFile(
-                "PatnaikAshish/kokoclone",
-                "model/config.json",
-                "kokoclone/model/config.json",
+                "hexgrad/Kokoro-82M-v1.1-zh",
+                "config.json",
+                "kokoclone/model/config-v1.1-zh.json",
             ),
         ),
     ),
@@ -127,6 +127,23 @@ MODEL_CATALOG = (
                 "frothywater/kanade-12.5hz",
                 "model.safetensors",
                 "kanade/model.safetensors",
+            ),
+        ),
+    ),
+    ModelDefinition(
+        "vocoder",
+        "Vocos 声码器",
+        "KokoClone 合成人声所需的 Vocos 声码器（约 54 MB）；不打进安装包时首次合成会尝试从 HF 下载。",
+        (
+            ModelFile(
+                "charactr/vocos-mel-24khz",
+                "config.yaml",
+                "vocoder/config.yaml",
+            ),
+            ModelFile(
+                "charactr/vocos-mel-24khz",
+                "pytorch_model.bin",
+                "vocoder/pytorch_model.bin",
             ),
         ),
     ),

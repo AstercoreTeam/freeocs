@@ -10,7 +10,6 @@
 | 桌面 | KDE Plasma，Wayland |
 | Python（系统） | 3.14.4 |
 | pywebview 运行时 | GTK 3 + WebKit2GTK 4.1（已安装） |
-| ADB | `/usr/bin/adb`（已安装） |
 | uv | 0.10.0（已安装） |
 | 浏览器 | Firefox（已安装）；Chrome/Edge 需自行安装 |
 | 项目目录 | 本仓库根目录 |
@@ -28,18 +27,16 @@ uv pip install -e ".[dev]"
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
-  adb ffmpeg espeak-ng
+  ffmpeg espeak-ng
 ```
 
 - `gir1.2-webkit2-4.1`：pywebview GTK 后端。
-- `adb`：Android 调试桥。
 - `ffmpeg`：音频格式转换（TTS/ASR 可选）。
 - `espeak-ng`：`pyttsx3` 在 Linux 上的语音引擎。
 
 Windows：
 
 - WebView2 Runtime（Windows 10/11 通常已装；否则安装 Evergreen Runtime）。
-- 随包携带 `adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`。
 - SAPI5 提供系统 TTS。
 
 Windows 开发环境（PowerShell）：
@@ -186,21 +183,25 @@ extension/dist/
 ```
 
 操作：**↑/↓** 移动，**←/→ 或空格** 切换，**Enter** 确认，**q** 退出。
-默认生成“源代码 + exe”目录包：`dist/llmFWL/llmFWL.exe`、`dist/llmFWL/source/` 和 `dist/llmFWL/_internal/models/`，并生成 zip；Chromium/adb 默认不打包，需要时再勾选。
-「单文件 exe」是可选项；勾选后 Chromium/adb/zip 会自动禁用，输出 `dist/llmFWL.exe`。
+默认生成“源代码 + exe”目录包：`dist/llmFWL/llmFWL.exe`、`dist/llmFWL/source/` 和 `dist/llmFWL/_internal/models/`，并生成 zip；Chromium 默认不打包，需要时再勾选。
+「单文件 exe」是可选项；勾选后 Chromium/zip 会自动禁用，输出 `dist/llmFWL.exe`。
 
 TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 和 `build/freeocs-*` 残留目录，完成后输出 zip 路径及 `file:///...` 链接。
+
+构建前会检查输出目录：如果 `dist/llmFWL` 里的 llmFWL 或内置 Chromium 仍在运行，会先结束这些进程
+（只结束可执行文件位于该目录下的进程），再让 PyInstaller 清理旧产物；若仍有文件被外部程序占用，
+会输出“构建目录仍被占用”的可读错误，而不是裸的 `PermissionError: chrome.dll`。
 
 命令行源代码 + exe 目录包：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_release.py --no-chromium --no-platform-tools
+.venv\Scripts\python.exe scripts\build_release.py --no-chromium
 ```
 
 自测用「常驻控制台」包（打开 exe 后保留一个终端窗口，日志直接打印在里面，ffmpeg/ASR/TTS 等子进程复用该控制台、不再闪窗）：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_release.py --console --no-models --no-chromium --no-platform-tools
+.venv\Scripts\python.exe scripts\build_release.py --console --no-models --no-chromium
 ```
 
 也可以只给 PyInstaller 加开关：
@@ -214,10 +215,10 @@ TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchindu
 命令行单文件 exe（可选）：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_release.py --onefile --no-chromium --no-platform-tools --no-zip
+.venv\Scripts\python.exe scripts\build_release.py --onefile --no-chromium --no-zip
 ```
 
-命令行完整目录包（Windows 上会一并打包 Chromium、adb 和本地模型，并生成 zip）：
+命令行完整目录包（Windows 上会一并打包 Chromium 和本地模型，并生成 zip）：
 
 ```powershell
 .venv\Scripts\python.exe scripts\build_release.py
@@ -233,7 +234,7 @@ TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchindu
 不需要离线模型或 Chromium 时：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_release.py --no-models --no-chromium --no-platform-tools
+.venv\Scripts\python.exe scripts\build_release.py --no-models --no-chromium
 ```
 
 分步构建：
@@ -241,15 +242,10 @@ TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchindu
 ```bash
 uv run python scripts/build_app.py --linux
 uv run python scripts/build_app.py --windows   # 在 Windows 上执行
-uv run python scripts/build_app.py --windows --platform-tools E:\platform-tools --zip
+uv run python scripts/build_app.py --windows --zip
 ```
 
 目标参数必须与当前构建主机一致；PyInstaller 不做跨平台构建。
-
-`--platform-tools` 把 `adb`（Windows 为 `adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`）
-打进 `_internal/tools/`，运行期由 `freeocs/transports/adb.py` 自动找到。省略该参数时依次尝试
-`FREEOCS_PLATFORM_TOOLS`、仓库 `tools/`、`PATH` 中的 `adb` 所在目录、Android SDK 默认目录；
-都找不到则跳过并打印提示。
 
 **推荐 onedir**：
 
@@ -280,7 +276,6 @@ onefile 可选，但需验证：
 - `web/`（前端 + layui）。
 - `packages/dist/*.focpkg`（内置包）。
 - `extension/dist/`（扩展）。
-- `_internal/tools/`（可选：`adb.exe` 及 USB DLL，用于 Android 传输）。
 - 图标、License、README。
 - 不包含：`.git`、测试、模型、`~/.config`。
 
@@ -294,9 +289,33 @@ Windows 交付：
 
 - `llmFWL-windows-x64.zip` 或 Inno Setup 安装器。
 - 处理 `_MEIPASS` 路径、中文路径、WebView2 检测。
-- 随包 `tools/adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`，无需用户另装 platform-tools。
 
-### 5.4 版本号
+### 5.4 构建体积（自动裁剪）
+
+`scripts/build_app.py::trim_runtime` 在 PyInstaller 完成后删除运行时用不到的文件，
+默认行为如下（`_internal/` 内）：
+
+| 裁剪项 | 说明 |
+| --- | --- |
+| 重复 `.py` 源码 | PyInstaller 已把模块编进 `PYZ-00.pyz`，`--collect-all` 又复制了一份 `.py`。构建时读取 PYZ 模块表，只删“确认已在 PYZ 中”的文件（torch/numpy/jieba/onnxruntime/huggingface_hub/PIL），约 79 MB |
+| `*.pyi`、`numpy/**/tests` | 类型存根与 numpy 自测，约 5.8 MB |
+| `cv2/opencv_videoio_ffmpeg*.dll` | OCR 只处理静态图片，不需要视频 IO，约 39 MB |
+| `jieba/lac_small`、`jieba/analyse/idf.txt` | 未使用的 LAC 模型与关键词 IDF，约 16 MB |
+| `PIL/_avif*.pyd` | 不需要 AVIF 解码，约 7.5 MB |
+| espeak 非支持语言 `*_dict` | 仅保留 en/cmn/ja/fr/hi/it/pt/es，约 10 MB |
+| `scipy`、`hf_xet`、tcl/tk、`tools/` | 分别由 vocos 垫片替代、下载可退化、改用 Win32 弹窗、ADB 功能已移除 |
+
+配套代码改动：
+
+- `packages/src/tts_kokoclone/backend/vocos_compat.py` 用 5 行 numpy 实现
+  `scipy.signal.cosine`（vocos 唯一用到的 scipy 接口），构建时排除 scipy。
+- `main.py::_show_fatal` 改用 Win32 `MessageBoxW`，构建时排除 tkinter。
+- 旧版 `.focpkg` 仅保留每个包的最新版本。
+
+构建日志会打印 `[trim] 已删除 N 个冗余文件、M 个旧版包归档`；若 PYZ 表读取失败，
+重复 `.py` 的裁剪会自动跳过（不会影响构建产物正确性）。
+
+### 5.5 版本号
 
 - 单一来源：`freeocs/__init__.py` 的 `__version__`。
 - `pyproject.toml` 可动态读取；包 manifest 有自己的版本。
@@ -313,7 +332,6 @@ Windows 交付：
 | `test_settings.py` | 默认值、类型归一化、密码保留/清除、迁移、原子写 |
 | `test_modules.py` | 生命周期、状态 schema、动作、面板元数据、线程停止 |
 | `test_browser_bridge.py` | 长轮询、结果回传、超时、Origin/头部校验、Agent 下发、租约 |
-| `test_adb_parsers.py` | 通用 ADB XML 解析器 |
 | `test_ucampus_prompts.py` | 提示词构造、JSON/填空/匹配解析 |
 | `test_wisdomtree.py` | 浏览器桥接、模型答案、租约与状态存储 |
 | `test_chaoxing.py` | 学习通页面桥接、租约切换、答案解析与状态存储 |
@@ -323,7 +341,6 @@ Windows 交付：
 ### 6.2 集成测试
 
 - **本地 HTTP 服务**：模拟扩展客户端（长轮询、结果回传），验证模块端点与租约。
-- **假 ADB**：用于通用 Android 传输与解析器测试；智慧树不再依赖 ADB。
 - **假 LLM**：实现 `LLMProvider`，返回固定答案/工具调用序列。
 - **假扩展**：不启动浏览器，直接向 `/extension/result` 回传。
 - **包安装**：用临时目录构建/安装 zip，验证加载与禁用。
@@ -418,7 +435,7 @@ uv run pytest -q
 | 网站改版 | 模块失效 | 选择器集中；失败即停；保留 raw 调试；快速迭代 |
 | 模型不稳定性 | 答案错/格式错 | 严格解析；不匹配不点击；低温度；可换模型 |
 | 误提交 | 用户数据损失 | 硬编码安全模式；测试覆盖；代码审查 |
-| Windows 兼容 | 路径/窗口/ADB 问题 | CI/手动矩阵；路径全用 pathlib；打包测试 |
+| Windows 兼容 | 路径/窗口问题 | CI/手动矩阵；路径全用 pathlib；打包测试 |
 | pywebview Wayland 问题 | 窗口/输入异常 | 验证 GTK 后端；必要时 `GDK_BACKEND=x11` 作为已知 workaround 写入 FAQ |
 
 ## 11. 完成定义（v1）

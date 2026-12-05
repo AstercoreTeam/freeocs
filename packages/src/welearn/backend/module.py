@@ -128,7 +128,12 @@ def _question_prompt(
     if question_type in {"single", "multiple", "judge"}:
         answer_rule = "答案必须使用选项 key；单选/判断返回一个 key，多选返回多个 key。"
     elif question_type == "fill":
-        answer_rule = f"按空的顺序返回答案数组（空数约为 {blanks}）。"
+        answer_rule = (
+            f"按空的顺序返回 {blanks} 个答案组成的数组（页面有 {blanks} 个空）。"
+            "每个空只填一个单词或短语，保持原句语法和词形；不要编号、引号或句末标点；"
+            "若材料中给出词库，必须优先使用词库里的词（必要时按语法改变词形）；"
+            "某个空确实无法确定时返回空字符串，不要猜测；数组长度必须与空数一致。"
+        )
     else:
         answer_rule = "返回简洁、准确的作答内容，放在 answers 数组中。"
 
@@ -258,6 +263,7 @@ class WelearnModule(Module):
                     "last_click": dict(self._last_click),
                     "target_tab_id": self._target_tab_id,
                     "auto_submit": bool(self.ctx.settings.get("auto_submit", False)),
+                    "fill_direct": bool(self.ctx.settings.get("fill_direct", False)),
                     "prefer_official_key": bool(
                         self.ctx.settings.get("prefer_official_key", True)
                     ),
@@ -278,6 +284,16 @@ class WelearnModule(Module):
                 self._message = "自动提交已开启" if value else "自动提交已关闭"
                 self._touch()
             return {"ok": True, "auto_submit": value}
+        if action == "set-fill-direct":
+            value = bool((payload or {}).get("value"))
+            try:
+                self.ctx.settings.set("fill_direct", value)
+            except Exception as exc:  # noqa: BLE001
+                raise ModuleError(f"无法保存填空填写设置：{exc}") from exc
+            with self._lock:
+                self._message = "填空题直接填写已开启" if value else "填空题直接填写已关闭"
+                self._touch()
+            return {"ok": True, "fill_direct": value}
         if action == "read":
             with self._lock:
                 if not self._active:
@@ -396,6 +412,7 @@ class WelearnModule(Module):
             "lease": lease,
             "status": self._message,
             "fill_interval_ms": int(settings.get("fill_interval_ms", 600)),
+            "fill_direct": bool(settings.get("fill_direct", False)),
             "auto_submit": bool(settings.get("auto_submit", False)),
             "auto_enter_task": bool(settings.get("auto_enter_task", True)),
             "auto_advance": bool(settings.get("auto_advance", True)),
@@ -612,7 +629,18 @@ class WelearnModule(Module):
         referer = str(payload.get("referer", "") or "") or None
         headers = {"Referer": referer} if referer else {}
         timeout = float(self.ctx.settings.get("transcribe_timeout", 600) or 600)
-        data = self.ctx.download(url, headers=headers, timeout=timeout)
+        try:
+            data = self.ctx.download(url, headers=headers, timeout=timeout)
+        except ModuleError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - surface a readable reason
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            if status == 404:
+                raise ModuleError(
+                    "音频地址返回 404（可能需要登录、链接已过期，或该资源只能在页面内播放）"
+                ) from exc
+            raise ModuleError(f"音频下载失败：{exc}") from exc
         suffix = Path(unquote(urlparse(url).path)).suffix.lower()
         if suffix not in {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".webm", ".mp4"}:
             suffix = ".mp3"

@@ -30,13 +30,12 @@
 | `media.ocr` | 媒体能力 | `ocr_rapid`（本地）、可选云端 | `extract(...)` |
 | `media.tts` | 媒体能力 | `tts_system`（本地）、`tts_openai`（云端） | `synthesize(...)` |
 | `web.bridge` | 核心能力 | 框架内置（浏览器中继） | `call/page_info/navigate/...` |
-| `android.adb` | 核心能力 | 框架内置（adb CLI） | `dump_hierarchy/tap/screenshot/...` |
 
 说明：
 
 - `answer.choice` 只是“题干 + 选项 → 选项”的便捷实现；**复杂题型由模块自己调用 `llm.chat` 并构造提示词**。框架不试图覆盖所有题型。
 - `llm.chat` 默认只有一套全局文本模型配置；视觉/语音等模型配置属于相应插件或模块自己的设置。
-- `web.bridge` 与 `android.adb` 由框架直接提供，不需要安装插件。
+- `web.bridge` 由框架直接提供，不需要安装插件。
 
 ## 3. 公共数据类型
 
@@ -262,36 +261,6 @@ class WebBridge(Protocol):
 
 通用 DOM 方法见 `05-browser-bridge.md`。模块通常不直接使用 `call` 完成整站自动化，而是通过页面 Agent；`call` 用于轻量检查/导航。
 
-### 4.7 `android.adb`
-
-```python
-class AdbManager(Protocol):
-    def list_devices(self) -> list[dict[str, Any]]:
-        """[{serial, state, model, product, transport_id}]。"""
-
-    def connect(self, serial: str | None = None) -> "AdbDevice":
-        """选择设备；serial 为空时要求恰好一个已授权设备。"""
-
-
-class AdbDevice(Protocol):
-    serial: str
-
-    def shell(self, command: str, *, timeout: float = 15.0) -> str: ...
-    def screen_size(self) -> tuple[int, int]: ...
-    def dump_hierarchy(self, *, timeout: float = 15.0) -> str: ...
-    def screenshot(self, *, timeout: float = 20.0) -> bytes: ...
-    def tap(self, x: int, y: int, *, jitter: int = 0) -> None: ...
-    def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration_ms: int = 300) -> None: ...
-    def input_text(self, text: str) -> None: ...
-    def keyevent(self, keycode: int | str) -> None: ...
-    def current_package(self) -> str: ...
-    def close(self) -> None: ...
-```
-
-- `tap` 的 `jitter` 在半径内随机偏移，降低机械感；默认从设置读取。
-- `input_text` 只保证 ASCII；中文输入需要 ADBKeyboard（见 `06-android.md`）。
-- 所有方法抛 `AdbError`，包含命令、退出码、stderr 摘要。
-
 ## 5. Context API
 
 ### 5.1 `PackageContext`
@@ -309,7 +278,6 @@ class PackageContext:
     http_base_url: str                # 例如 http://127.0.0.1:8765
     settings: ScopedSettings
     web: WebBridge
-    adb: AdbManager
 
     def require(self, capability_id: str) -> Any: ...
     def optional(self, capability_id: str) -> Any | None: ...
@@ -536,7 +504,6 @@ class MyModule(Module):
 | `ui` | `theme`、`locale`、`start_page`、`log_level` |
 | `llm` | `base_url`、`api_key`、`model`、`temperature`、`max_tokens`、`timeout`、`extra_headers` |
 | `bridge` | `port`、`auto_start`、`request_timeout`、`agent_enabled` |
-| `android` | `adb_path`、`device_serial`、`click_jitter`、`dump_timeout`、`screenshot_timeout`、`ocr_fallback` |
 | `capabilities` | 动态生成：每个多提供者能力一个 select |
 
 ### 7.2 绑定规则
@@ -590,12 +557,10 @@ class ProviderError(FreeOCSError): ...
 class ModuleError(FreeOCSError): ...
 class SettingsError(FreeOCSError): ...
 class BridgeError(FreeOCSError): ...
-class AdbError(FreeOCSError): ...
 class UserCancelled(FreeOCSError): ...
 ```
 
 - `ProviderError` 建议字段：`provider`、`status`、`retryable`、`detail`。
-- `AdbError` 建议字段：`command`、`returncode`、`stderr`。
 - UI 展示 `str(exc)`；详细堆栈写日志。
 - 模块应将异常转换为 `status.state="error"` + 可读 `message`，而不是让线程静默死亡。
 

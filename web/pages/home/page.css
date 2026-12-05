@@ -357,7 +357,49 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.home-task-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.home-task-actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.home-task-expand {
+  width: 26px;
+  padding: 0;
+  color: var(--muted);
+}
+.home-task-expand svg {
+  transition: transform .16s ease;
+}
+.home-task-expand.is-open svg {
+  transform: rotate(180deg);
+  color: var(--primary-text);
+}
+.home-task-item {
+  display: flex;
+  flex-direction: column;
+}
+.home-task-logbox {
+  margin: 4px 0 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 11.5px;
+}
+.home-task-logbox[hidden] { display: none; }
+.home-task-log-empty {
+  color: var(--muted);
+  text-align: center;
+  padding: 8px 0;
+}
+.home-task-log-row {
+  display: grid;
+  grid-template-columns: 64px 44px minmax(0, 1fr);
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+}
+.home-task-log-row:first-child { border-top: 0; }
+.home-task-log-row time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.home-task-log-msg { overflow-wrap: anywhere; color: var(--text-soft); }
 @media (max-width: 860px) {
   .home-task { grid-template-columns: 1fr; }
   .home-task-actions { justify-content: flex-start; }

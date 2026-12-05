@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "tts_kokoclone",
   "name": "本地克隆语音（KokoClone）",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "plugin",
   "description": "使用 KokoClone/Kokoro + Kanade，把用户提供的参考音频克隆为朗读声音。",
   "author": "llmFWL",
@@ -80,7 +80,7 @@
           "mode": "dir",
           "label": "Vocoder 模型目录（可选）",
           "default": "",
-          "help": "选择本地 Vocos 模型目录；留空使用 KokoClone 默认下载。"
+          "help": "选择本地 Vocos 模型目录（需含 config.yaml 与 pytorch_model.bin）；留空时依次使用 models/vocoder、已下载缓存、HF 官方/国内镜像。"
         },
         {
           "key": "vocab_config",

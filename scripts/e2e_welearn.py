@@ -94,6 +94,47 @@ def case_cloze(browser):
     return values == ["ans1", "ans2"], values
 
 
+def case_cloze_answer_count_mismatch(browser):
+    html = """<html><body><div class="normal_filling"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p><p>Another sentence with a second blank here. <input type="text"></p></div></div></body></html>"""
+    stub = (
+        "window.__answers=[];window.__reqs=[];"
+        "window.__freeocs={request:async(p,o)=>{"
+        "if(p.endsWith('/poll')) return {active:true,lease:true,prefer_official_key:false,"
+        "generic_fallback:true,auto_enter_task:false,auto_advance:false,auto_speak:false,"
+        "listening_asr:false,auto_submit:false,fill_interval_ms:30,max_questions:10};"
+        "if(p.endsWith('/answer')){const q=o.body.question||{};"
+        "if(q.type==='fill') return {answers:['only-one']};"
+        "return {answers:['B']};}return {ok:true};}};"
+    )
+    page = open_page(browser, "cloze-mismatch.html", html, stub)
+    page.wait_for_timeout(3500)
+    values = page.evaluate("() => [...document.querySelectorAll('input[type=text]')].map(e=>e.value)")
+    page.close()
+    return values == ["", ""], values
+
+
+def case_cloze_direct_fill(browser):
+    html = """<html><body><div class="normal_filling"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
+    <input type="text"></p><p>Another sentence with a second blank here. <input type="text"></p></div></div></body></html>"""
+    stub = (
+        "window.__answers=[];window.__reqs=[];"
+        "window.__freeocs={request:async(p,o)=>{"
+        "if(p.endsWith('/poll')) return {active:true,lease:true,prefer_official_key:false,"
+        "generic_fallback:true,auto_enter_task:false,auto_advance:false,auto_speak:false,"
+        "listening_asr:false,auto_submit:false,fill_interval_ms:30,max_questions:10,"
+        "fill_direct:true};"
+        "if(p.endsWith('/answer')){const q=o.body.question||{};"
+        "if(q.type==='fill') return {answers:['only-one']};"
+        "return {answers:['B']};}return {ok:true};}};"
+    )
+    page = open_page(browser, "cloze-direct.html", html, stub)
+    page.wait_for_timeout(3500)
+    values = page.evaluate("() => [...document.querySelectorAll('input[type=text]')].map(e=>e.value)")
+    page.close()
+    return values == ["only-one", ""], values
+
+
 def case_choice(browser):
     html = """<html><body><div class="subjective">
     <div data-controltype="choice"><ul data-itemtype="options"><li>A. one</li><li>B. two</li></ul>
@@ -176,6 +217,22 @@ def case_submit_confirm(browser):
     data = page.evaluate("() => ({submitted:window.__submitted||0,yes:window.__yes||0,next:window.__next||0})")
     page.close()
     return data == {"submitted": 1, "yes": 1, "next": 1}, data
+
+
+def case_submit_ai_courseware(browser):
+    # The AI courseware renders its action bar as <div>/<span>, not <button>.
+    html = """<html><body><div class="normal_choice"><div class="block_white">
+    <p>Please fill in the blank with the correct word from the reading passage. <input type="text"></p></div>
+    <div style="display:none" onclick="window.__hidden=(window.__hidden||0)+1">提交</div>
+    <div class="normal_btn" onclick="window.__submitted=(window.__submitted||0)+1"><span>提交</span></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div></div></body></html>"""
+    page = open_page(browser, "ai-submit.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(9000)
+    data = page.evaluate(
+        "() => ({submitted:window.__submitted||0,hidden:window.__hidden||0,next:window.__next||0})"
+    )
+    page.close()
+    return data == {"submitted": 1, "hidden": 0, "next": 1}, data
 
 
 def case_media_not_skipped(browser):
@@ -285,12 +342,15 @@ def case_console(browser):
 CASES = [
     ("ET 课件回填", None),  # covered by welearn_smoke.py separately
     ("AI 填空", case_cloze),
+    ("填空答案数量不匹配不填", case_cloze_answer_count_mismatch),
+    ("填空直接填写模式", case_cloze_direct_fill),
     ("AI 选择", case_choice),
     ("AI 匹配", case_matching),
     ("单词内容页跳过", case_word_skip),
     ("无法填写题目跳过", case_unfillable_skip),
     ("自动提交并下一节", case_submit_advance),
     ("自动提交确认“是”", case_submit_confirm),
+    ("AI 课件 div 提交按钮", case_submit_ai_courseware),
     ("无题视频页也跳过", case_media_not_skipped),
     ("听力转写材料", case_listening),
     ("口语 TTS 录音", case_speaking),

@@ -19,19 +19,19 @@ from urllib.parse import quote, urlparse
 
 from . import APP_NAME, __version__
 from .ai_calls import AICallStore
-from .browser_launcher import supported_websites
+from .browser_launcher import extension_version, refresh_extension_cache, supported_websites
 from .capabilities import CapabilityRegistry
 from .chromium import ChromiumDownloadManager
 from .config import SettingsStore
 from .events import EventBus
 from .logging_setup import setup_logging
+from .memory_stats import MemoryMonitor
 from .model_downloads import ModelDownloadManager
 from .modules import ModuleHost
 from .onboarding import OnboardingStore
 from .packages import PackageManager
 from .paths import AppPaths, build_paths, ensure_writable
 from .server import LocalServer
-from .transports.adb import AdbManager
 from .transports.browser_bridge import BrowserBridge
 from .usage import UsageStore
 
@@ -71,17 +71,14 @@ class Application:
         level = log_level or str(self.settings.core_get("ui", "log_level", "info"))
         setup_logging(self.paths.log_file, level)
         self.events = EventBus()
+        self.memory = MemoryMonitor(ttl_seconds=3.0)
         self.usage = UsageStore(self.paths.data_dir / "usage.json", self.settings)
         self.ai_calls = AICallStore(self.paths.data_dir / "ai-calls", self.settings)
         self.usage.attach_call_store(self.ai_calls)
         self.registry = CapabilityRegistry()
         self.registry.set_usage(self.usage)
         self.registry.apply_bindings(self.settings.capability_bindings())
-        self.adb = AdbManager(self.settings)
         self.web = BrowserBridge()
-        self.registry.register_core(
-            "android.adb", self.adb, title="ADB", description="Android 调试桥"
-        )
         self.registry.register_core(
             "web.bridge", self.web, title="浏览器中继", description="浏览器扩展中继"
         )
@@ -169,6 +166,35 @@ class Application:
                 logger.info("浏览器扩展已准备：%s", target)
             except OSError as exc:
                 logger.warning("准备浏览器扩展失败 %s: %s", browser, exc)
+        self._refresh_extension_cache()
+
+    def _refresh_extension_cache(self) -> None:
+        """Drop stale extension workers after an update and remember the version.
+
+        Chromium caches the unpacked extension's service worker and keeps
+        serving it after a restart, so a freshly deployed ``background.js``
+        would not run until the extension is reloaded by hand.  The server needs
+        the deployed version too, to warn when a browser still reports an older
+        one.
+        """
+        extension = self.paths.extension_dir / "chromium"
+        version = extension_version(extension)
+        self.server.extension_version = version
+        if not version:
+            return
+        profiles = self.paths.data_dir / "browser-profiles"
+        if not profiles.is_dir():
+            return
+        for profile in sorted(path for path in profiles.iterdir() if path.is_dir()):
+            result = refresh_extension_cache(profile, extension)
+            if result["running"]:
+                logger.warning(
+                    "扩展已更新到 %s，但 %s 正被浏览器占用；关闭浏览器后重新打开即可生效",
+                    version,
+                    profile.name,
+                )
+            elif result["purged"]:
+                logger.info("扩展已更新到 %s，已清理 %s 的旧版缓存", version, profile.name)
 
     # -- lifecycle ---------------------------------------------------------
     def load_packages(self) -> None:
@@ -373,6 +399,7 @@ class Application:
             },
             "events": self.events.since(0, limit=12)["events"],
             "usage": self.usage.summary(),
+            "memory": self.memory.snapshot(),
         }
 
     def bridge_status(self) -> dict[str, Any]:

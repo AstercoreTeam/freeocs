@@ -45,6 +45,10 @@
             <input type="checkbox" data-role="auto-submit" />
             <span>自动提交（答完直接提交，不再确认）</span>
           </label>
+          <label class="wl-auto mt-8">
+            <input type="checkbox" data-role="fill-direct" />
+            <span>填空答案不完整时直接填写（默认跳过）</span>
+          </label>
           <div class="stats-row mt-8" data-role="stats"></div>
           <dl class="kv mt-8">
             <dt>页面</dt><dd data-role="page">—</dd>
@@ -76,6 +80,19 @@
         } catch (error) {
           event.currentTarget.checked = !value;
           this.ctx.toast(error.message || "无法保存自动提交设置", "error");
+        }
+      });
+      this.$("fill-direct").addEventListener("change", async (event) => {
+        const value = Boolean(event.currentTarget.checked);
+        try {
+          await this.ctx.invoke("set-fill-direct", { value });
+          this.ctx.toast(
+            value ? "填空答案不完整时也会直接填写" : "填空答案不完整时跳过",
+            "success"
+          );
+        } catch (error) {
+          event.currentTarget.checked = !value;
+          this.ctx.toast(error.message || "无法保存填空设置", "error");
         }
       });
       ctx.onState((state) => this.update(state));
@@ -120,6 +137,7 @@
           .map(([key, value]) => `<span>${this.ctx.escape(key)} <b>${this.ctx.escape(value)}</b></span>`)
           .join("") || '<span class="muted">暂无统计</span>';
       this.$("auto-submit").checked = Boolean(extra.auto_submit);
+      this.$("fill-direct").checked = Boolean(extra.fill_direct);
       this.$("safety").textContent = extra.auto_submit
         ? "自动提交已开启：答完后会直接点击提交，请确认风险。"
         : "自动提交已关闭：只回填答案，停在提交页等待人工核对。";

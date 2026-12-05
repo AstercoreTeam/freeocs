@@ -49,12 +49,10 @@ class Row:
 @dataclass
 class MenuState:
     chromium_available: bool
-    adb_available: bool
     models: list[dict[str, object]]
     chromium_path: Path | None = None
     output_dir: Path = ROOT / "dist"
     chromium: bool = field(init=False)
-    adb: bool = field(init=False)
     models_enabled: bool = field(init=False)
     model_selected: dict[str, bool] = field(init=False)
     onefile: bool = False
@@ -64,9 +62,8 @@ class MenuState:
 
     def __post_init__(self) -> None:
         complete = [item for item in self.models if item.get("complete")]
-        # Default delivery is source + exe (+ models); browser/adb are opt-in.
+        # Default delivery is source + exe (+ models); browser is opt-in.
         self.chromium = False
-        self.adb = False
         self.models_enabled = bool(complete)
         self.model_selected = {str(item["id"]): True for item in complete}
         self.cursor = self._first_enabled()
@@ -90,8 +87,6 @@ class MenuState:
         checks = [] if self.onefile else [self.make_zip]
         if not self.onefile and self.chromium_available:
             checks.append(self.chromium)
-        if not self.onefile and self.adb_available:
-            checks.append(self.adb)
         if self.complete_models:
             checks.append(
                 self.models_enabled
@@ -110,16 +105,6 @@ class MenuState:
                 else "Chromium 浏览器（单文件模式不打包）",
                 enabled=self.chromium_available and not self.onefile,
                 checked=self.chromium,
-            )
-        )
-        rows.append(
-            Row(
-                "adb",
-                "Android adb（约 8 MB）"
-                if not self.onefile
-                else "Android adb（单文件模式不打包）",
-                enabled=self.adb_available and not self.onefile,
-                checked=self.adb,
             )
         )
         rows.append(
@@ -207,7 +192,6 @@ class MenuState:
             self.model_selected[str(item["id"])] = bool(value)
         if not self.onefile:
             self.chromium = bool(value and self.chromium_available)
-            self.adb = bool(value and self.adb_available)
             self.make_zip = bool(value)
         self.message = ""
         self._normalize_cursor()
@@ -229,15 +213,12 @@ class MenuState:
             self.set_all(value)
         elif row.key == "chromium":
             self.chromium = value
-        elif row.key == "adb":
-            self.adb = value
         elif row.key == "models":
             self.set_models_enabled(value)
         elif row.key == "onefile":
             self.onefile = value
             if value:
                 self.chromium = False
-                self.adb = False
                 self.make_zip = False
         elif row.key == "zip":
             self.make_zip = value
@@ -451,7 +432,6 @@ def run_build(state: MenuState) -> int:
     command = build_release.release_command(
         chromium=state.chromium,
         model_ids=state.selected_model_ids,
-        adb=state.adb,
         output_dir=str(state.output_dir),
         make_zip=state.make_zip,
         onefile=state.onefile,
@@ -460,7 +440,6 @@ def run_build(state: MenuState) -> int:
     print()
     print(f"{BOLD}开始打包{RESET}")
     print(f"  Chromium：{'是' if state.chromium else '否'}")
-    print(f"  adb：{'是' if state.adb else '否'}")
     print(f"  模型：{', '.join(state.selected_model_ids) if state.selected_model_ids else '不打包'}")
     print(f"  生成 zip：{'是' if state.make_zip and not state.onefile else '否'}")
     print(f"  单文件 exe：{'是' if state.onefile else '否'}")
@@ -481,7 +460,6 @@ def main(argv: list[str] | None = None) -> int:
     state = MenuState(
         chromium_available=build_release.default_chromium() is not None,
         chromium_path=build_release.default_chromium(),
-        adb_available=bool(build_release._platform_tools_default() or shutil.which("adb")),
         models=models,
         output_dir=(args.output_dir or ROOT / "dist").expanduser(),
     )

@@ -43,7 +43,7 @@
 ## 新增平台
 
 1. 新建 `docs/mods/<platform>/`。
-2. 写清传输层：浏览器中继 / ADB / 其它。
+2. 写清传输层：浏览器中继 / 其它。
 3. 写清页面层级、题型、提交边界。
 4. 在 `packages/src/<platform>/` 建模块包，manifest 使用 `type: module`。
 5. 在本索引表登记。

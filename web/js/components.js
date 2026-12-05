@@ -53,9 +53,23 @@
       mask.appendChild(box);
       root.appendChild(mask);
       const close = (value) => {
+        document.removeEventListener("keydown", onKeyDown);
         root.innerHTML = "";
         resolve(value);
       };
+      const onKeyDown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close(false);
+        } else if (event.key === "Enter") {
+          const tag = (event.target && event.target.tagName) || "";
+          if (tag !== "BUTTON" && tag !== "TEXTAREA") {
+            event.preventDefault();
+            close(true);
+          }
+        }
+      };
+      document.addEventListener("keydown", onKeyDown);
       box.querySelector("[data-modal-cancel]").addEventListener("click", () => close(false));
       box.querySelector("[data-modal-ok]").addEventListener("click", () => close(true));
       const extra = box.querySelector("[data-modal-extra]");

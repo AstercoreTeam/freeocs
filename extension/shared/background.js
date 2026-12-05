@@ -7,7 +7,7 @@
 
 /* llmFWL browser bridge - background service worker / event page. */
 const ext = globalThis.browser || globalThis.chrome;
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 const CLIENT_HEADER = "X-FreeOCS-Client";
 const CLIENT_VALUE = "browser-bridge";
 const DEFAULT_PORT = 8765;
@@ -30,6 +30,16 @@ function clientHeaders(extra) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
 }
 
 function browserName() {
@@ -286,6 +296,49 @@ async function handleMessage(message, sender) {
       return await response.json();
     } catch (error) {
       return { agents: [], error: String(error && error.message ? error.message : error) };
+    }
+  }
+  if (message.type === "freeocs:media") {
+    const url = String(message.url || "");
+    if (!/^https?:\/\//i.test(url)) {
+      return { ok: false, error: "只支持 http(s) 媒体地址" };
+    }
+    try {
+      // Extension fetches carry the browser's cookies for the media host,
+      // which the local server download cannot provide.
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30000);
+      let response;
+      try {
+        response = await fetch(url, {
+          credentials: "include",
+          cache: "no-store",
+          redirect: "follow",
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!response.ok) {
+        return { ok: false, error: `HTTP ${response.status}`, status: response.status };
+      }
+      const buffer = await response.arrayBuffer();
+      if (!buffer.byteLength) {
+        return { ok: false, error: "媒体内容为空" };
+      }
+      if (buffer.byteLength > 60 * 1024 * 1024) {
+        return { ok: false, error: "媒体文件过大（超过 60 MB）" };
+      }
+      return {
+        ok: true,
+        result: {
+          base64: arrayBufferToBase64(buffer),
+          mime: response.headers.get("content-type") || "",
+          bytes: buffer.byteLength,
+        },
+      };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
     }
   }
   if (message.type === "freeocs:api") {

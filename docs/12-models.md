@@ -64,8 +64,9 @@ python main.py --list-models --json
 | Kanade 配置 | `config.yaml` | <https://huggingface.co/frothywater/kanade-12.5hz> |
 | Kanade 权重 | `model.safetensors` | <https://huggingface.co/frothywater/kanade-12.5hz> |
 | 本地视觉语言模型 | `qwen2.5vl:7b`（Ollama） | [Ollama 模型库](https://ollama.com/library/qwen2.5vl) |
-| Vocoder（可选） | Vocos mel 24k | <https://huggingface.co/charactr/vocos-mel-24khz> |
-| Kokoro vocab（中文/日文可选） | `config.json` | <https://huggingface.co/PatnaikAshish/kokoclone/tree/main/model> |
+| Vocoder（必需） | Vocos mel 24k（`config.yaml` + `pytorch_model.bin`） | <https://huggingface.co/charactr/vocos-mel-24khz> |
+| WavLM 基础权重（TTS 必需） | `wavlm_base_plus.pth`（约 360 MB） | <https://download.pytorch.org/torchaudio/models/wavlm_base_plus.pth> |
+| Kokoro 中文 vocab（必需） | `config-v1.1-zh.json` | <https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh> |
 
 `tts_system` 使用系统语音，不需要下载模型。
 `tts_openai`、`asr_openai`、`llm_openai` 使用云端 API，不需要本地模型。
@@ -83,18 +84,29 @@ models/
 │   └── vocabulary.txt
 ├── kokoclone/
 │   ├── model/
-│   │   └── kokoro.onnx
+│   │   ├── kokoro.onnx
+│   │   ├── kokoro-v1.1-zh.onnx        # 中文
+│   │   └── config-v1.1-zh.json        # 中文 vocab（必需）
 │   └── voice/
-│       └── voices-v1.0.bin
-└── kanade/
-    ├── config.yaml
-    └── model.safetensors
+│       ├── voices-v1.0.bin
+│       └── voices-v1.1-zh.bin         # 中文
+├── kanade/
+│   ├── config.yaml
+│   └── model.safetensors
+├── vocoder/                           # KokoClone 合成必需
+│   ├── config.yaml
+│   └── pytorch_model.bin
+└── torch/                             # WavLM（Kanade 必需）
+    └── hub/
+        └── checkpoints/
+            └── wavlm_base_plus.pth
 ```
 
 中文语音可使用：
 
 ```text
 kokoclone/model/kokoro-v1.1-zh.onnx
+kokoclone/model/config-v1.1-zh.json
 kokoclone/voice/voices-v1.1-zh.bin
 ```
 
@@ -159,7 +171,17 @@ hf download PatnaikAshish/kokoclone \
 hf download PatnaikAshish/kokoclone \
   voice/voices-v1.1-zh.bin \
   --local-dir models/kokoclone
+
+hf download hexgrad/Kokoro-82M-v1.1-zh \
+  config.json \
+  --local-dir models/kokoclone
+
+mv models/kokoclone/config.json models/kokoclone/model/config-v1.1-zh.json
 ```
+
+中文/日文必须带 vocab 表：`kokoclone/model/config-v1.1-zh.json`（`hexgrad/Kokoro-82M-v1.1-zh`
+的 `config.json`）。Kokoclone 导出里的 `model/config.json` 不含 `vocab`，直接选它会 `KeyError('vocab')`。
+程序只会自动使用真正含 `vocab` 的配置文件。
 
 设置：
 
@@ -169,8 +191,7 @@ hf download PatnaikAshish/kokoclone \
   Kokoro voices 文件 → models/kokoclone/voice/voices-v1.0.bin
 ```
 
-中文时选择中文模型和中文 voices，并把语言设为 `zh`。如果中文/日文合成提示缺少 vocab，
-在「Kokoro vocab config（可选）」里选择模型仓库中的 `model/config.json`。
+中文时选择中文模型和中文 voices，并把语言设为 `zh`。
 
 ## 5. 下载 Kanade
 
@@ -196,13 +217,40 @@ hf download frothywater/kanade-12.5hz \
 
 ## 6. Vocoder
 
-不填写「Vocoder 模型目录」时，KokoClone 会自动下载：
+KokoClone 先把文本合成 mel 频谱，再由 Vocos 声码器还原成人声，所以 `models/vocoder/`
+下的两个文件是**必需**的：
 
-```text
-charactr/vocos-mel-24khz
+```bash
+mkdir -p models/vocoder
+hf download charactr/vocos-mel-24khz config.yaml --local-dir models/vocoder
+hf download charactr/vocos-mel-24khz pytorch_model.bin --local-dir models/vocoder
 ```
 
-离线环境建议提前下载，然后在设置中选择本地目录。
+打包发布时请把该目录一起放进 `models/`；`--no-models` 构建不会包含它，干净机器上首次
+合成会退化为联网下载。程序里的查找顺序是：
+
+1. 「Vocoder 模型目录」设置项；
+2. 任一模型根目录下的 `vocoder/`（数据目录、包数据目录、程序目录 `models/`、仓库 `models/`）；
+3. 已下载缓存 `<数据目录>/package-data/tts_kokoclone/vocoder`；
+4. `HF_ENDPOINT`（若设置）→ `huggingface.co` → `hf-mirror.com` → `hf-mirror.net`。
+
+全部失败时会提示把 `config.yaml` 和 `pytorch_model.bin` 放到 `models/vocoder/`，不再抛裸的
+Hub 异常。
+
+### WavLM 权重（语音合成必需）
+
+Kanade 的 SSL 特征使用 `torchaudio.pipelines.WAVLM_BASE_PLUS`，首次加载会从
+`download.pytorch.org` 下载约 360 MB 的 `wavlm_base_plus.pth`；国内网络常见
+`urlopen error [WinError 10054]`，表现为“第 1 句语音合成失败”。
+
+```bash
+mkdir -p models/torch/hub/checkpoints
+curl -L -o models/torch/hub/checkpoints/wavlm_base_plus.pth \
+  https://download.pytorch.org/torchaudio/models/wavlm_base_plus.pth
+```
+
+程序会自动把任一模型根下的 `torch/hub/checkpoints/wavlm_base_plus.pth` 设为
+`TORCH_HOME`；缺失且下载失败时会提示把文件放到该目录，而不是让页面请求挂到超时。
 
 ## 7. 直接 URL 下载
 

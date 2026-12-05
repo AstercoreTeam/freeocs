@@ -227,7 +227,7 @@ def setup(api: PackageContext) -> None:
 
 ### 5.2 `setup` 的约束
 
-- 必须快速返回（< 2 秒），不要在这里做网络请求、模型加载、ADB 连接。
+- 必须快速返回（< 2 秒），不要在这里做网络请求、模型加载。
 - 不要启动线程；模块在 `start()` 中启动工作线程。
 - `provide` 必须在 `setup` 内完成，且与 manifest 的 `provides` 完全一致。
 - `register_settings` 可以在 `setup` 内调用；也可在模块启动后调用（不推荐动态变更）。
@@ -251,7 +251,7 @@ def setup(api: PackageContext) -> None:
 ### 6.1 能力 ID
 
 - 小写点分字符串：`llm.chat`、`answer.choice`、`media.asr`、`media.ocr`、`media.tts`。
-- 核心能力：`web.bridge`、`android.adb`。
+- 核心能力：`web.bridge`。
 - 未来可扩展：`storage.kv`、`notify.desktop`、`media.vision`。
 
 v1 **不解析版本约束**；`provides[cap].version` 仅用于展示。`api_version` 用于整体兼容性。未来如需 `requires: ["media.asr>=2"]`，在提升 `api_version` 时引入。

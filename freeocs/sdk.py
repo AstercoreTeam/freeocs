@@ -81,23 +81,6 @@ class BridgeError(FreeOCSError):
     code = "BRIDGE_ERROR"
 
 
-class AdbError(FreeOCSError):
-    code = "ADB_ERROR"
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        command: str = "",
-        returncode: int | None = None,
-        stderr: str = "",
-    ) -> None:
-        super().__init__(message)
-        self.command = command
-        self.returncode = returncode
-        self.stderr = stderr
-
-
 class UserCancelled(FreeOCSError):
     code = "USER_CANCELLED"
 
@@ -224,11 +207,6 @@ class WebBridge(Protocol):
     def activate(self, url_pattern: str) -> dict[str, Any]: ...
 
 
-class AdbManager(Protocol):
-    def list_devices(self) -> list[dict[str, Any]]: ...
-    def connect(self, serial: str | None = None) -> Any: ...
-
-
 # ---------------------------------------------------------------------------
 # Settings views
 # ---------------------------------------------------------------------------
@@ -263,7 +241,7 @@ class ScopedSettings:
 
 
 class CoreSettings:
-    """Read-only view of framework settings (``llm``, ``android``, ...)."""
+    """Read-only view of framework settings (``llm``, ``bridge``, ...)."""
 
     def __init__(self, getter: Callable[[str, str, Any], Any]) -> None:
         self._getter = getter
@@ -293,7 +271,6 @@ class PackageContext:
         settings: ScopedSettings,
         core_settings: CoreSettings,
         web: WebBridge | None,
-        adb: AdbManager | None,
         capabilities: Any,
         events: Any,
         provide: Callable[[str, Any], None],
@@ -312,7 +289,6 @@ class PackageContext:
         self.settings = settings
         self.core_settings = core_settings
         self.web = web
-        self.adb = adb
         self._capabilities = capabilities
         self._events = events
         self._provide = provide

@@ -24,3 +24,9 @@ imageio-ffmpeg>=0.5,<1
 # Optional system TTS (tts_system):
 #   pyttsx3>=2.90,<3
 #   Linux: espeak-ng
+#
+# Optional local KokoClone TTS (tts_kokoclone):
+#   torch, torchaudio, kokoro-onnx, kanade-tokenizer, vocos,
+#   misaki[zh] (pypinyin / ordered-set / cn2an / jieba for Chinese),
+#   phonemizer, espeakng-loader, safetensors, soundfile, huggingface-hub
+#   Vocos 声码器权重（charactr/vocos-mel-24khz）放在 models/vocoder/

@@ -137,6 +137,18 @@
     const data = event.data;
     if (!data || data.__freeocsAgent !== true || data.token !== AGENT_TOKEN) return;
     if (data.type === "freeocs:request") {
+      if (data.path === "/api/media/fetch") {
+        ext.runtime
+          .sendMessage({ type: "freeocs:media", url: (data.body || {}).url || "" })
+          .then((response) => respond(data.id, response))
+          .catch((error) =>
+            respond(data.id, {
+              ok: false,
+              error: String(error && error.message ? error.message : error),
+            })
+          );
+        return;
+      }
       ext.runtime
         .sendMessage({
           type: "freeocs:api",

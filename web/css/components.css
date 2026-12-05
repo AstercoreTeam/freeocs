@@ -45,7 +45,9 @@
 
 /* ---------------- cards ---------------- */
 .card {
-  background: var(--surface);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-sm), var(--card-highlight);
@@ -84,9 +86,17 @@
 .badge.warning { background: var(--warning-soft); color: var(--warning); border-color: transparent; }
 .badge.danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
-.dot.ok { background: var(--success); }
-.dot.warn { background: var(--warning); }
-.dot.bad { background: var(--danger); }
+.dot.ok {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+  animation: status-pulse 2.4s ease-in-out infinite;
+}
+.dot.warn { background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }
+.dot.bad { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+@keyframes status-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--success-soft); }
+  50% { box-shadow: 0 0 0 5px var(--success-soft); }
+}
 
 /* ---------------- forms ---------------- */
 .form-section { margin-bottom: 18px; }
@@ -118,7 +128,7 @@
 .input-with-button .input { flex: 1; }
 .form-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .checkbox-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
-.switch { position: relative; width: 42px; height: 24px; flex: 0 0 auto; }
+.switch { position: relative; display: inline-block; width: 42px; height: 24px; flex: 0 0 auto; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .switch span {
   position: absolute; inset: 0; border-radius: 999px;
@@ -165,7 +175,7 @@
 .module-status-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .module-message { font-size: 14px; color: var(--text); }
 .progress { height: 6px; background: var(--bg-soft); border-radius: 999px; overflow: hidden; }
-.progress > span { display: block; height: 100%; background: var(--primary); width: 0; transition: width .3s; }
+.progress > span { display: block; height: 100%; background: var(--primary-gradient); width: 0; transition: width .3s ease; }
 .stats-row { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .stats-row b { color: var(--text); font-size: 14px; }
 

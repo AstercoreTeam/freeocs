@@ -45,6 +45,11 @@
     let events = Array.isArray(home.events) ? home.events.slice() : [];
     let polling = false;
     let destroyed = false;
+    let lastStatusSig = "";
+    let lastTasksSig = "";
+    let lastUsageSig = "";
+    let lastLogsSig = "";
+    const expandedTasks = new Set();
 
     const sites = home.websites || [];
     if (!sites.some((site) => site.id === selectedSiteId)) selectedSiteId = "";
@@ -109,17 +114,6 @@
             <div data-role="status"></div>
           </section>
 
-          <section class="card home-section home-usage-section">
-            <div class="home-section-head">
-              <div>
-                <h2 class="card-title">Token 消耗</h2>
-                <p class="card-subtitle">按模型 usage 统计；单价与限额在设置中调整。</p>
-              </div>
-              <button class="btn btn-sm" data-action="usage-settings">单价/限额</button>
-            </div>
-            <div data-role="usage"></div>
-          </section>
-
           <section class="card home-section home-model-config">
             <div class="home-section-head">
               <div>
@@ -169,12 +163,36 @@
               </div>
             </div>
           </section>
+
+          <section class="card home-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">内存占用</h2>
+                <p class="card-subtitle">仅统计本程序内 Python、Chromium 与已加载模型。</p>
+              </div>
+              <span class="badge primary" data-role="memory-total">0 B</span>
+            </div>
+            <div data-role="memory"></div>
+          </section>
+
+          <section class="card home-section home-usage-section">
+            <div class="home-section-head">
+              <div>
+                <h2 class="card-title">Token 消耗</h2>
+                <p class="card-subtitle">按模型 usage 统计；单价与限额在设置中调整。</p>
+              </div>
+              <button class="btn btn-sm" data-action="usage-settings">单价/限额</button>
+            </div>
+            <div data-role="usage"></div>
+          </section>
         </aside>
       </div>`;
 
     const siteGrid = target.querySelector("#home-site-grid");
     const flow = target.querySelector("#home-flow");
     const statusRoot = target.querySelector('[data-role="status"]');
+    const memoryRoot = target.querySelector('[data-role="memory"]');
+    const memoryTotalBadge = target.querySelector('[data-role="memory-total"]');
     const usageRoot = target.querySelector('[data-role="usage"]');
     const logsRoot = target.querySelector('[data-role="logs"]');
     const tasksRoot = target.querySelector('[data-role="module-tasks"]');
@@ -289,8 +307,21 @@
     function renderStatusCards() {
       const bridge = home.bridge || {};
       const llm = home.llm || {};
+      const mem = home.memory || {};
       const modules = (home.modules && home.modules.items) || [];
       const running = modules.filter((item) => item.state && item.state.running).length;
+      const sig = JSON.stringify({
+        b: Boolean(bridge.connected),
+        s: bridge.server || "",
+        lc: Boolean(llm.configured),
+        lm: llm.provider_mode || "",
+        lmod: llm.model || "",
+        r: running,
+        t: modules.length,
+        m: mem.total_bytes || 0,
+      });
+      if (sig === lastStatusSig) return;
+      lastStatusSig = sig;
       const mode = llm.provider_mode === "ollama" ? "本地 Ollama" : "云端大模型";
       statusRoot.innerHTML = `
         <div class="home-status-grid">
@@ -310,12 +341,40 @@
             <span class="home-status-detail">${UI.escapeHtml(`${mode} · ${llm.model || "未选择模型"}`)}</span>
           </article>
         </div>`;
+
+      if (memoryTotalBadge) {
+        memoryTotalBadge.textContent = UI.formatBytes(mem.total_bytes || 0);
+      }
+      if (memoryRoot) {
+        const modelNames = (mem.model_names || []).join(", ");
+        memoryRoot.innerHTML = `
+          <div class="home-usage-grid">
+            <div class="home-usage-main">
+              <span class="home-usage-label">Python</span>
+              <strong>${UI.escapeHtml(UI.formatBytes(mem.python_bytes || 0))}</strong>
+              <span class="form-help">主进程与内置模型</span>
+            </div>
+            <div class="home-usage-main">
+              <span class="home-usage-label">Chromium</span>
+              <strong>${UI.escapeHtml(UI.formatBytes(mem.chromium_bytes || 0))}</strong>
+              <span class="form-help">${mem.chromium_processes ? `${mem.chromium_processes} 个进程` : "未运行"}</span>
+            </div>
+            <div class="home-usage-main" title="${UI.escapeHtml(modelNames)}">
+              <span class="home-usage-label">独立模型</span>
+              <strong>${UI.escapeHtml(UI.formatBytes(mem.models_bytes || 0))}</strong>
+              <span class="form-help">${UI.escapeHtml(modelNames || "Ollama / 显存")}</span>
+            </div>
+          </div>`;
+      }
     }
 
     function renderLogs() {
       const recent = events.slice()
         .sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0))
         .slice(0, 50);
+      const sig = recent.length ? `${recent[0].seq}:${recent.length}` : "empty";
+      if (sig === lastLogsSig) return;
+      lastLogsSig = sig;
       logsRoot.innerHTML = recent.length ? recent.map((event) => {
         const level = ["error", "warn", "warning", "debug"].includes(event.level)
           ? event.level
@@ -330,11 +389,51 @@
       }).join("") : '<li class="home-log-row"><span class="home-log-message">暂无运行日志</span></li>';
     }
 
+    function renderTaskLogsHtml(moduleId) {
+      const list = events
+        .filter((e) => e.package === moduleId || e.source === moduleId)
+        .slice(-12)
+        .reverse();
+      if (!list.length) {
+        return '<div class="home-task-log-empty">暂无该模块日志</div>';
+      }
+      return list.map((e) => {
+        const time = UI.formatTime(e.ts || e.time);
+        const level = ["error", "warn", "warning", "debug"].includes(e.level) ? e.level : "info";
+        return `
+          <div class="home-task-log-row">
+            <time>${UI.escapeHtml(time)}</time>
+            <span class="home-log-level level-${UI.escapeHtml(level)}">${UI.escapeHtml(level.toUpperCase())}</span>
+            <span class="home-task-log-msg">${UI.escapeHtml(e.message || "")}</span>
+          </div>`;
+      }).join("");
+    }
+
+    function updateExpandedTaskLogs() {
+      if (!tasksRoot || !expandedTasks.size) return;
+      expandedTasks.forEach((moduleId) => {
+        const box = tasksRoot.querySelector(`[data-task-logbox="${CSS.escape(moduleId)}"]`);
+        if (box) box.innerHTML = renderTaskLogsHtml(moduleId);
+      });
+    }
+
     function renderModuleTasks() {
       if (!tasksRoot) return;
       const modules = ((home.modules && home.modules.items) || []).filter(
         (item) => item.enabled !== false
       );
+      const sig = JSON.stringify(modules.map((m) => [
+        m.id,
+        m.available !== false,
+        Boolean(m.state && m.state.running),
+        (m.state && m.state.state) || "",
+        (m.state && m.state.message) || "",
+      ]));
+      if (sig === lastTasksSig) {
+        updateExpandedTaskLogs();
+        return;
+      }
+      lastTasksSig = sig;
       if (!modules.length) {
         tasksRoot.innerHTML = '<p class="form-help">没有已启用的自动化模块。</p>';
         return;
@@ -342,19 +441,28 @@
       tasksRoot.innerHTML = modules.map((module) => {
         const state = module.state || {};
         const running = Boolean(state.running);
+        const expanded = expandedTasks.has(module.id);
         const message = state.message || (module.available === false ? "缺少所需能力，请查看设置。" : "等待启动");
         return `
-          <article class="home-task">
-            <div class="home-task-main">
-              <strong>${UI.escapeHtml(module.name || module.id)}</strong>
-              <span class="home-task-state ${running ? "is-running" : ""}">${UI.escapeHtml(statusLabel(state))}</span>
+          <div class="home-task-item">
+            <article class="home-task">
+              <div class="home-task-main">
+                <strong>${UI.escapeHtml(module.name || module.id)}</strong>
+                <span class="home-task-state ${running ? "is-running" : ""}">${UI.escapeHtml(statusLabel(state))}</span>
+              </div>
+              <p class="home-task-message" title="${UI.escapeHtml(message)}">${UI.escapeHtml(message)}</p>
+              <div class="home-task-actions">
+                <button class="btn btn-sm ${running ? "" : "btn-primary"}" data-task-toggle="${UI.escapeHtml(module.id)}" data-running="${running ? "1" : "0"}" ${module.available === false && !running ? "disabled" : ""}>${running ? "停止" : "启动"}</button>
+                <button class="btn btn-sm" data-task-console="${UI.escapeHtml(module.id)}">控制台</button>
+                <button type="button" class="btn btn-sm btn-ghost home-task-expand ${expanded ? "is-open" : ""}" data-task-logs="${UI.escapeHtml(module.id)}" title="展开/收起模块日志" aria-expanded="${expanded ? "true" : "false"}">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
+            </article>
+            <div class="home-task-logbox" data-task-logbox="${UI.escapeHtml(module.id)}" ${expanded ? "" : "hidden"}>
+              ${expanded ? renderTaskLogsHtml(module.id) : ""}
             </div>
-            <p class="home-task-message" title="${UI.escapeHtml(message)}">${UI.escapeHtml(message)}</p>
-            <div class="home-task-actions">
-              <button class="btn btn-sm ${running ? "" : "btn-primary"}" data-task-toggle="${UI.escapeHtml(module.id)}" data-running="${running ? "1" : "0"}" ${module.available === false && !running ? "disabled" : ""}>${running ? "停止" : "启动"}</button>
-              <button class="btn btn-sm" data-task-console="${UI.escapeHtml(module.id)}">控制台</button>
-            </div>
-          </article>`;
+          </div>`;
       }).join("");
 
       tasksRoot.querySelectorAll("[data-task-toggle]").forEach((button) => {
@@ -374,6 +482,21 @@
       });
       tasksRoot.querySelectorAll("[data-task-console]").forEach((button) => {
         button.addEventListener("click", () => void openConsole(button.dataset.taskConsole));
+      });
+      tasksRoot.querySelectorAll("[data-task-logs]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const id = button.dataset.taskLogs;
+          const box = tasksRoot.querySelector(`[data-task-logbox="${CSS.escape(id)}"]`);
+          const next = !expandedTasks.has(id);
+          if (next) expandedTasks.add(id);
+          else expandedTasks.delete(id);
+          button.classList.toggle("is-open", next);
+          button.setAttribute("aria-expanded", next ? "true" : "false");
+          if (box) {
+            box.hidden = !next;
+            if (next) box.innerHTML = renderTaskLogsHtml(id);
+          }
+        });
       });
     }
 
@@ -610,7 +733,11 @@
         updateSiteStates();
         renderModuleTasks();
         renderStatusCards();
-        window.HomeUsage.render(usageRoot, home.usage);
+        const usageSig = JSON.stringify(home.usage || {});
+        if (usageSig !== lastUsageSig) {
+          lastUsageSig = usageSig;
+          window.HomeUsage.render(usageRoot, home.usage);
+        }
       } catch (error) {
         console.warn("刷新首页状态失败", error);
       }
@@ -624,6 +751,7 @@
       }
       events = events.slice(-200);
       renderLogs();
+      updateExpandedTaskLogs();
     }
 
     target.querySelector('[data-action="guide"]').addEventListener("click", () => App.navigate("guide"));

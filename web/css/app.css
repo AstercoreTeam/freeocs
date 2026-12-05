@@ -179,7 +179,9 @@ code, pre { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   width: var(--nav-width);
   flex: 0 0 var(--nav-width);
   padding: 14px 10px;
-  background: var(--surface);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -276,7 +278,7 @@ code, pre { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   to { opacity: 1; transform: none; }
 }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-.page-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.page-title { margin: 0; font-size: 22px; font-weight: 720; letter-spacing: -0.025em; }
 .page-subtitle { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 .page-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .page-loading { display: flex; align-items: center; gap: 10px; color: var(--muted); padding: 48px; justify-content: center; }

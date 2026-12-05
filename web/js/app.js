@@ -68,8 +68,16 @@
       el.className = "nav-item";
       el.dataset.page = item.id;
       el.title = item.title || "";
+      el.setAttribute("role", "button");
+      el.tabIndex = 0;
       el.innerHTML = `<span class="nav-icon" aria-hidden="true">${NAV_ICONS[item.id] || "•"}</span><span class="nav-text">${UI.escapeHtml(item.title)}</span>`;
       el.addEventListener("click", () => navigate(item.id));
+      el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          navigate(item.id);
+        }
+      });
       nav.appendChild(el);
     });
   }
@@ -95,17 +103,29 @@
       title: llm.base_url || "点击配置大模型",
     });
     chips.push({
-      cls: bridge.connected ? "ok" : "",
-      text: bridge.connected ? "浏览器已连接" : "浏览器未连接",
+      cls: bridge.connected ? (bridge.stale ? "warn" : "ok") : "",
+      text: bridge.stale
+        ? `扩展需重新加载（${(bridge.info || {}).version || "旧版"}）`
+        : bridge.connected
+          ? "浏览器已连接"
+          : "浏览器未连接",
       action: "guide",
-      title: bridge.server || "点击查看安装指南",
+      title: bridge.stale
+        ? `扩展应为 ${bridge.expected_version}，请在 chrome://extensions 重新加载`
+        : bridge.server || "点击查看安装指南",
     });
     container.innerHTML = chips.map((chip) => `
-      <span class="status-chip ${chip.cls}" data-go="${chip.action}" title="${UI.escapeHtml(chip.title)}">
+      <span class="status-chip ${chip.cls}" role="button" tabindex="0" data-go="${chip.action}" title="${UI.escapeHtml(chip.title)}">
         <span class="dot"></span>${UI.escapeHtml(chip.text)}
       </span>`).join("");
     container.querySelectorAll("[data-go]").forEach((el) => {
       el.addEventListener("click", () => navigate(el.dataset.go));
+      el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          navigate(el.dataset.go);
+        }
+      });
     });
   }
 
@@ -245,7 +265,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261203-5";
+      const assetVersion = "20261205-1";
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });

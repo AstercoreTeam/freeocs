@@ -1591,6 +1591,11 @@
   function answerControls() {
     const docs = pageDocuments();
     for (const doc of docs) {
+      // Role-play must win over the generic detectors: its only controls are
+      // div/span role cards and a mic, so every later branch reports
+      // "unsupported" and the page gets skipped as content.
+      const rolePlay = rolePlayState(doc);
+      if (rolePlay) return rolePlay;
       const selfCheck = selfCheckControls(doc);
       if (selfCheck) return selfCheck;
       const evaluation = evaluationControls(doc);
@@ -1711,12 +1716,25 @@
             otherIndex !== index && other.contains(button)
           )
         );
-      if (recordButtons.length) {
+      // "Complete the conversation, then record the lines" pages have both
+      // blanks and record buttons.  Fill the blanks first: recording a line
+      // that still has a gap produces garbage text and a failing score.
+      const pendingBlanks = [...doc.querySelectorAll(
+        ".comp-abs-input input, .question-inputbox-input, .fe-scoop input"
+      )].filter((element) =>
+        !element.closest("#uca-panel, #freeocs-ucampus-panel") &&
+        !String(element.value || "").trim() &&
+        visible(element.closest(".comp-abs-input") || element)
+      );
+      if (recordButtons.length && !pendingBlanks.length) {
         const items = recordButtons.map((button, index) => {
+          // Prefer the smallest container that holds this one line: taking the
+          // whole conversation mixes the partner's lines into the sentence.
           let item = button.closest(
-            ".oral-study-sentence, .sentence-container, .item, " +
-            ".question-common-abs-reply, .question-reply-content, " +
-            ".dialog-follow-question-wrapper"
+            ".oral-study-sentence, .sentence-container, .role-wrapper, " +
+            ".question-reply-content, .item"
+          ) || button.closest(
+            ".question-common-abs-reply, .dialog-follow-question-wrapper"
           );
           if (!item) {
             let parent = button.parentElement;
@@ -1729,8 +1747,9 @@
               parent = parent.parentElement;
             }
           }
-          let text = dubbingItemText(item);
-          if (!text) text = cleanDubbingText(item?.innerText);
+          const hasGaps = Boolean(item && item.querySelector("input, textarea"));
+          let text = hasGaps ? dubbingFilledLineText(item) : dubbingItemText(item);
+          if (!text) text = dubbingItemText(item) || cleanDubbingText(item?.innerText);
           if (text.length > 1500) text = text.slice(0, 1500);
           return { button, item, text, index };
         });
@@ -1995,6 +2014,17 @@
       element.focus({ preventScroll: true });
     } catch (_) {
       // Non-focusable controls are fine.
+    }
+    // SVG elements have no `click()` in Chromium: the role-play mic icon and
+    // the per-line score ring are SVGs, and their React handlers only listen
+    // for a real click event.  Dispatch one instead of relying on click().
+    if (typeof element.click !== "function") {
+      try {
+        element.dispatchEvent(new MouseEvent("click", { ...point, buttons: 0 }));
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
     try {
       element.click();
@@ -3719,6 +3749,24 @@
     return cleanDubbingText(item?.innerText).slice(0, 1500);
   }
 
+  // Lines that were just completed from a word bank keep the chosen word in an
+  // <input>, which innerText never shows.  Rebuild the sentence with those
+  // values substituted in DOM order, otherwise the recording reads a gap.
+  function dubbingFilledLineText(item) {
+    if (!item) return "";
+    const clone = item.cloneNode(true);
+    clone.querySelectorAll(
+      ".reply-buttons, audio, .audio-origin, .score-wrapper, .record-seat, " +
+      ".button-record, .record-icon, .sample-audio, script, style"
+    ).forEach((element) => element.remove());
+    const inputs = [...item.querySelectorAll("input, textarea")];
+    [...clone.querySelectorAll("input, textarea")].forEach((element, index) => {
+      const value = String(inputs[index]?.value || "").trim();
+      element.replaceWith(clone.ownerDocument.createTextNode(value ? ` ${value} ` : " "));
+    });
+    return cleanDubbingText(clone.textContent || "").slice(0, 1500);
+  }
+
   function dubbingScoreDetail(item) {
     const text = (item.item?.querySelector(".sentence-result-score-detail")?.innerText || "")
       .trim().replace(/\s+/g, " ");
@@ -3979,102 +4027,380 @@
     return true;
   }
 
-  async function answerRoleplay(controls) {
-    const doc = controls.doc;
-    const text = doc.body?.innerText || "";
-    const chosenMatch = /Choose a role\s*[：:]\s*(Janet|Porter)/i.exec(text);
-    let role = chosenMatch ? chosenMatch[1] : "";
-    if (!role) {
-      const roleCard = [...doc.querySelectorAll("div, span, button")]
-        .find((element) => visible(element) &&
-          /^(Janet|Porter)$/i.test((element.innerText || "").trim()) &&
-          !element.querySelector("div, span, button"));
-      if (roleCard) {
-        role = roleCard.innerText.trim();
-        roleCard.click();
-        await wait(1200);
-      }
-    }
-    if (!role) throw new Error("无法确定角色扮演角色。");
+  // -----------------------------------------------------------------------
+  // Role-play (U校园 "Oral practice")
+  //
+  // The page is a two-slide swiper: step 1 chooses a role, step 2 records.
+  // Recording is *per line*: partner lines play their own audio, a learner
+  // line mounts a fresh recorder and the line currently being recorded gets
+  // `.list-item-review.active`.  Replaying one concatenated take therefore
+  // lands in the wrong segments and scores 0.  Instead each learner line is
+  // synthesized and played into the patched microphone stream exactly while
+  // that line is active, then the segment is stopped by clicking its ring.
+  // -----------------------------------------------------------------------
 
-    const lines = text.split(/\n+/).map((item) => item.trim()).filter(Boolean);
-    const scoreIndex = lines.lastIndexOf("Score");
-    const dialogue = [];
-    for (let index = scoreIndex + 1; index < lines.length - 1; index += 1) {
-      if (!/^(Janet|Porter)$/i.test(lines[index])) continue;
-      const next = lines[index + 1];
-      if (!next || /^(Janet|Porter)$/i.test(next)) continue;
-      dialogue.push({ role: lines[index], text: next });
+  function rolePlayState(doc) {
+    const root = rolePlayRoot(doc);
+    if (!root) return null;
+    if (root.querySelector(".role-reply")) {
+      return { type: "roleplay", root, doc };
     }
-    const learnerLines = dialogue.filter((item) =>
-      item.role.toLowerCase() === role.toLowerCase()
+    const roles = rolePlayChoices(root);
+    if (!roles.length) return null;
+    return { type: "roleplay-setup", root, roles, doc };
+  }
+
+  function rolePlayRoot(doc) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return null;
+    const roots = [...doc.querySelectorAll(".question-role-play")].filter((element) =>
+      visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
     );
-    const mic = [...doc.querySelectorAll(
-      "img[alt='录音'], img[help='录音'], [class*='record']"
-    )].find(visible);
+    if (!roots.length) return null;
+    // Several role-plays can live on one page (swiper slides stay in the DOM
+    // after they scroll away).  Prefer the one actually on screen, otherwise
+    // an already finished group would be picked again.
+    const win = doc.defaultView || window;
+    const width = win.innerWidth || 0;
+    const height = win.innerHeight || 0;
+    const onScreen = roots.find((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.right > 0 &&
+        rect.bottom > 0 && rect.left < width && rect.top < height;
+    });
+    return onScreen || roots[0];
+  }
+
+  function rolePlayChoices(root) {
+    if (!root) return [];
+    return [...root.querySelectorAll(".role-list .role")]
+      .filter((element) => visible(element) &&
+        !element.closest("#uca-panel, #freeocs-ucampus-panel"))
+      .map((element) => ({
+        element,
+        name: (element.innerText || "").trim().split(/\n+/)[0].trim(),
+      }))
+      .filter((choice) => choice.name);
+  }
+
+  function rolePlaySelectedRole(root) {
+    const selected = root?.querySelector(".role-list .role label .radio-selected")
+      ?.closest(".role");
+    const fromCard = (selected?.innerText || "").trim().split(/\n+/)[0].trim();
+    if (fromCard) return fromCard;
+    const text = (root?.querySelector(".role-reply .top-tit")?.innerText || "");
+    const match = /Choose a role\s*[：:][ \t]*([^\n]+)/i.exec(text);
+    return match ? match[1].trim() : "";
+  }
+
+  // Dialogue lines in page order; the index matches `.list-item-review` and
+  // therefore the `_curInd` the page uses while recording.
+  function rolePlayLines(root) {
+    const items = [...(root || document).querySelectorAll(
+      ".role-play-quiz .list-item-review"
+    )];
+    const lines = items.map((item, index) => ({
+      index,
+      role: (item.querySelector(".role-text-wrapper .role")?.innerText || "").trim(),
+      text: cleanQuestionText(
+        item.querySelector(".role-text-wrapper .text")?.innerText || ""
+      ),
+      item,
+    })).filter((line) => line.role && line.text);
+    if (lines.length) return lines;
+    // Older layouts have no `.role-play-quiz`; fall back to body text.
+    const parts = ((root || document.body)?.innerText || "")
+      .split(/\n+/).map((item) => item.trim()).filter(Boolean);
+    const start = parts.lastIndexOf("Score");
+    const parsed = [];
+    for (let index = start + 1; index < parts.length - 1; index += 1) {
+      if (!/^[A-Z][A-Za-z'-]{1,20}$/.test(parts[index])) continue;
+      const next = parts[index + 1];
+      if (!next || /^[A-Z][A-Za-z'-]{1,20}$/.test(next)) continue;
+      parsed.push({ index: parsed.length, role: parts[index], text: next, item: null });
+    }
+    return parsed;
+  }
+
+  function rolePlayActiveIndex(root) {
+    const items = [...(root || document).querySelectorAll(
+      ".role-play-quiz .list-item-review"
+    )];
+    const active = items.find((item) => item.classList.contains("active"));
+    return active ? items.indexOf(active) : -1;
+  }
+
+  function rolePlayScores(root, role) {
+    return rolePlayLines(root)
+      .filter((line) => line.item && line.role.toLowerCase() === role.toLowerCase())
+      .map((line) => {
+        const text = (line.item.querySelector(".score")?.innerText || "").trim();
+        const match = text.match(/\d{1,3}/);
+        return match ? Number(match[0]) : null;
+      });
+  }
+
+  // `roleListRecordEnd` un-disables the replay control; that is the page's own
+  // "all lines have been recorded" signal.
+  function rolePlayRecordFinished(root) {
+    const replay = (root || document).querySelector(
+      ".role-reply .audio-replay-wrapper .audio-control-wave"
+    );
+    return Boolean(replay) && !replay.classList.contains("disabled");
+  }
+
+  function rolePlayRecorderState(root) {
+    const circle = (root || document).querySelector(
+      ".record-wrapper .record-icon circle[stroke-dasharray]"
+    );
+    if (!circle) return { started: false, progress: null };
+    const total = Number.parseFloat(circle.getAttribute("stroke-dasharray") || "0") || 0;
+    const offset = Number.parseFloat(circle.getAttribute("stroke-dashoffset") || "0") || 0;
+    if (!total) return { started: false, progress: null };
+    return {
+      started: offset > 1 && offset <= total + 1,
+      progress: Math.max(0, Math.min(1, 1 - offset / total)),
+    };
+  }
+
+  // The page may start with a partner line, so "recording has begun" means the
+  // dialogue started walking, not that a recorder is already running.
+  async function waitRolePlayStarted(root, timeoutMs = 6000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (rolePlayActiveIndex(root) >= 0 || rolePlayRecorderState(root).started) {
+        return true;
+      }
+      if (rolePlayRecordFinished(root)) return true;
+      await wait(200);
+    }
+    return false;
+  }
+
+  async function waitRolePlayRecording(root, timeoutMs = 12000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = rolePlayRecorderState(root);
+      if (state.started && state.progress !== null && state.progress > 0.02) {
+        return true;
+      }
+      if (rolePlayRecordFinished(root)) return false;
+      dismissRecordingError();
+      await wait(150);
+    }
+    return false;
+  }
+
+  async function waitRolePlayAdvance(root, index, timeoutMs = 30000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (rolePlayRecordFinished(root)) return true;
+      if (rolePlayActiveIndex(root) !== index) return true;
+      dismissRecordingError();
+      await wait(300);
+    }
+    return false;
+  }
+
+  // Returns true when the page advanced to the recorder slide.  Every role is
+  // tried once: U校园 occasionally ships a role-play whose dialogue data for
+  // one role is missing, so the swiper moves on but the slide stays empty.
+  async function chooseRolePlayRole(controls) {
+    const root = controls.root || rolePlayRoot(controls.doc) || document;
+    const choices = (controls.roles && controls.roles.length
+      ? controls.roles
+      : rolePlayChoices(root)).filter((choice) => choice && choice.element);
+    if (!choices.length) throw new Error("角色扮演没有可选角色。");
+    for (const choice of choices) {
+      updateRunLog(`角色扮演：选择角色 ${choice.name}`, "info");
+      virtualClick(choice.element);
+      const deadline = Date.now() + 9000;
+      while (Date.now() < deadline) {
+        if (root.querySelector(".role-reply")) return true;
+        await wait(300);
+      }
+      updateRunLog(`角色 ${choice.name} 没有加载出对话，尝试下一个角色`, "warn");
+    }
+    return false;
+  }
+
+  async function answerRoleplay(controls) {
+    const doc = controls.doc || document;
+    const root = controls.root || rolePlayRoot(doc) || doc;
+    const bodyText = (root.body || root).innerText || "";
+    if (/本次练习已完成/.test(bodyText)) {
+      updateRunLog("角色扮演本题已完成过，跳过录音", "info");
+      await clickPageAction();
+      return "done";
+    }
+    if (!root.querySelector(".role-reply")) {
+      if (!await chooseRolePlayRole({ ...controls, root })) {
+        // The swiper can move to step 2 while the page renders nothing (the
+        // question's dialogue data is missing).  That is a page problem, so
+        // skip the item instead of stopping the whole run.
+        updateRunLog("角色已选中，但页面没有渲染角色对话，跳过该题", "warn");
+        return "empty";
+      }
+      await wait(1200);
+    }
+    const role = rolePlaySelectedRole(root);
+    if (!role) throw new Error("无法确定角色扮演角色。");
+    const lines = rolePlayLines(root);
+    if (!lines.length) {
+      updateRunLog("角色扮演页没有解析到对话台词，跳过该题", "warn");
+      return "empty";
+    }
+    const learnerLines = lines.filter((line) =>
+      line.role.toLowerCase() === role.toLowerCase()
+    );
+    if (!learnerLines.length) throw new Error(`没有找到 ${role} 的台词。`);
+    updateRunLog(
+      `角色扮演：${role}，共 ${lines.length} 句，其中 ${learnerLines.length} 句需要录制`,
+      "info"
+    );
+
+    const micSeat = [...root.querySelectorAll(".record-seat")].find(visible) ||
+      [...root.querySelectorAll("[class*='record-seat']")].find(visible);
+    // The click handler sits on the mic icon inside `.record-seat`; clicking
+    // the wrapper div does nothing and the page never starts recording.
+    const mic = micSeat ? (micSeat.querySelector("svg") || micSeat) : null;
     if (!mic) throw new Error("未找到角色扮演麦克风按钮。");
-    updateRunLog(`角色扮演：${role}，共 ${learnerLines.length} 句`, "info");
 
     const pageWindow = installDubbingMic();
+    if (!pageWindow) throw new Error("页面没有可用的麦克风接口。");
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
+    if (!AudioContextClass) throw new Error("页面不支持 Web Audio。");
     const context = new AudioContextClass();
     await resumeAudioContext(context);
-    const buffers = [];
-    for (const line of learnerLines) {
-      const blob = await request("/api/speech", {
-        text: line.text,
-        output_format: "mp3",
-      }, "blob");
-      buffers.push(await context.decodeAudioData(await blob.arrayBuffer()));
-    }
-    const gap = 0.7;
-    const total = buffers.reduce((sum, item) => sum + item.duration, 0) +
-      gap * Math.max(0, buffers.length - 1);
-    const combined = context.createBuffer(1, Math.ceil(total * context.sampleRate),
-      context.sampleRate);
-    let offset = 0;
-    for (const buffer of buffers) {
-      combined.getChannelData(0).set(buffer.getChannelData(0),
-        Math.floor(offset * context.sampleRate));
-      offset += buffer.duration + gap;
-    }
-    const destination = context.createMediaStreamDestination();
-    const source = context.createBufferSource();
-    source.buffer = combined;
-    source.connect(destination);
-    pageWindow.__ucaDubbingStream = destination.stream;
+    // Chromium keeps a fresh AudioContext suspended until the document has a
+    // trusted user gesture; a suspended context renders silence, which the
+    // page then scores as 0.  Surface it instead of failing silently.
+    updateRunLog(
+      `角色扮演音频上下文：${context.state}`,
+      context.state === "running" ? "info" : "warn"
+    );
+    const recorded = new Set();
+    try {
+      // Synthesize every learner line first: a TTS failure must not leave a
+      // half-recorded answer behind.
+      const buffers = new Map();
+      for (const line of learnerLines) {
+        const blob = await request("/api/speech", {
+          text: line.text,
+          output_format: "mp3",
+        }, "blob");
+        buffers.set(line.index, await context.decodeAudioData(await blob.arrayBuffer()));
+      }
+      const totalSeconds = [...buffers.values()]
+        .reduce((sum, item) => sum + item.duration, 0);
 
-    mic.click();
-    await wait(600);
-    source.start();
-    updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
-    await wait(total * 1000 + 1800);
-    mic.click();
-    await wait(5000);
-    try { source.stop(); } catch (_) {}
-    await context.close();
-    pageWindow.__ucaDubbingStream = null;
+      // The page's recorder stops the tracks of the stream it consumed once a
+      // take ends (`_releaseMedia`), so a single shared fake microphone only
+      // works for the first line and every later recorder start times out.
+      // Every learner line therefore gets its own live MediaStream.
+      const freshStream = () => {
+        const destination = context.createMediaStreamDestination();
+        pageWindow.__ucaDubbingStream = destination.stream;
+        return destination;
+      };
+      freshStream();
+
+      virtualClick(mic);
+      // Confirm the page actually started walking the dialogue.  Do not wait
+      // for a recorder here: the first line can belong to the partner role and
+      // clicking the mic again would stop the whole take.
+      if (!await waitRolePlayStarted(root, 6000) && micSeat && micSeat !== mic) {
+        virtualClick(micSeat);
+        await waitRolePlayStarted(root, 6000);
+      }
+      updateRunLog("开始录制角色扮演；按台词顺序配音", "info");
+      const startedAt = Date.now();
+      const budget = 120000 + learnerLines.length * 20000 + totalSeconds * 1000 * 2;
+      while (Date.now() - startedAt < budget && automationRunning) {
+        const activeIndex = rolePlayActiveIndex(root);
+        const activeLine = lines[activeIndex];
+        const isLearnerLine = Boolean(activeLine) &&
+          activeLine.role.toLowerCase() === role.toLowerCase();
+        if (isLearnerLine && !recorded.has(activeIndex) && buffers.has(activeIndex)) {
+          const buffer = buffers.get(activeIndex);
+          recorded.add(activeIndex);
+          // Hand the next recorder its own live stream before the page starts
+          // it (the page waits ~1s after the line becomes active).
+          const lineDestination = freshStream();
+          // Play only after its ring is actually running: speaking into a
+          // recorder that has not started yet produces a silent 0-score
+          // segment.
+          if (!await waitRolePlayRecording(root, 15000)) {
+            updateRunLog(`第 ${activeIndex + 1} 句录音未启动，跳过这一句`, "warn");
+            continue;
+          }
+          const source = context.createBufferSource();
+          source.buffer = buffer;
+          source.connect(lineDestination);
+          source.start();
+          updateRunLog(
+            `录制台词 ${activeIndex + 1}/${lines.length}：${activeLine.text.slice(0, 60)}`,
+            "info"
+          );
+          await wait(buffer.duration * 1000 + 700);
+          // Prefer the page's own end-of-segment handling (it auto-stops on
+          // silence/recordTime).  Clicking the ring races with that auto-stop
+          // and can leave the next recorder locked in its "starting" state,
+          // which is what made every line after the first time out.
+          if (!await waitRolePlayAdvance(root, activeIndex, 9000)) {
+            const state = rolePlayRecorderState(root);
+            if (rolePlayActiveIndex(root) === activeIndex && state.started &&
+              (state.progress === null || state.progress < 0.98)) {
+              const ring = root.querySelector(".list-item-review.active .pause-circle-player");
+              if (ring) virtualClick(ring);
+            }
+            await waitRolePlayAdvance(root, activeIndex, 15000);
+          }
+          continue;
+        }
+        if (recorded.size >= learnerLines.length && rolePlayRecordFinished(root)) break;
+        await wait(400);
+      }
+      if (!recorded.size) {
+        throw new Error("角色扮演录音没有开始。");
+      }
+    } finally {
+      try { await context.close(); } catch (_) {}
+      pageWindow.__ucaDubbingStream = null;
+    }
     dismissRecordingError();
-    await wait(500);
+    await wait(1200);
 
-    const scores = [...doc.querySelectorAll("*")]
-      .filter((element) => {
-        const value = (element.innerText || "").trim();
-        return /^\d{1,3}$/.test(value) && !element.querySelector("*") &&
-          element.getBoundingClientRect().left < 110 &&
-          element.getBoundingClientRect().width > 0;
-      })
-      .map((element) => Number(element.innerText.trim()))
-      .filter((value) => value <= 100);
-    const average = scores.length
-      ? scores.reduce((sum, value) => sum + value, 0) / scores.length
+    let scores = [];
+    const scoreDeadline = Date.now() + 30000;
+    while (Date.now() < scoreDeadline) {
+      scores = rolePlayScores(root, role);
+      if (scores.length && scores.every((value) => value !== null)) break;
+      await wait(800);
+    }
+    const measured = scores.filter((value) => value !== null);
+    const average = measured.length
+      ? measured.reduce((sum, value) => sum + value, 0) / measured.length
       : 0;
-    updateRunLog(`角色扮演得分：${scores.join(", ")}，平均 ${average.toFixed(1)}`,
-      average >= 75 ? "success" : "error", true);
-    if (average < 75) {
-      throw new Error(`角色扮演平均分 ${average.toFixed(1)}，低于 75，未提交。`);
+    updateRunLog(
+      `角色扮演得分：${scores.map((value) => value ?? "-").join(", ")}，` +
+      `平均 ${average.toFixed(1)}`,
+      average >= DUBBING_PASS_SCORE ? "success" : "warn",
+      true
+    );
+    if (!measured.length) {
+      updateRunLog("角色扮演没有返回评分，请手动检查录音后再提交", "warn");
+    }
+    if (recorded.size < learnerLines.length) {
+      // Do not walk the page to its "completed" state with missing lines; the
+      // student can still finish the item manually.
+      updateRunLog(
+        `角色扮演只录入 ${recorded.size}/${learnerLines.length} 句，未自动完成`,
+        "warn"
+      );
+      return "partial";
     }
     await clickPageAction();
+    return "done";
   }
 
   async function waitForUploadResult(doc, timeoutMs = 30000) {
@@ -5299,7 +5625,11 @@
       return false;
     }
     const earlyControls = answerControls();
-    if (!currentQuestion() && !looksLikeFillPage() &&
+    // Role-play pages have no question text, but clicking a page action would
+    // skip the role selection and leave the task unanswered.
+    const earlyRolePlay = earlyControls.type === "roleplay" ||
+      earlyControls.type === "roleplay-setup";
+    if (!currentQuestion() && !looksLikeFillPage() && !earlyRolePlay &&
       earlyControls.type !== "dubbing" && pageActionButton()) {
       await clickPageAction();
       return { type: "content" };
@@ -5325,13 +5655,23 @@
     }
     const previewControls = answerControls();
     updateRunLog(`当前题型：${previewControls.type}`, "info");
-    if (previewControls.type === "roleplay") {
+    if (previewControls.type === "roleplay" || previewControls.type === "roleplay-setup") {
       if (!moduleSettings.autoRecordSpeaking) {
         await waitingForManual("角色扮演需要录音/评分，已在提交前停止；请手动完成");
         return false;
       }
       try {
-        await answerRoleplay(previewControls);
+        const result = await answerRoleplay(previewControls);
+        if (result === "empty") {
+          // Page-side data problem: leave it for the student instead of
+          // stopping the whole run or hammering the same broken slide.
+          setStatus("角色扮演页没有对话内容，已跳过");
+          return { type: "content" };
+        }
+        if (result === "partial") {
+          await waitingForManual("角色扮演录音不完整，请手动补录后提交");
+          return false;
+        }
         updateRunLog("角色扮演已完成，停在提交前", "success", true);
         return { type: "question" };
       } catch (error) {
@@ -5779,6 +6119,13 @@
       : controls.type === "matching" ? "匹配题" : "选择题";
     updateRunLog(`${questionType}已完成`, "success", true);
     const remaining = answerControls();
+    if (remaining.type === "dubbing") {
+      // "Complete the conversation, then record the lines": the blanks are
+      // filled now, but the item still needs its recordings before submitting.
+      updateRunLog("本页还有朗读题，先完成录音", "info");
+      const recorded = await answerDubbing(remaining);
+      return recorded ? { type: "question" } : false;
+    }
     const allDone = remaining.type === "unsupported" &&
       /已全部作答/.test(remaining.reason || "");
     if (allDone || currentQuestion() === question) {

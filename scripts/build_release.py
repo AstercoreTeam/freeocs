@@ -12,7 +12,7 @@ offline package needs:
 1. built-in ``packages/dist/*.focpkg``;
 2. browser extension bundles in ``extension/dist``;
 3. PyInstaller onedir application;
-4. Chromium, platform-tools (adb) and local models;
+4. Chromium and local models;
 5. a ready-to-ship zip in ``dist/``.
 
 Both source-tree model layouts are merged by default:
@@ -44,18 +44,119 @@ CHROMIUM_LAYOUTS = (
 )
 _MODEL_SKIP_SUFFIXES = (".part", ".tmp", ".crdownload", ".lock")
 
+# Models that used to be downloaded on first use.  A packaged release must ship
+# them, otherwise speech synthesis fails on machines without internet.
+VOCOS_REPO = "charactr/vocos-mel-24khz"
+VOCOS_FILES = ("config.yaml", "pytorch_model.bin")
+WAVLM_NAME = "wavlm_base_plus.pth"
+WAVLM_URL = f"https://download.pytorch.org/torchaudio/models/{WAVLM_NAME}"
+
+
+def _hf_endpoints() -> tuple[str, ...]:
+    import os
+
+    configured = os.environ.get("HF_ENDPOINT", "").strip()
+    if configured:
+        return (configured,)
+    return ("https://huggingface.co", "https://hf-mirror.com", "https://hf-mirror.net")
+
+
+def _download_file(url: str, target: Path) -> bool:
+    import urllib.request
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_suffix(target.suffix + ".part")
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, partial.open("wb") as handle:
+            shutil.copyfileobj(response, handle, length=1024 * 1024)
+        partial.replace(target)
+        return True
+    except Exception as exc:  # noqa: BLE001 - report and continue the build
+        print(f"[release] 下载失败（{url}）：{exc}")
+        partial.unlink(missing_ok=True)
+        return False
+
+
+def ensure_tts_runtime_models(staging: Path, sources: list[Path]) -> list[str]:
+    """Copy/download the vocoder and WavLM weights into *staging*.
+
+    Both are required for offline speech synthesis; historically they were
+    fetched at runtime (Hugging Face / download.pytorch.org), which fails on
+    machines without internet.  Prefer existing local copies, then download.
+    """
+    staging = Path(staging)
+    added: list[str] = []
+
+    vocoder = staging / "vocoder"
+    if not (vocoder / "pytorch_model.bin").is_file():
+        local = next(
+            (
+                Path(root) / "vocoder"
+                for root in sources
+                if (Path(root) / "vocoder" / "pytorch_model.bin").is_file()
+            ),
+            None,
+        )
+        if local is not None:
+            shutil.copytree(local, vocoder, dirs_exist_ok=True)
+            added.append("vocoder（本地模型目录）")
+        else:
+            try:
+                from huggingface_hub import hf_hub_download
+            except Exception as exc:  # noqa: BLE001 - optional at build time
+                print(f"[release] 无法导入 huggingface_hub，跳过 vocoder 下载：{exc}")
+            else:
+                for endpoint in _hf_endpoints():
+                    try:
+                        for name in VOCOS_FILES:
+                            hf_hub_download(
+                                repo_id=VOCOS_REPO,
+                                filename=name,
+                                local_dir=str(vocoder),
+                                endpoint=endpoint,
+                                etag_timeout=5,
+                            )
+                    except Exception as exc:  # noqa: BLE001 - try the next mirror
+                        print(f"[release] vocoder 下载失败（{endpoint}）：{exc}")
+                        continue
+                    if (vocoder / "pytorch_model.bin").is_file():
+                        added.append(f"vocoder（{endpoint}）")
+                        break
+
+    wavlm = staging / "torch" / "hub" / "checkpoints" / WAVLM_NAME
+    if not wavlm.is_file():
+        import os
+
+        torch_home = os.environ.get("TORCH_HOME", "").strip()
+        cached = Path(torch_home) if torch_home else Path.home() / ".cache" / "torch"
+        cached_file = cached / "hub" / "checkpoints" / WAVLM_NAME
+        if cached_file.is_file():
+            wavlm.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cached_file, wavlm)
+            added.append("wavlm（本地缓存）")
+        elif _download_file(WAVLM_URL, wavlm):
+            added.append("wavlm（download.pytorch.org）")
+
+    return added
+
+
 
 def default_model_sources() -> list[Path]:
     """Model directories in merge order (later sources win on conflicts)."""
-    sources = []
-    for candidate in (ROOT / "models", ROOT / "data" / "models"):
-        if candidate.is_dir():
-            sources.append(candidate)
-    return sources
+    from freeocs.paths import build_paths
+
+    candidates = [ROOT / "models", ROOT / "data" / "models"]
+    user_models = build_paths(portable=False).models_dir
+    if user_models not in candidates:
+        candidates.append(user_models)
+    return [candidate for candidate in candidates if candidate.is_dir()]
 
 
 def default_chromium() -> Path | None:
-    for candidate in (ROOT / "data" / "chromium", ROOT / "tools" / "chromium"):
+    from freeocs.paths import build_paths
+
+    user_chromium = build_paths(portable=False).data_dir / "chromium"
+    for candidate in (ROOT / "data" / "chromium", ROOT / "tools" / "chromium", user_chromium):
         if is_chromium_dir(candidate):
             return candidate
     return None
@@ -167,14 +268,6 @@ def stage_models_by_id(model_ids: list[str], sources: list[Path], target: Path) 
     return copied
 
 
-def _platform_tools_default() -> Path | None:
-    staged = ROOT / "build" / "tools"
-    binary = "adb.exe" if sys.platform == "win32" else "adb"
-    if (staged / binary).is_file():
-        return staged
-    return None
-
-
 def _is_link(path: Path) -> bool:
     target = Path(path)
     return target.is_symlink() or (
@@ -219,7 +312,6 @@ def release_command(
     *,
     chromium: bool,
     model_ids: list[str],
-    adb: bool,
     output_dir: str = "",
     make_zip: bool = True,
     onefile: bool = False,
@@ -228,12 +320,10 @@ def release_command(
     """Build the build_release.py argument list for an interactive front-end."""
     command = [executable or sys.executable, str(ROOT / "scripts" / "build_release.py")]
     if onefile:
-        command.extend(["--onefile", "--no-chromium", "--no-platform-tools", "--no-zip"])
+        command.extend(["--onefile", "--no-chromium", "--no-zip"])
     else:
         if not chromium:
             command.append("--no-chromium")
-        if not adb:
-            command.append("--no-platform-tools")
         if not make_zip:
             command.append("--no-zip")
     if model_ids:
@@ -286,14 +376,6 @@ def build_release(args: argparse.Namespace) -> Path | None:
         if not model_sources:
             print("[release] 未找到本地模型目录，跳过（可用 --models 指定）")
 
-    platform_tools = None
-    if not args.no_platform_tools:
-        platform_tools = (
-            Path(args.platform_tools).expanduser().resolve()
-            if args.platform_tools
-            else _platform_tools_default()
-        )
-
     print("\n[release] 3/5 构建桌面应用")
     staging: Path | None = None
     chromium_staging: Path | None = None
@@ -329,15 +411,30 @@ def build_release(args: argparse.Namespace) -> Path | None:
                     + "，".join(str(item) for item in model_sources)
                 )
             models_arg = staging
+            added = ensure_tts_runtime_models(staging, model_sources)
+            if added:
+                print("[release] 已补齐离线语音模型：" + "，".join(added))
+            if not (staging / "vocoder" / "pytorch_model.bin").is_file():
+                print(
+                    "[release] 警告：模型里没有 vocoder/，打包版首次语音合成需要联网"
+                    "下载 Vocos 声码器；把 charactr/vocos-mel-24khz 的 config.yaml 和 "
+                    "pytorch_model.bin 放到 models/vocoder/ 后可离线使用"
+                )
+            if not (
+                staging / "torch" / "hub" / "checkpoints" / "wavlm_base_plus.pth"
+            ).is_file():
+                print(
+                    "[release] 警告：模型里没有 torch/hub/checkpoints/wavlm_base_plus.pth，"
+                    "打包版首次语音合成会尝试从 download.pytorch.org 下载约 360 MB；"
+                    "把它放到 models/torch/hub/checkpoints/ 后可离线使用"
+                )
         output = build_app.build(
             onefile=args.onefile,
             clean=not args.no_clean,
             name=args.name,
-            platform_tools=platform_tools,
             chromium=chromium_arg,
             models=models_arg,
             output_dir=output_dir,
-            bundle_platform_tools=not args.no_platform_tools,
             include_source=not args.onefile,
             console=args.console,
         )
@@ -410,20 +507,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--slim",
         action="store_true",
-        help="精简包：不打包模型、Chromium 和 adb",
+        help="精简包：不打包模型和 Chromium",
     )
-    parser.add_argument(
-        "--platform-tools",
-        type=Path,
-        default=None,
-        help="adb platform-tools 目录（默认 build/tools 或自动查找）",
-    )
-    parser.add_argument("--no-platform-tools", action="store_true", help="不打包 adb")
     args = parser.parse_args(argv)
     if args.slim:
         args.no_models = True
         args.no_chromium = True
-        args.no_platform_tools = True
     if args.models and args.no_models:
         parser.error("--models 与 --no-models/--slim 不能同时使用")
     if args.model_id and args.no_models:
@@ -432,8 +521,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--models 与 --model-id 不能同时使用")
     if args.chromium and args.no_chromium:
         parser.error("--chromium 与 --no-chromium/--slim 不能同时使用")
-    if args.platform_tools and args.no_platform_tools:
-        parser.error("--platform-tools 与 --no-platform-tools/--slim 不能同时使用")
 
     if sys.platform not in {"win32", "linux"}:
         print("当前只支持在 Windows/Linux 上构建（PyInstaller 不支持跨平台）", file=sys.stderr)

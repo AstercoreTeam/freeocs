@@ -12,7 +12,6 @@
 
 - 框架：zip 插件/模块、能力注册、设置页、操作指南、日志、事件
 - 浏览器扩展：Chromium MV3 + Firefox，页面 Agent 注入、DOM 操作、模块 API 代理
-- Android ADB：保留通用传输支持；当前内置模块不依赖它
 - 内置插件：LLM、选择题、TTS、ASR、OCR
 - 内置模块：**U校园（网页）**、**WE Learn（网页）**、**智慧树（网页）**、**学习通（网页）**
 - 内置浏览器：**Thorium 138.0.7204.303**（Chromium 分支，带 H.264/AAC，项目：https://github.com/Alex313031/Thorium-Win）
@@ -111,12 +110,17 @@ Windows 桌面运行需要 WebView2 Runtime（Windows 10/11 通常已安装）�
 Kokoro/Kanade、PyTorch CPU、ffmpeg 等）。单步 `build_app.py` 默认**不包含模型权重**；
 一键 `build_release.py` 默认会带上本地模型和 Chromium，适合离线分发。
 也可以给 `build_app.py` 加 `--models` 或 `--chromium` 手动指定。
+构建完成后会自动裁剪重复源码、未使用的 cv2/jieba/PIL/espeak 文件和 scipy/tkinter
+（详见 [docs/08-development.md](docs/08-development.md) 的“构建体积”一节）。
 
 模型下载与目录说明见 [docs/12-models.md](docs/12-models.md)。模型仍由用户在设置中选择：
 
 - faster-whisper 模型目录
-- Kokoro ONNX / voices
+- Kokoro ONNX / voices（中文另需 `config-v1.1-zh.json`）
 - Kanade config.yaml / model.safetensors
+- Vocoder（`models/vocoder/`，缺失时程序会尝试国内 HF 镜像下载）
+- WavLM 权重（`models/torch/hub/checkpoints/wavlm_base_plus.pth`，约 360 MB，缺失会从
+  `download.pytorch.org` 下载；离线机器请随包携带）
 - 大模型 API 或本地模型配置
 - RapidOCR 自带的轻量 OCR 模型随依赖包存在
 
@@ -144,8 +148,8 @@ dist/llmFWL/
   _internal/         # 依赖与 models/
 ```
 
-同时生成 `dist\llmFWL.zip`。Chromium、adb 默认不打包，需要时在 TUI 里勾选。
-单文件 exe 仍可作为可选项；勾选后 Chromium/adb/zip 会自动禁用。
+同时生成 `dist\llmFWL.zip`。Chromium 默认不打包，需要时在 TUI 里勾选。
+单文件 exe 仍可作为可选项；勾选后 Chromium/zip 会自动禁用。
 
 GUI 打包入口已移除，只保留 TUI。TUI 最终调用 `build_release.py`；打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 等残留目录，完成后输出 zip 路径及可点击链接：
 
@@ -156,8 +160,8 @@ GUI 打包入口已移除，只保留 TUI。TUI 最终调用 `build_release.py`�
 发布目录中的 exe 由 PyInstaller 从 `main.py` 生成；`source/` 是同一份可编辑源码，方便查看和修改。常用选项：
 
 ```powershell
-# 不打包模型 / Chromium / adb
-.venv\Scripts\python.exe scripts\build_release.py --no-models --no-chromium --no-platform-tools
+# 不打包模型 / Chromium
+.venv\Scripts\python.exe scripts\build_release.py --no-models --no-chromium
 
 # 指定模型目录（可重复）、Chromium 和输出目录
 .venv\Scripts\python.exe scripts\build_release.py `
@@ -174,7 +178,6 @@ GUI 打包入口已移除，只保留 TUI。TUI 最终调用 `build_release.py`�
 ```
 
 Windows 上使用 `.venv\Scripts\python.exe scripts\build_app.py --windows` 构建 onedir 应用；
-加 `--platform-tools E:\platform-tools` 可把 `adb.exe` 及 USB DLL 一起打包进 `_internal/tools/`，
 加 `--zip` 额外生成 `dist\llmFWL.zip`。
 
 ### Chromium（可选，国内镜像）

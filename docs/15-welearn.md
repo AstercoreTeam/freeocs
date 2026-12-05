@@ -1,6 +1,6 @@
 # 15 · WE Learn 模块
 
-> 状态：v0.2.2（目录、课件、听力转写、口语合成、匹配、自动提交、主观题改写）
+> 状态：v0.3.1（目录、课件、听力转写、口语合成、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容）
 >
 > 模块包：[`packages/src/welearn`](../packages/src/welearn)（`id: welearn`）
 
@@ -81,7 +81,7 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 | 控件 | 结构 | 回填 |
 | --- | --- | --- |
 | 选择题/判断题 | `div[data-controltype="choice"|"multichoice"]`，`[data-itemtype="stem"]` + `[data-itemtype="options"] > li` | `jQuery(li).trigger('click')`，每题重新查询，避免重渲染后句柄失效 |
-| 填空题 | `.normal_filling` 内的 `input[type="text"]` | 按容器取带 `【n】` 标记的文本，请求 `fill`，逐空写入并触发事件 |
+| 填空题 | `.normal_filling` 内的 `input[type="text"]` | 按容器取带 `【n】` 标记的文本（隐藏输入不计号），请求 `fill`，逐空写入并触发事件；答案数量与空数不一致、或出现空值时整组跳过，避免错位；有词库时优先映射回词库原词 |
 | 问答/翻译/写作 | `.subjective` 内的 `textarea` | 同一容器合并成一次 `fill` 请求，按答案数组依次写入 |
 
 没有可填写控件的页面（单词表、阅读页、无题视频）会自动点“下节”跳过；有题目但模型没有给出答案、或处理出错时，也会跳到下一节，不再停在当前页。
@@ -126,6 +126,9 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 
 每次填写之间等待设置里的「填写间隔」，避免 Angular 还没完成渲染就操作下一个控件。
 
+填空题还有一个独立开关 **`fill_direct`（默认关闭）**：模型返回的答案数量与空数不一致、或含空值时，
+默认跳过该组以免错位；勾选后按顺序尽量写入（可能错位），适合“宁可贵在填满”的场景。
+
 ## 8. 模型路径
 
 - 练习页没有答案数据、且设置允许时：逐题把最近的题干容器文字和选项交给
@@ -162,14 +165,25 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 
 ## 9. 听力转写
 
-与 U校园 共用 `media.asr`（faster-whisper）与 `transcribe-url` 逻辑：
+与 U校园 共用 `media.asr`（faster-whisper）：
 
 1. `mediaSources()` 收集可见的 `<video>` / `<audio>` 的 http(s) 地址；
 2. 过滤 UI 音效 `t.mp3`、`f.mp3`、`empty.mp3`，最多转写 2 个来源；
-3. 页面 Agent 调 `/api/module/welearn/transcribe-url`，Python 端带 `Referer` 下载，
-   用同一个 ASR 模型转写；
-4. 结果按 URL 缓存（页面内 `TRANSCRIPT_CACHE` + 模块内 20 条缓存）；
-5. 转写文本作为 `material` 附加到填空/选择/问答请求里。
+3. 依次尝试三种取音频方式（任一成功即转写）：
+   - **页面内 fetch**（`credentials: include`，8 秒超时）：保留页面 Cookie 与 Referer；
+   - **扩展后台 fetch**（`/api/media/fetch`，30 秒超时）：由 MV3 service worker 带 Cookie
+     跨站读取，绕过页面的 CORS 限制；
+   - **服务器下载**（`/api/module/welearn/transcribe-url`，带 `Referer`）：兼容公开 CDN 地址；
+4. 三者都失败时，错误会汇总成“页面读取：…；扩展读取：…；服务器下载：…”写进模块日志；
+   服务器返回 404 时会提示“可能需要登录、链接已过期，或该资源只能在页面内播放”；
+5. 结果按 URL 缓存（页面内 `TRANSCRIPT_CACHE` + 模块内 20 条缓存）；
+6. 转写文本作为 `material` 附加到填空/选择/问答请求里；
+7. 扩展必须是最新版本：Chromium 会缓存未打包扩展的 service worker，升级后**只重启浏览器仍会跑旧代码**，
+   表现为“扩展读取：本地服务请求失败”。应用启动时会比对 `data/extension/chromium/manifest.json`
+   的版本，版本变化时自动把 `<profile>/Default/Service Worker` 改名清掉；
+   若浏览器正在运行、目录被占用，日志会提示“扩展已更新…关闭浏览器后重新打开即可生效”，
+   界面在扩展版本与部署版本不一致时提示“请在 chrome://extensions 点重新加载”。
+   日志里的“正在转写视频：<地址>”可用于核对 404 的媒体地址是否真的失效。
 
 真实验证：B1U1 `Viewing & Listening` 的 `u1-1-movie.mp4`（122 秒）转写出 1846 字符，
 耗时约 36 秒；`t.mp3` 这类音效返回空文本属正常。

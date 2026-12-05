@@ -41,7 +41,6 @@ def _row(state: build_tui.MenuState, key: str) -> build_tui.Row:
 def test_all_option_selects_and_clears_everything(tmp_path: Path) -> None:
     state = build_tui.MenuState(
         chromium_available=True,
-        adb_available=True,
         models=_models(),
         output_dir=tmp_path,
     )
@@ -52,7 +51,6 @@ def test_all_option_selects_and_clears_everything(tmp_path: Path) -> None:
     state.set_row(_row(state, "all"), False)
     assert state.all_selected is False
     assert state.chromium is False
-    assert state.adb is False
     assert state.models_enabled is False
     assert state.make_zip is False
 
@@ -64,7 +62,6 @@ def test_all_option_selects_and_clears_everything(tmp_path: Path) -> None:
 def test_model_master_switch_and_validation() -> None:
     state = build_tui.MenuState(
         chromium_available=False,
-        adb_available=False,
         models=_models(),
     )
 
@@ -87,7 +84,6 @@ def test_model_master_switch_and_validation() -> None:
 def test_navigation_skips_disabled_rows() -> None:
     state = build_tui.MenuState(
         chromium_available=False,
-        adb_available=False,
         models=[],
     )
 
@@ -96,19 +92,17 @@ def test_navigation_skips_disabled_rows() -> None:
     assert state.current_row().key == "onefile"
 
 
-def test_release_command_onefile_skips_browser_adb_and_zip() -> None:
+def test_release_command_onefile_skips_browser_and_zip() -> None:
     from scripts import build_release
 
     command = build_release.release_command(
         chromium=True,
         model_ids=["faster-whisper-base"],
-        adb=True,
         onefile=True,
     )
 
     assert "--onefile" in command
     assert "--no-chromium" in command
-    assert "--no-platform-tools" in command
     assert "--no-zip" in command
     assert "--model-id" in command
     assert "--no-models" not in command
@@ -117,7 +111,6 @@ def test_release_command_onefile_skips_browser_adb_and_zip() -> None:
 def test_render_includes_all_option_and_model_rows() -> None:
     state = build_tui.MenuState(
         chromium_available=True,
-        adb_available=False,
         models=_models(),
     )
 
@@ -153,7 +146,6 @@ def test_enter_on_start_confirms_selection(monkeypatch) -> None:
 
     state = build_tui.MenuState(
         chromium_available=True,
-        adb_available=True,
         models=_models(),
     )
     state.cursor = next(
@@ -182,8 +174,8 @@ def test_quit_returns_without_building(monkeypatch) -> None:
 
     state = build_tui.MenuState(
         chromium_available=True,
-        adb_available=True,
         models=_models(),
     )
 
     assert build_tui._interactive(state) is False
+

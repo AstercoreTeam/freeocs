@@ -42,3 +42,72 @@ def test_unknown_path(running_server) -> None:
     server, _manager, _host = running_server
     response = httpx.get(f"{server.base_url}/nope", timeout=5)
     assert response.status_code == 404
+
+
+def _register(server, version: str) -> dict:
+    response = httpx.post(
+        f"{server.base_url}/extension/register",
+        json={"browser": "chrome", "version": version, "extension_id": "test"},
+        timeout=5,
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_extension_register_warns_on_stale_version(running_server) -> None:
+    server, _manager, _host = running_server
+    server.extension_version = "0.2.2"
+    before = server.events.last_seq
+
+    _register(server, "0.2.1")
+
+    events = server.events.since(before, limit=50)["events"]
+    assert any(
+        event["level"] == "warn" and "0.2.1" in event["message"] and "0.2.2" in event["message"]
+        for event in events
+    )
+    status = server.bridge_status()
+    assert status["expected_version"] == "0.2.2"
+    assert status["stale"] is True
+
+
+def test_extension_register_accepts_current_version(running_server) -> None:
+    server, _manager, _host = running_server
+    server.extension_version = "0.2.2"
+    before = server.events.last_seq
+
+    _register(server, "0.2.2")
+
+    events = server.events.since(before, limit=50)["events"]
+    assert not [event for event in events if event["level"] == "warn"]
+    status = server.bridge_status()
+    assert status["expected_version"] == "0.2.2"
+    assert status["stale"] is False
+
+
+def test_extension_poll_reports_version_from_header(running_server) -> None:
+    server, _manager, _host = running_server
+    server.extension_version = "0.2.2"
+    before = server.events.last_seq
+
+    def poll() -> None:
+        response = httpx.get(
+            f"{server.base_url}/extension/poll",
+            params={"timeout": "0.1"},
+            headers={"X-FreeOCS-Extension-Version": "0.2.1"},
+            timeout=5,
+        )
+        assert response.status_code == 200
+
+    poll()
+    poll()
+
+    status = server.bridge_status()
+    assert status["info"]["version"] == "0.2.1"
+    assert status["stale"] is True
+    warnings = [
+        event
+        for event in server.events.since(before, limit=50)["events"]
+        if event["level"] == "warn"
+    ]
+    assert len(warnings) == 1

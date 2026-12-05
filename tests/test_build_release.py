@@ -10,6 +10,47 @@ from pathlib import Path
 from scripts import build_release
 
 
+def test_ensure_tts_runtime_models_copies_local_assets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "models"
+    (source / "vocoder").mkdir(parents=True)
+    (source / "vocoder" / "config.yaml").write_text("cfg", encoding="utf-8")
+    (source / "vocoder" / "pytorch_model.bin").write_bytes(b"vocoder")
+    torch_home = tmp_path / "torch-home"
+    (torch_home / "hub" / "checkpoints").mkdir(parents=True)
+    (torch_home / "hub" / "checkpoints" / build_release.WAVLM_NAME).write_bytes(b"wavlm")
+    monkeypatch.setenv("TORCH_HOME", str(torch_home))
+
+    staging = tmp_path / "stage"
+    added = build_release.ensure_tts_runtime_models(staging, [source])
+
+    assert (staging / "vocoder" / "config.yaml").is_file()
+    assert (staging / "vocoder" / "pytorch_model.bin").read_bytes() == b"vocoder"
+    assert (
+        staging / "torch" / "hub" / "checkpoints" / build_release.WAVLM_NAME
+    ).read_bytes() == b"wavlm"
+    assert len(added) == 2
+
+
+def test_ensure_tts_runtime_models_keeps_existing_assets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    staging = tmp_path / "stage"
+    (staging / "vocoder").mkdir(parents=True)
+    (staging / "vocoder" / "pytorch_model.bin").write_bytes(b"keep")
+    wavlm = staging / "torch" / "hub" / "checkpoints" / build_release.WAVLM_NAME
+    wavlm.parent.mkdir(parents=True)
+    wavlm.write_bytes(b"keep")
+    monkeypatch.setenv("TORCH_HOME", str(tmp_path / "missing"))
+
+    added = build_release.ensure_tts_runtime_models(staging, [])
+
+    assert added == []
+    assert (staging / "vocoder" / "pytorch_model.bin").read_bytes() == b"keep"
+    assert wavlm.read_bytes() == b"keep"
+
+
 def test_merge_models_overlays_sources_in_order(tmp_path: Path) -> None:
     first = tmp_path / "models"
     second = tmp_path / "data-models"
@@ -48,6 +89,18 @@ def test_discover_models_reports_installed_catalog_entries(tmp_path: Path) -> No
     assert by_id["faster-whisper-base"]["complete"] is True
     assert by_id["kanade"]["complete"] is False
     assert "kokoro-en" not in by_id
+
+
+def test_discover_models_includes_vocoder(tmp_path: Path) -> None:
+    root = tmp_path / "models"
+    (root / "vocoder").mkdir(parents=True)
+    (root / "vocoder" / "config.yaml").write_text("cfg", encoding="utf-8")
+    (root / "vocoder" / "pytorch_model.bin").write_bytes(b"weights")
+
+    entries = build_release.discover_models([root])
+    by_id = {entry["id"]: entry for entry in entries}
+
+    assert by_id["vocoder"]["complete"] is True
 
 
 def test_stage_models_by_id_copies_only_selected_files(tmp_path: Path) -> None:
@@ -132,7 +185,6 @@ def test_release_wiring_can_disable_optional_assets(
             "--skip-extension",
             "--no-models",
             "--no-chromium",
-            "--no-platform-tools",
             "--no-zip",
             "--output-dir",
             str(tmp_path / "out"),
@@ -142,4 +194,3 @@ def test_release_wiring_can_disable_optional_assets(
     assert args == 0
     assert calls["models"] is None
     assert calls["chromium"] is None
-    assert calls["bundle_platform_tools"] is False

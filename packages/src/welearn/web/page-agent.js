@@ -745,6 +745,22 @@
   }
 
   // -- AI-enhanced courseware --------------------------------------------
+  function normalizeFillValue(value) {
+    let text = String(value == null ? "" : value).trim();
+    text = text.replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, "");
+    text = text.replace(/^\(?\d+[.)、]\s*/, "");
+    text = text.replace(/[.,;:。，；：]+$/, "");
+    return text.replace(/\s+/g, " ").trim();
+  }
+
+  function wordBankMap(text) {
+    const items = String(text || "")
+      .split(/[\n,，;；、/|]+/)
+      .map((item) => item.replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, "").trim())
+      .filter((item) => item && item.length <= 60);
+    return new Map(items.map((item) => [item.toLowerCase(), item]));
+  }
+
   function textWithBlanks(container) {
     let output = "";
     let blanks = 0;
@@ -757,6 +773,9 @@
       const tag = node.tagName;
       if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return;
       if (tag === "INPUT" && String(node.type || "").toLowerCase() === "text") {
+        // Hidden inputs must not consume a blank number: the visible fields
+        // list is what the answer array is mapped against.
+        if (!visible(node)) return;
         blanks += 1;
         output += `【${blanks}】`;
         return;
@@ -829,12 +848,99 @@
     return result;
   }
 
+  function shortUrl(url) {
+    const text = String(url || "");
+    return text.length > 110 ? `${text.slice(0, 110)}…` : text;
+  }
+
+  function mediaExtension(url, mime) {
+    const match = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(String(url || ""));
+    if (match) return `.${match[1].toLowerCase()}`;
+    if (/mpeg|mp3/i.test(mime)) return ".mp3";
+    if (/wav/i.test(mime)) return ".wav";
+    if (/ogg|opus/i.test(mime)) return ".ogg";
+    if (/mp4|m4a|aac/i.test(mime)) return ".m4a";
+    if (/webm/i.test(mime)) return ".webm";
+    return ".mp3";
+  }
+
+  function base64FromBuffer(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let index = 0; index < bytes.length; index += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function fetchMediaInPage(url) {
+    // The courseware page may be same-origin with the media host; using the
+    // page's own fetch keeps cookies and Referer, which the server download
+    // lacks (the media endpoint otherwise answers 404).
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(url, {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.arrayBuffer();
+      if (!data.byteLength) throw new Error("音频内容为空");
+      return {
+        base64: base64FromBuffer(data),
+        mime: response.headers.get("content-type") || "",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function fetchMediaViaBridge(url) {
+    const media = await __freeocs.request("/api/media/fetch", {
+      method: "POST",
+      body: { url },
+    });
+    if (!media || !media.base64) throw new Error("扩展未返回音频");
+    return media;
+  }
+
   async function transcribeMediaSource(url) {
     if (TRANSCRIPT_CACHE.has(url)) return TRANSCRIPT_CACHE.get(url);
-    const response = await request("transcribe-url", { url, referer: location.href }, 1);
-    const text = ((response && response.text) || "").trim();
-    if (text) TRANSCRIPT_CACHE.set(url, text);
-    return text;
+    const errors = [];
+    for (const [label, loader] of [
+      ["页面读取", fetchMediaInPage],
+      ["扩展读取", fetchMediaViaBridge],
+    ]) {
+      if (!running) break;
+      try {
+        const media = await loader(url);
+        const filename = `audio${mediaExtension(url, media.mime)}`;
+        const response = await request(
+          "transcribe",
+          { audio_base64: media.base64, filename },
+          1
+        );
+        const text = ((response && response.text) || "").trim();
+        if (text) {
+          TRANSCRIPT_CACHE.set(url, text);
+          return text;
+        }
+      } catch (error) {
+        errors.push(`${label}：${error.message || error}`);
+      }
+    }
+    try {
+      const response = await request("transcribe-url", { url, referer: location.href }, 1);
+      const text = ((response && response.text) || "").trim();
+      if (text) TRANSCRIPT_CACHE.set(url, text);
+      return text;
+    } catch (error) {
+      errors.push(`服务器下载：${error.message || error}`);
+      throw new Error(errors.join("；"));
+    }
   }
 
   async function pageTranscript(settings) {
@@ -846,7 +952,7 @@
     for (const source of sources) {
       if (!running) break;
       try {
-        log(`正在转写${source.tag === "VIDEO" ? "视频" : "音频"}…`, "info");
+        log(`正在转写${source.tag === "VIDEO" ? "视频" : "音频"}：${shortUrl(source.url)}`, "info");
         const text = await transcribeMediaSource(source.url);
         if (text) parts.push(text);
       } catch (error) {
@@ -1131,6 +1237,13 @@
 
     for (const group of aiBlankGroups().slice(0, limit)) {
       if (!running) break;
+      const material = [
+        transcript ? `听力材料：\n${transcript}` : "",
+        group.wordBank ? `词库（优先使用，必要时改变词形）：\n${group.wordBank}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 12000);
       const answer = await request("answer", {
         agent_id: CLIENT_ID,
         url: location.href,
@@ -1138,13 +1251,50 @@
           type: "fill",
           stem: group.text.slice(0, 6000),
           blanks: group.fields.length,
-          material: [transcript, group.wordBank].filter(Boolean).join("\n\n").slice(0, 12000),
+          material,
         },
       });
-      const values = (answer && answer.answers) || [];
+      const raw = Array.isArray(answer && answer.answers) ? answer.answers : [];
+      const values = raw.map(normalizeFillValue);
+      // A short/long answer array cannot be aligned to the page blanks;
+      // filling it would shift every subsequent word into the wrong blank.
+      const direct = settings.fill_direct === true;
+      if (values.length !== group.fields.length) {
+        if (!direct) {
+          log(
+            `填空答案数量不匹配（模型 ${values.length} 个，页面 ${group.fields.length} 个），跳过本组`,
+            "warn"
+          );
+          asked += 1;
+          continue;
+        }
+        log(
+          `填空答案数量不匹配（模型 ${values.length} 个，页面 ${group.fields.length} 个），按“直接填写”模式写入`,
+          "warn"
+        );
+      }
+      if (values.some((value) => !value)) {
+        if (!direct) {
+          log("填空答案有空值，跳过本组以免填错", "warn");
+          asked += 1;
+          continue;
+        }
+        log("填空答案有空值，按“直接填写”模式只写入非空答案", "warn");
+      }
+      const bank = wordBankMap(group.wordBank);
+      const resolved = values.map((value) => {
+        if (!bank.size) return value;
+        const exact = bank.get(value.toLowerCase());
+        if (exact) return exact;
+        const stem = value.toLowerCase();
+        const candidate = [...bank.entries()].find(
+          ([key]) => key.startsWith(stem) || stem.startsWith(key)
+        );
+        return candidate ? candidate[1] : value;
+      });
       group.fields.forEach((field, index) => {
-        const value = values[index];
-        if (value === undefined) return;
+        const value = resolved[index];
+        if (!value) return;
         field.focus();
         field.value = value;
         fireInput(field);
@@ -1301,14 +1451,22 @@
       'button[type="submit"]',
       ".cmd_submit",
       ".cmd.cmd_submit",
+      '[data-role="submit"]',
+      'button[class*="submit"], input[class*="submit"], a[class*="submit"]',
+      'button[id*="submit"], a[id*="submit"]',
     ];
     for (const selector of selectors) {
       const element = document.querySelector(selector);
-      if (element && visible(element)) return element;
+      if (element && visible(element) && !element.disabled) return element;
     }
-    return [...document.querySelectorAll('button, a, input[type="button"], .cmd')].find(
-      (element) => visible(element) && /^(提交|交卷|提交答案|submit)$/i.test(textOf(element))
-    );
+    // The AI courseware renders its actions as <div>/<span> instead of a
+    // button, so fall back to any short element whose whole text is "提交".
+    return [...document.querySelectorAll('button, a, input[type="button"], .cmd, div, span, li')]
+      .find((element) => {
+        if (!visible(element) || element.disabled) return false;
+        const text = textOf(element);
+        return text.length > 0 && text.length <= 12 && /^(提交|交卷|提交答案|提交作业|submit)$/i.test(text);
+      });
   }
 
   async function autoSubmit(settings) {

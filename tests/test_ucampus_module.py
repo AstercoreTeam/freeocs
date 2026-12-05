@@ -598,3 +598,48 @@ def test_page_agent_control_panel_is_draggable() -> None:
     assert "setPointerCapture" in code
     assert "panelPosition" in code
     assert "dblclick" in code
+
+def test_page_agent_detects_role_play_before_other_detectors() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    start = code.index("function rolePlayState(")
+    end = code.index("async function chooseRolePlayRole(", start)
+    section = code[start:end]
+    # Step 1 (role cards) and step 2 (recorder + dialogue) must both be recognised.
+    assert ".question-role-play" in section
+    assert ".role-list .role" in section
+    assert ".role-reply" in section
+    assert "roleplay-setup" in section
+    assert ".list-item-review" in section
+    controls_start = code.index("function answerControls()")
+    controls_end = code.index("const selfCheck = selfCheckControls(doc);", controls_start)
+    assert "rolePlayState(doc)" in code[controls_start:controls_end]
+
+
+def test_page_agent_records_role_play_line_by_line() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    start = code.index("async function answerRoleplay(")
+    end = code.index("async function waitForUploadResult", start)
+    section = code[start:end]
+    # The learner's role is picked from the page, each line is gated on the
+    # page recorder, and the segment is stopped on its own ring.
+    assert "chooseRolePlayRole" in section
+    assert ".record-seat" in section
+    assert "waitRolePlayRecording" in section
+    assert "rolePlayRecorderState" in section
+    assert ".list-item-review.active .pause-circle-player" in section
+    assert "__ucaDubbingStream" in section
+    assert "/api/speech" in section
+    # The page recorder stops the consumed stream's tracks after each take, so
+    # every line must get a fresh MediaStream.
+    assert "freshStream" in section
+    assert "createMediaStreamDestination" in section
+    assert '"partial"' in section
+    assert "未自动完成" in section
+    assert "roleplay-setup" in code
+    # The mic icon and the per-line ring are SVGs: click() does not exist on
+    # SVGElement, so virtualClick has to dispatch a real click event.
+    click_start = code.index("function virtualClick(")
+    click_end = code.index("function writeText(", click_start)
+    click_section = code[click_start:click_end]
+    assert 'typeof element.click !== "function"' in click_section
+    assert 'new MouseEvent("click"' in click_section

@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "welearn",
   "name": "WE Learn",
-  "version": "0.2.7",
+  "version": "0.3.1",
   "type": "module",
   "description": "WE Learn 随行课堂适配：目录自动进入任务；经典课件按答案数据回填，AI 课件用模型回填选择、判断、填空、问答与匹配；听力用 faster-whisper 转写，口语用 KokoClone 合成，连线题用虚拟鼠标。",
   "author": "llmFWL",
@@ -92,6 +92,13 @@
           "min": 100,
           "max": 5000,
           "step": 100
+        },
+        {
+          "key": "fill_direct",
+          "type": "boolean",
+          "label": "填空答案不完整时仍直接填写",
+          "default": false,
+          "help": "默认关闭：模型返回的答案数量与空数不一致、或含空值时，跳过该组以免错位；勾选后按顺序尽量填写（可能错位）。"
         },
         {
           "key": "answer_timeout",
@@ -206,3 +213,4 @@
     }
   ]
 }
+

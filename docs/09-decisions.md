@@ -58,7 +58,7 @@
 - 能力用点分字符串 ID；插件在 manifest 声明 `provides`，运行时 `api.provide`；模块声明 `requires`。
 - 框架启动时解析依赖；缺失能力的包标记不可用，不阻塞其他包。
 - 同一能力多提供者时，用 `capabilities.<id>` 设置绑定；未指定时自动选择第一个可用提供者。
-- 核心能力 `web.bridge`、`android.adb` 由框架提供，不需要插件。
+- 核心能力 `web.bridge` 由框架提供，不需要插件。
 - v1 不解析能力版本约束，只保留 `version` 元数据。
 
 **后果**：
@@ -113,7 +113,7 @@
 
 ## ADR-006：Android 使用 adb CLI + uiautomator，OCR 兜底
 
-**状态**：accepted
+**状态**：removed（ADB/Android 功能已暂时移除，保留 ADR 作为历史记录）
 
 **背景**：`uiautomator dump` 能提供较精确的文字与坐标；同时需要截图 + OCR 兜底。
 

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import shutil
 import subprocess
@@ -16,8 +18,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .chromium import find_chromium
-from .paths import app_root
+from .chromium import bundled_chromium_dirs, find_chromium
+
+logger = logging.getLogger(__name__)
+
+# Records which extension version a browser profile has already been told
+# about, so the cached service worker is dropped exactly once per update.
+EXTENSION_STAMP = ".llmfwl-extension-version"
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,27 +111,7 @@ def find_browsers(
     # A bundled/downloaded Chromium is tried first: it is the most reliable
     # backend for --load-extension and does not depend on the user installing
     # Chrome/Edge.
-    candidates: list[Path] = []
-    configured = str(env.get("FREEOCS_CHROMIUM_DIR", "") or "").strip()
-    if configured:
-        candidates.append(Path(configured))
-    candidates.extend(extra_dirs or [])
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidates.append(Path(meipass) / "tools" / "chromium")
-        candidates.append(Path(meipass) / "chromium")
-    candidates.extend(
-        [
-            Path(sys.executable).resolve().parent / "tools" / "chromium",
-            Path(sys.executable).resolve().parent / "chromium",
-            app_root() / "tools" / "chromium",
-            app_root() / "_internal" / "chromium",
-            app_root() / "chromium",
-            Path.cwd() / "tools" / "chromium",
-            Path.cwd() / "chromium",
-        ]
-    )
-    for directory in candidates:
+    for directory in bundled_chromium_dirs(extra_dirs=extra_dirs, environ=env):
         executable = find_chromium(directory)
         if executable is not None:
             add("Chromium (bundled)", str(executable))
@@ -198,6 +185,55 @@ def _launch_healthy(process: subprocess.Popen, wait_seconds: float = 1.0) -> boo
     return poll() in (None, 0)
 
 
+def extension_version(extension_dir: Path) -> str:
+    """Read ``version`` from a deployed extension manifest ("" when unknown)."""
+    try:
+        data = json.loads((Path(extension_dir) / "manifest.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("version", "") or "").strip()
+
+
+def refresh_extension_cache(profile_dir: Path, extension_dir: Path) -> dict[str, object]:
+    """Drop Chromium's cached service-worker script after an extension update.
+
+    Chromium keeps the unpacked extension's worker script under
+    ``<profile>/Default/Service Worker`` and keeps reusing it after a browser
+    restart, so an updated ``background.js`` would silently keep running the old
+    code until the extension is reloaded by hand (observed: the media handler
+    added in 0.2.2 never ran, and every page-side fetch reported "本地服务请求失败").
+
+    Renaming the directory is atomic on Windows: it fails while the browser
+    still holds the files, which is exactly when we must not touch the profile.
+    """
+    version = extension_version(extension_dir)
+    profile = Path(profile_dir)
+    stamp = profile / EXTENSION_STAMP
+    try:
+        recorded = stamp.read_text(encoding="utf-8").strip()
+    except OSError:
+        recorded = ""
+    if not version or recorded == version:
+        return {"version": version, "purged": False, "running": False}
+    cache = profile / "Default" / "Service Worker"
+    purged = False
+    if cache.exists():
+        stale = cache.with_name(f"Service Worker.stale-{int(time.time())}")
+        try:
+            cache.rename(stale)
+            purged = True
+        except OSError:
+            return {"version": version, "purged": False, "running": True}
+        shutil.rmtree(stale, ignore_errors=True)
+    try:
+        stamp.write_text(version, encoding="utf-8")
+    except OSError:
+        pass
+    return {"version": version, "purged": purged, "running": False}
+
+
 def launch_supported_website(
     site_id: str,
     *,
@@ -241,6 +277,13 @@ def launch_supported_website(
             if stem not in {"chrome", "chromium"}:
                 browser_profile = profile.parent / stem
         browser_profile.mkdir(parents=True, exist_ok=True)
+        refresh = refresh_extension_cache(browser_profile, extension)
+        if refresh["running"]:
+            # The application start-up path already warned; repeating it on every
+            # "open website" click would be noise.
+            logger.debug("扩展 %s 的缓存仍被 %s 占用", refresh["version"], browser_profile.name)
+        elif refresh["purged"]:
+            logger.info("扩展已更新到 %s，已清理旧版 Service Worker 缓存", refresh["version"])
         is_chromium = "Chromium" in browser.name or "chrome" in Path(
             browser.executable
         ).name.lower()
@@ -264,6 +307,18 @@ def launch_supported_website(
             command = [
                 browser.executable,
                 *extra,
+                # The automation plays synthesized speech into the page's own
+                # recorder (role-play / dubbing).  Without this switch Chromium
+                # keeps the page's AudioContext suspended for lack of a trusted
+                # user gesture, so every recording is scored as silence.
+                "--autoplay-policy=no-user-gesture-required",
+                # The target page is often not the visible tab while a run is
+                # in progress.  Chromium throttles timers there to ~1/second
+                # (and to ~1/minute after five minutes), which stretched every
+                # wait in the page agent by an order of magnitude.
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
                 f"--user-data-dir={browser_profile}",
                 f"--load-extension={extension}",
                 "--no-first-run",

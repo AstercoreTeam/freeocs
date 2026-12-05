@@ -310,7 +310,6 @@ class PackageManager:
         *,
         http_base_url: str = "",
         web: Any = None,
-        adb: Any = None,
     ) -> None:
         self.paths = paths
         self.settings = settings
@@ -318,7 +317,6 @@ class PackageManager:
         self.registry = registry
         self.http_base_url = http_base_url
         self.web = web
-        self.adb = adb
         self._lock = threading.RLock()
         self.packages: dict[str, Package] = {}
         self._modules: list[Package] = []
@@ -536,7 +534,6 @@ class PackageManager:
             ),
             core_settings=CoreSettings(self.settings.core_get),
             web=self.web,
-            adb=self.adb,
             capabilities=self.registry,
             events=self.events,
             provide=lambda capability, provider: self._provide(package, capability, provider),

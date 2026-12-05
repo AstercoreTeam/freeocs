@@ -266,21 +266,6 @@ CORE_SECTIONS: list[dict[str, Any]] = [
             field("agent_enabled", "启用页面 Agent", "boolean", True),
         ],
     },
-    {
-        "id": "android",
-        "title": "手机自动化",
-        "description": "ADB 设备与控件树读取。",
-        "group": "core",
-        "order": 40,
-        "fields": [
-            field("adb_path", "adb 路径", "text", "", placeholder="留空使用 PATH"),
-            field("device_serial", "设备序列号", "text", "", placeholder="留空自动选择唯一设备"),
-            field("click_jitter", "点击随机偏移（像素）", "integer", 2, min=0, max=20, step=1),
-            field("dump_timeout", "dump 超时（秒）", "number", 15, min=3, max=60, step=1),
-            field("screenshot_timeout", "截图超时（秒）", "number", 20, min=5, max=120, step=1),
-            field("ocr_fallback", "OCR 兜底", "boolean", True),
-        ],
-    },
 ]
 
 
@@ -598,10 +583,6 @@ class SettingsStore:
             "bridge": {
                 "port": self.core_get("bridge", "port", 8765),
                 "auto_start": self.core_get("bridge", "auto_start", True),
-            },
-            "android": {
-                "adb_path": self.core_get("android", "adb_path", ""),
-                "device_serial": self.core_get("android", "device_serial", ""),
             },
             "ui": {
                 "theme": self.core_get("ui", "theme", "light"),

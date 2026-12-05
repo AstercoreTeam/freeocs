@@ -20,7 +20,7 @@ def test_defaults_and_sections(tmp_path: Path) -> None:
     assert store.section_values("llm")["provider_mode"] == "cloud"
     ids = [section["id"] for section in store.schema()]
     assert ids[:5] == ["legal", "ui", "llm", "usage", "bridge"]
-    assert "android" in ids
+    assert "android" not in ids
     assert store.core_get("usage", "price_per_million") == 0.0
     assert store.core_get("usage", "cache_hit_price_per_million") == 0.0
     assert store.core_get("usage", "cache_miss_price_per_million") == 0.0

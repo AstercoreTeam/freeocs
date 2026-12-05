@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gc
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -21,8 +22,29 @@ import sys
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.error import URLError
 
 from freeocs.sdk import AudioResult, PackageContext, ProviderError
+
+from .vocos_compat import ensure_scipy_signal
+
+logger = logging.getLogger("freeocs.tts_kokoclone")
+
+# Vocos vocoder weights: KokoClone synthesizes a mel spectrogram and Vocos turns
+# it back into audio.  Without them `kanade_tokenizer.load_vocoder` downloads
+# from huggingface.co on the first synthesis, which fails on offline machines.
+VOCOS_REPO = "charactr/vocos-mel-24khz"
+VOCOS_FILES = ("config.yaml", "pytorch_model.bin")
+HF_ENDPOINTS = ("https://huggingface.co", "https://hf-mirror.com", "https://hf-mirror.net")
+
+
+def _hf_endpoints() -> tuple[str, ...]:
+    """HF endpoints to try, honouring an explicit ``HF_ENDPOINT``."""
+    configured = os.environ.get("HF_ENDPOINT", "").strip()
+    if configured:
+        return (configured,)
+    return HF_ENDPOINTS
+
 
 
 class KokoCloneTTS:
@@ -79,7 +101,7 @@ class KokoCloneTTS:
         zh = (
             root / "kokoclone" / "model" / "kokoro-v1.1-zh.onnx",
             root / "kokoclone" / "voice" / "voices-v1.1-zh.bin",
-            root / "kokoclone" / "model" / "config.json",
+            root / "kokoclone" / "model" / "config-v1.1-zh.json",
         )
         legacy = (
             root / "kokoro" / "kokoro.onnx",
@@ -95,9 +117,23 @@ class KokoCloneTTS:
                 return model, voices, vocab if vocab.is_file() else Path()
         return None
 
-    def _models_root(self) -> Path | None:
-        # api.data_dir is the package data dir (<data>/package-data/<id>); the
-        # model downloader writes to the global <data>/models.
+    @staticmethod
+    def _has_vocab(path: Path) -> bool:
+        """True when *path* is a Kokoro config that actually carries a vocab."""
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and "vocab" in data
+
+    def _model_roots(self) -> list[Path]:
+        """Candidate model roots, most specific first.
+
+        ``api.data_dir`` is the package data dir (<data>/package-data/<id>); the
+        model downloader writes to the global <data>/models.  Packaged builds
+        keep their models next to the executable (``models/``), and an editable
+        checkout keeps them in ``<repo>/models``.
+        """
         package_data = Path(self.api.data_dir)
         global_data = package_data.parent.parent
         candidates: list[Path] = [global_data / "models", package_data / "models"]
@@ -109,15 +145,27 @@ class KokoCloneTTS:
         entry = Path(sys.argv[0]).resolve() if sys.argv else None
         if entry is not None and entry.name != "main.py" and not getattr(sys, "frozen", False):
             entry = None
+        if entry is not None:
+            candidates.append(entry.parent / "models")
+        executable = Path(sys.executable).resolve()
         candidates.extend(
-            [
-                entry.parent / "models" if entry else None,
-                Path(sys.executable).resolve().parent / "models",
-                Path(sys.executable).resolve().parent / "_internal" / "models",
-            ]
+            [executable.parent / "models", executable.parent / "_internal" / "models"]
         )
-        candidates = [item for item in candidates if item is not None]
+        roots: list[Path] = []
+        seen: set[Path] = set()
         for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            roots.append(resolved)
+        return roots
+
+    def _models_root(self) -> Path | None:
+        for candidate in self._model_roots():
             if (
                 self._kokoro_files(candidate) is not None
                 and (candidate / "kanade" / "config.yaml").is_file()
@@ -126,32 +174,55 @@ class KokoCloneTTS:
                 return candidate
         return None
 
-    def _apply_local_model_defaults(self, settings: dict[str, Any]) -> None:
+    def _vocoder_root(self) -> Path | None:
+        """Locate a bundled Vocos vocoder directory (``<models>/vocoder``)."""
+        for candidate in self._model_roots():
+            directory = candidate / "vocoder"
+            if all((directory / name).is_file() for name in VOCOS_FILES):
+                return directory
+        return None
+
+    def _apply_local_model_defaults(
+        self, settings: dict[str, Any], language: str | None = None
+    ) -> None:
         # External mode deliberately uses the selected external project.
         if settings.get("engine") == "external":
             return
+        lang = str(language or settings.get("language") or "en").strip().lower() or "en"
         root = self._models_root()
-        if root is None:
-            return
-        kokoro = self._kokoro_files(root, str(settings.get("language") or "en"))
-        defaults: dict[str, Path] = {
-            "kanade_config": root / "kanade" / "config.yaml",
-            "kanade_weights": root / "kanade" / "model.safetensors",
-        }
-        if kokoro is not None:
-            defaults["kokoro_model"] = kokoro[0]
-            defaults["voices_file"] = kokoro[1]
-            if kokoro[2].is_file():
-                defaults["vocab_config"] = kokoro[2]
-        for key, path in defaults.items():
-            if not settings[key] and path.is_file():
-                settings[key] = str(path)
-        vocoder = root / "vocoder"
-        if not settings["vocoder_dir"] and (vocoder / "config.yaml").is_file():
-            settings["vocoder_dir"] = str(vocoder)
-        torch_home = root / "torch"
-        if (torch_home / "hub" / "checkpoints" / "wavlm_base_plus.pth").is_file():
-            settings["torch_home"] = str(torch_home)
+        if root is not None:
+            kokoro = self._kokoro_files(root, lang)
+            defaults: dict[str, Path] = {
+                "kanade_config": root / "kanade" / "config.yaml",
+                "kanade_weights": root / "kanade" / "model.safetensors",
+            }
+            if kokoro is not None:
+                defaults["kokoro_model"] = kokoro[0]
+                defaults["voices_file"] = kokoro[1]
+                # Only a real vocab table is usable; model/config.json in the
+                # Kokoro export carries no `vocab` key and would make
+                # kokoro_onnx raise KeyError('vocab').
+                if kokoro[2].is_file() and self._has_vocab(kokoro[2]):
+                    defaults["vocab_config"] = kokoro[2]
+            for key, path in defaults.items():
+                if not settings[key] and path.is_file():
+                    settings[key] = str(path)
+        # WavLM (Kanade's SSL features) may live in another root too; without
+        # it torchaudio downloads ~360 MB from download.pytorch.org at runtime,
+        # which fails on offline machines.
+        if not settings["torch_home"]:
+            for candidate in self._model_roots():
+                torch_root = candidate / "torch"
+                if (torch_root / "hub" / "checkpoints" / "wavlm_base_plus.pth").is_file():
+                    settings["torch_home"] = str(torch_root)
+                    break
+        # The vocoder may live in a different root than Kokoro/Kanade (for
+        # example the dev checkout ships <repo>/models while downloads go to
+        # <data>/models), so look it up independently.
+        if not settings["vocoder_dir"]:
+            vocoder = self._vocoder_root()
+            if vocoder is not None:
+                settings["vocoder_dir"] = str(vocoder)
 
     def _ensure_wav(self, reference: Path) -> Path:
         """KokoClone's loaders only understand wav/flac; convert webm/m4a first."""
@@ -202,7 +273,9 @@ class KokoCloneTTS:
         if not text:
             raise ProviderError("TTS 文本为空", provider="tts_kokoclone")
         settings = self._settings()
-        self._apply_local_model_defaults(settings)
+        # Defaults follow the requested language so a Chinese sentence is read
+        # by the Chinese Kokoro model even when the stored language is "en".
+        self._apply_local_model_defaults(settings, language)
         if settings["engine"] != "external":
             model_path = Path(str(settings["kokoro_model"] or ""))
             if not model_path.is_file():
@@ -367,6 +440,119 @@ class KokoCloneTTS:
             request_path.unlink(missing_ok=True)
             output_path.unlink(missing_ok=True)
 
+    # -- vocoder -----------------------------------------------------------
+    @staticmethod
+    def _complete_vocoder(directory: Path) -> bool:
+        return all(
+            (directory / name).is_file() and (directory / name).stat().st_size > 0
+            for name in VOCOS_FILES
+        )
+
+    def _vocoder_cache_dir(self) -> Path:
+        return Path(self.api.data_dir) / "vocoder"
+
+    def _ensure_vocoder_cache(self) -> Path | None:
+        """Download Vocos weights into the package data dir, trying mirrors."""
+        cache = self._vocoder_cache_dir()
+        if self._complete_vocoder(cache):
+            return cache
+        try:
+            from huggingface_hub import hf_hub_download
+        except Exception as exc:  # noqa: BLE001 - optional dependency
+            logger.warning("无法导入 huggingface_hub，跳过声码器下载：%s", exc)
+            return None
+        for endpoint in _hf_endpoints():
+            try:
+                cache.mkdir(parents=True, exist_ok=True)
+                for filename in VOCOS_FILES:
+                    hf_hub_download(
+                        repo_id=VOCOS_REPO,
+                        filename=filename,
+                        local_dir=str(cache),
+                        endpoint=endpoint,
+                        # Fail fast on an unreachable official endpoint so the
+                        # China mirrors are tried within a reasonable time.
+                        etag_timeout=5,
+                    )
+            except Exception as exc:  # noqa: BLE001 - try the next mirror
+                logger.warning("声码器下载失败（%s）：%s", endpoint, exc)
+                continue
+            if self._complete_vocoder(cache):
+                logger.info("声码器已从 %s 下载到 %s", endpoint, cache)
+                return cache
+        return None
+
+    @staticmethod
+    def _vocoder_from_dir(directory: Path):
+        """Load a local Vocos checkpoint (config.yaml + pytorch_model.bin)."""
+        ensure_scipy_signal()
+        import torch
+        from vocos import Vocos
+        from vocos.feature_extractors import EncodecFeatures
+
+        directory = Path(directory)
+        model = Vocos.from_hparams(str(directory / "config.yaml"))
+        state = torch.load(
+            directory / "pytorch_model.bin",
+            map_location="cpu",
+            weights_only=True,
+        )
+        if isinstance(model.feature_extractor, EncodecFeatures):
+            state.update(
+                {
+                    "feature_extractor.encodec." + key: value
+                    for key, value in model.feature_extractor.encodec.state_dict().items()
+                }
+            )
+        model.load_state_dict(state)
+        return model
+
+    @staticmethod
+    def _load_vocoder_from_hub(name: str = "vocos"):
+        ensure_scipy_signal()
+        try:
+            from kanade_tokenizer import load_vocoder
+
+            return load_vocoder(name)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001 - network / missing weights
+            raise ProviderError(
+                "缺少语音合成声码器（Vocos）。请把 charactr/vocos-mel-24khz 的 "
+                "config.yaml 和 pytorch_model.bin 放到 models/vocoder/，"
+                "或检查网络与镜像后重试。",
+                provider="tts_kokoclone",
+            ) from exc
+
+    def _load_vocoder(self, settings: dict[str, Any], name: str = "vocos"):
+        """Return the vocoder, preferring local weights over a Hub download.
+
+        Order: explicitly selected directory → bundled ``models/vocoder`` →
+        downloaded cache → huggingface_hub (which may use the network).
+        """
+        requested = str(name or "vocos").strip() or "vocos"
+        if requested == "vocos":
+            directory = (
+                Path(settings["vocoder_dir"]).expanduser()
+                if settings["vocoder_dir"]
+                else None
+            )
+            if directory is None or not (directory / "config.yaml").is_file():
+                directory = self._ensure_vocoder_cache()
+            if directory is not None and self._complete_vocoder(directory):
+                return self._vocoder_from_dir(directory)
+        return self._load_vocoder_from_hub(requested)
+
+    def _prepare_jieba_cache(self) -> None:
+        """Keep jieba's dictionary cache out of the program/working directory."""
+        try:
+            import jieba
+
+            cache_dir = Path(self.api.data_dir) / "jieba"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            jieba.dt.tmp_dir = str(cache_dir)
+            jieba.dt.cache_file = str(cache_dir / "jieba.cache")
+        except Exception:  # noqa: BLE001 - cache location is best-effort
+            pass
+
     def _synthesize_internal(
         self,
         text: str,
@@ -398,7 +584,7 @@ class KokoCloneTTS:
             )
             if self._cloner is None or self._cloner_key != key:
                 import torch
-                from kanade_tokenizer import KanadeModel, load_vocoder
+                from kanade_tokenizer import KanadeModel
 
                 from .kokoclone_core.cloner import KokoClone
 
@@ -413,28 +599,11 @@ class KokoCloneTTS:
                     .to(cloner.device)
                     .eval()
                 )
-                if settings["vocoder_dir"]:
-                    from vocos import Vocos
-                    from vocos.feature_extractors import EncodecFeatures
-
-                    vocoder_dir = Path(settings["vocoder_dir"])
-                    model = Vocos.from_hparams(str(vocoder_dir / "config.yaml"))
-                    state = torch.load(
-                        vocoder_dir / "pytorch_model.bin",
-                        map_location="cpu",
-                        weights_only=True,
-                    )
-                    if isinstance(model.feature_extractor, EncodecFeatures):
-                        state.update(
-                            {
-                                "feature_extractor.encodec." + key: value
-                                for key, value in model.feature_extractor.encodec.state_dict().items()
-                            }
-                        )
-                    model.load_state_dict(state)
-                    cloner.vocoder = model.eval().to(cloner.device)
-                else:
-                    cloner.vocoder = load_vocoder(cloner.kanade.config.vocoder_name).to(cloner.device)
+                cloner.vocoder = (
+                    self._load_vocoder(settings, cloner.kanade.config.vocoder_name)
+                    .eval()
+                    .to(cloner.device)
+                )
                 cloner.sample_rate = cloner.kanade.config.sample_rate
                 cloner.kokoro_cache = {}
 
@@ -446,11 +615,16 @@ class KokoCloneTTS:
                     return str(Path(settings["project_dir"] or ".") / folder / filename)
 
                 cloner._ensure_file = ensure_model
-                if settings["vocab_config"]:
-                    cloner._get_vocab_config = lambda _lang: settings["vocab_config"]
+                # Always answer the vocab lookup ourselves: KokoClone's default
+                # resolves model/config-v1.1-zh.json relative to the cwd and then
+                # downloads it from the Hub, which fails on offline installs.
+                vocab_config = str(settings["vocab_config"] or "")
+                cloner._get_vocab_config = lambda _lang: vocab_config
                 self._cloner = cloner
                 self._cloner_key = key
             cloner = self._cloner
+            if lang in {"zh", "ja"}:
+                self._prepare_jieba_cache()
             cloner.generate(text, lang, str(reference), str(output_path))
             if not output_path.is_file() or output_path.stat().st_size <= 44:
                 raise ProviderError("KokoClone 内置合成未生成有效 WAV", provider="tts_kokoclone")
@@ -466,7 +640,16 @@ class KokoCloneTTS:
             return AudioResult(data=data, mime="audio/wav", ext="wav")
         except ProviderError:
             raise
+        except URLError as exc:
+            logger.exception("KokoClone 缺少 WavLM 权重（语言 %s）", lang)
+            raise ProviderError(
+                "语音合成缺少 WavLM 权重（wavlm_base_plus.pth，约 360 MB），"
+                "且无法从 download.pytorch.org 下载。请把它放到 "
+                "models/torch/hub/checkpoints/ 后重试。",
+                provider="tts_kokoclone",
+            ) from exc
         except Exception as exc:  # noqa: BLE001
+            logger.exception("KokoClone 内置合成失败（语言 %s）", lang)
             raise ProviderError(f"KokoClone 内置合成失败：{exc}", provider="tts_kokoclone") from exc
         finally:
             output_path.unlink(missing_ok=True)

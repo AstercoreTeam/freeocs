@@ -83,6 +83,30 @@
       : field.default;
   }
 
+  const STAT_LABELS = {
+    completed_sets: "已完成",
+    answered: "已作答",
+    errors: "错误",
+    skipped: "已跳过",
+    courses: "课程",
+    tasks: "任务",
+    videos: "视频",
+  };
+
+  function statLabel(key) {
+    return STAT_LABELS[key] || key;
+  }
+
+  function markDirty(dirty) {
+    const btn = $("#btn-save");
+    const hint = $("#save-hint");
+    if (btn) btn.textContent = dirty ? "保存设置 *" : "保存设置";
+    if (dirty && hint) {
+      hint.textContent = "有未保存的修改";
+      hint.style.color = "var(--warning)";
+    }
+  }
+
   function renderField(field) {
     const key = String(field.key || "");
     if (!key) return "";
@@ -90,13 +114,17 @@
     const help = field.help ? `<p class="form-help">${escapeHtml(field.help)}</p>` : "";
     if (field.type === "boolean") {
       const checked = fieldValue(field) === true ? "checked" : "";
+      const id = `f-${escapeHtml(key)}`;
       return `
-        <div class="console-field">
-          <label class="console-field-inline">
-            <input type="checkbox" data-key="${escapeHtml(key)}" data-type="boolean" ${checked} />
-            <span>${label}</span>
+        <div class="console-switch-row">
+          <div class="console-switch-text">
+            <label for="${id}">${label}</label>
+            ${help}
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="${id}" data-key="${escapeHtml(key)}" data-type="boolean" ${checked} />
+            <span></span>
           </label>
-          ${help}
         </div>`;
     }
     if (field.type === "select") {
@@ -148,12 +176,22 @@
     }
     $("#console-section-title").textContent = section.description || section.title || "专属设置";
     const fields = Array.isArray(section.fields) ? section.fields : [];
-    root.innerHTML = fields.length
-      ? fields.map(renderField).join("")
-      : '<p class="muted">该模块没有专属设置。</p>';
+    if (!fields.length) {
+      root.innerHTML = '<p class="muted">该模块没有专属设置。</p>';
+      return;
+    }
+    const booleans = fields.filter((f) => f.type === "boolean");
+    const others = fields.filter((f) => f.type !== "boolean");
+    const othersHtml = others.length > 3
+      ? `<details class="console-advanced"><summary>参数与高级设置（${others.length} 项）</summary><div class="console-num-grid">${others.map(renderField).join("")}</div></details>`
+      : (others.length ? `<div class="console-num-grid">${others.map(renderField).join("")}</div>` : "");
+    root.innerHTML = `${booleans.map(renderField).join("")}${othersHtml}`;
     root.querySelectorAll("[data-key]").forEach((element) => {
       if (element.dataset.type === "boolean" && element.dataset.key === "auto_submit") {
         element.addEventListener("change", () => void saveSettings(true));
+      } else {
+        element.addEventListener("input", () => markDirty(true));
+        element.addEventListener("change", () => markDirty(true));
       }
     });
   }
@@ -182,15 +220,16 @@
       const values = collectValues();
       const result = await call("save_settings", state.sectionId, values);
       state.values = values;
+      markDirty(false);
       hint.textContent = result.needs_restart
         ? "已保存；这项修改需要重启应用后生效。"
         : auto
           ? "已自动保存。"
           : "设置已保存。";
-      hint.style.color = "#15803d";
+      hint.style.color = "var(--success)";
     } catch (error) {
       hint.textContent = error.message || "保存失败";
-      hint.style.color = "#dc2626";
+      hint.style.color = "var(--danger)";
     }
   }
 
@@ -199,16 +238,19 @@
     const entries = Object.entries(stats);
     $("#console-stats").innerHTML = entries.length
       ? entries
-          .map(([key, value]) => `<span>${escapeHtml(key)} <b>${escapeHtml(value)}</b></span>`)
+          .map(([key, value]) => `<span>${escapeHtml(statLabel(key))} <b>${escapeHtml(value)}</b></span>`)
           .join("")
       : '<span class="muted">暂无统计</span>';
   }
 
   function renderLogs() {
     const onlyModule = $("#only-module").checked;
-    const events = onlyModule
-      ? state.events.filter((event) => event.package === moduleId)
-      : state.events.slice();
+    const query = (($("#log-search") && $("#log-search").value) || "").trim().toLowerCase();
+    const events = state.events.filter((event) => {
+      if (onlyModule && event.package !== moduleId) return false;
+      if (!query) return true;
+      return String(event.message || "").toLowerCase().includes(query);
+    });
     const list = $("#log-list");
     if (!events.length) {
       list.innerHTML = '<li class="console-empty">暂无日志</li>';
@@ -217,7 +259,8 @@
     const rows = events.slice(-300).map((event) => {
       const time = String(event.ts || "").replace("T", " ").slice(11, 19);
       const level = String(event.level || "info");
-      return `<li class="console-log-row ${escapeHtml(level)}">
+      const raw = `[${time}] [${levelText(level)}] ${event.message || ""}`;
+      return `<li class="console-log-row ${escapeHtml(level)}" data-copy="${escapeHtml(raw)}" title="点击复制">
         <span class="console-log-time">${escapeHtml(time)}</span>
         <span class="console-log-level">${escapeHtml(levelText(level))}</span>
         <span class="console-log-message">${escapeHtml(event.message || "")}</span>
@@ -225,6 +268,15 @@
     });
     list.innerHTML = rows.join("");
     list.scrollTop = list.scrollHeight;
+    list.querySelectorAll("[data-copy]").forEach((row) => {
+      row.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(row.dataset.copy || "");
+          $("#save-hint").textContent = "已复制日志到剪贴板。";
+          $("#save-hint").style.color = "var(--success)";
+        } catch (_) { /* ignore */ }
+      });
+    });
   }
 
   async function pollEvents() {
@@ -307,6 +359,29 @@
     });
     $("#btn-save").addEventListener("click", () => void saveSettings(false));
     $("#only-module").addEventListener("change", renderLogs);
+    const launchBtn = $("#btn-launch");
+    if (launchBtn) {
+      launchBtn.addEventListener("click", async () => {
+        launchBtn.disabled = true;
+        try {
+          const res = await call("launch_supported_website", moduleId);
+          $("#console-message").textContent = `已在 ${res.browser || "浏览器"} 打开 ${res.site || moduleId}`;
+        } catch (error) {
+          $("#console-message").textContent = error.message || "无法打开网页";
+        } finally {
+          launchBtn.disabled = false;
+        }
+      });
+    }
+    const logSearch = $("#log-search");
+    if (logSearch) logSearch.addEventListener("input", renderLogs);
+    const clearBtn = $("#btn-clear-logs");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        state.events = [];
+        renderLogs();
+      });
+    }
   }
 
   async function boot() {

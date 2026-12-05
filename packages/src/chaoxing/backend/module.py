@@ -222,7 +222,7 @@ def parse_ocr_question(
 
     keys = [str(key).upper() for key in (letters or []) if str(key).strip()]
     if options and keys and len(options) == len(keys):
-        for option, key in zip(options, keys):
+        for option, key in zip(options, keys, strict=False):
             option["key"] = key
     if options and not keys:
         # 没有 DOM 选项字母时按顺序补 A/B/C...

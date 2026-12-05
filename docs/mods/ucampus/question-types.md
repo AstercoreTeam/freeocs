@@ -24,7 +24,7 @@
 | 口语上传 | `input[type=file]` + Speaking task / 录音上传 | 生成 TTS 音频写入上传框，停在提交前 | ✅ 依赖 TTS |
 | 讨论区 | “全部评论” + 编辑器 | 填入回答，不点发布 | ⚠️ 需手动发布 |
 | 朗读评分/dubbing | `.button-record` / `.record-icon`；单词朗读页可能是 `.dialog-follow-question-wrapper > .question-reply-content` | 逐句 TTS → 模拟麦克风 → 录音并读分，停在提交前 | ✅ 依赖 TTS |
-| 角色扮演/roleplay | `Start role-play` | 合成整段回答 → 模拟麦克风录制；均分 <75 停止 | ✅ 依赖 TTS |
+| 角色扮演/roleplay | `.question-role-play`；Step 1 `.role-list .role`，Step 2 `.role-reply` + `.record-seat svg` | 自动选角色；逐句按 `.list-item-review.active` 同步配音，每句用独立麦克风流，逐段读分，停在提交前 | ✅ 依赖 TTS |
 | Word bank/纯内容 | 无输入、无题目 | 无题内容页返回 content，自动切下一个 Tab | ✅ 源码 |
 | 自评表（Self-evaluation） | `.evaluation-slider-reply-component-wrapper_option` + 0–4 档 `span` | 每个维度点最高档，再走正常提交 | ✅ |
 | 仅 App 端题型 | 正文“该题型暂不支持pc端，请在app端查看”（如 AI dialogue） | 记“仅支持 App 端，已跳过”，不再当成无题目页空等 | ✅ |
@@ -120,3 +120,6 @@
 3. 听力/视频题依赖 ASR；打包版未内置 `faster-whisper`。
 4. 视频编解码不支持时只能跳过，不能真正“看完”。
 5. 排序自动拖拽已关闭，后续如果恢复，需要独立适配器与录制回放测试。
+6. role-play 的录音依赖页面自己的逐句录音器；浏览器必须带 `--autoplay-policy=no-user-gesture-required` 启动（启动器已内置），否则 `AudioContext` 处于 suspended，录到的全是静音、得分为 0。
+7. role-play 的录音器在每段结束时会把“麦克风流”的音轨 stop 掉，所以每一句都必须换一条新的 `MediaStream`（页面 Agent 已按句重建），共用一条流会导致第二句起录音启动超时。
+8. 页面把角色选中后，第 2 页偶尔是空白（对话数据没渲染）；此时 Agent 会记一条告警并跳过该题，不会中断整轮。

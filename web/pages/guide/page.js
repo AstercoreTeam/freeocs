@@ -27,7 +27,7 @@
       </figure>`;
   }
 
-  function renderGuide(root, data, bridge, devices) {
+  function renderGuide(root, data, bridge) {
     const browsers = data.browsers || [];
     const modules = data.modules || [];
     const chromiumPath = data.chromium_path || "";
@@ -69,7 +69,6 @@
 
       <div class="tabs mt-14" id="guide-tabs">
         <button class="tab active" data-tab="browser">浏览器扩展</button>
-        <button class="tab" data-tab="android">手机 ADB</button>
         <button class="tab" data-tab="llm">大模型</button>
         <button class="tab" data-tab="media">媒体能力</button>
         <button class="tab" data-tab="modules">模块使用</button>
@@ -137,7 +136,11 @@
           <h3 class="card-title">连接状态</h3>
           <dl class="kv mt-8">
             <dt>状态</dt><dd><span class="dot ${bridge.connected ? "ok" : "warn"}"></span> ${bridge.connected ? "扩展已连接" : "未检测到扩展"}</dd>
-            <dt>扩展版本</dt><dd>${UI.escapeHtml((bridge.info && bridge.info.version) || "—")}</dd>
+            <dt>扩展版本</dt><dd>${UI.escapeHtml((bridge.info && bridge.info.version) || "—")}${
+              bridge.stale
+                ? ` <span class="badge warning">应为 ${UI.escapeHtml(bridge.expected_version)}，请在 chrome://extensions 点“重新加载”</span>`
+                : ""
+            }</dd>
             <dt>浏览器</dt><dd>${UI.escapeHtml((bridge.info && bridge.info.browser) || "—")}</dd>
             <dt>本地服务</dt><dd class="mono">${UI.escapeHtml(bridge.server || data.server_url || "")}</dd>
             <dt>提示</dt><dd>如果修改了端口，请同时修改扩展设置页中的端口。</dd>
@@ -146,34 +149,6 @@
             <button class="btn btn-sm" id="guide-check-bridge">检测连接</button>
             <button class="btn btn-sm" id="guide-open-server">用浏览器打开本地服务</button>
           </div>
-        </div>
-      </div>
-
-      <div class="tab-panel" data-panel="android">
-        <div class="card">
-          <h3 class="card-title">连接 Android 手机</h3>
-          ${steps([
-            { title: "开启开发者选项", text: "在手机“关于手机”中连续点击版本号，开启开发者选项。" },
-            { title: "开启 USB 调试", text: "在开发者选项中打开“USB 调试”，用数据线连接电脑。" },
-            { title: "允许调试授权", text: "手机上弹出“允许 USB 调试吗？”时选择允许。" },
-            { title: "刷新设备", text: "点击下方“刷新设备”，应看到设备序列号与 device 状态。" },
-            { title: "无线调试（可选）", text: "Android 11+ 可使用配对码；在终端执行以下命令。", code: "adb pair <ip:port>\nadb connect <ip:port>" },
-          ])}
-          <div class="form-actions">
-            <button class="btn btn-primary btn-sm" id="guide-refresh-adb">刷新设备</button>
-            <button class="btn btn-sm" data-go="settings">打开设置</button>
-          </div>
-        </div>
-        <div class="card mt-14">
-          <h3 class="card-title">设备列表</h3>
-          ${devices && devices.length ? `<div class="simple-list">${devices.map((device) => `
-            <div class="list-row">
-              <div class="list-main">
-                <div class="list-title mono">${UI.escapeHtml(device.serial)}</div>
-                <div class="list-sub">${UI.escapeHtml(device.raw || "")}</div>
-              </div>
-              <span class="badge ${device.state === "device" ? "success" : "danger"}">${UI.escapeHtml(device.state)}</span>
-            </div>`).join("")}</div>` : UI.empty("尚未检测到设备。连接手机后点击“刷新设备”。", "□")}
         </div>
       </div>
 
@@ -233,7 +208,7 @@
         <div class="card mt-14">
           <h3 class="card-title">通用流程</h3>
           ${steps([
-            { title: "连接目标", text: "网页模块需要浏览器扩展已连接并登录目标网站；手机模块需要 ADB 设备已授权。" },
+            { title: "连接目标", text: "网页模块需要浏览器扩展已连接并登录目标网站。" },
             { title: "打开模块", text: "在“应用与插件”中点击“打开”，检查能力状态。" },
             { title: "开始", text: "点击“开始”，观察状态与日志。" },
             { title: "手动提交", text: "默认在提交/交卷/发布页面停止；可在 U校园面板开启自动提交。" },
@@ -337,28 +312,17 @@
     root.querySelector("#guide-open-server").addEventListener("click", () => {
       App.openExternal(data.server_url).catch((error) => UI.toast(error.message, "error"));
     });
-    root.querySelector("#guide-refresh-adb").addEventListener("click", async () => {
-      try {
-        const result = await API.must("refresh_android_devices");
-        UI.toast(`检测到 ${(result.devices || []).length} 台设备`, "success");
-        await refresh();
-      } catch (error) {
-        UI.toast(error.message || "刷新设备失败", "error");
-      }
-    });
     root.querySelector("#guide-refresh").addEventListener("click", () => refresh());
 
     async function refresh() {
-      const [guideResult, bridgeResult, devicesResult] = await Promise.all([
+      const [guideResult, bridgeResult] = await Promise.all([
         API.must("get_guide_data"),
         API.must("get_bridge_status"),
-        API.call("refresh_android_devices"),
       ]);
       const newData = guideResult;
       const newBridge = bridgeResult.bridge || {};
-      const newDevices = (devicesResult && devicesResult.devices) || [];
       const activeTab = (root.querySelector("#guide-tabs .tab.active") || {}).dataset;
-      renderGuide(root, newData, newBridge, newDevices);
+      renderGuide(root, newData, newBridge);
       if (activeTab && activeTab.tab) {
         const tab = root.querySelector(`#guide-tabs .tab[data-tab="${activeTab.tab}"]`);
         if (tab) tab.click();
@@ -371,16 +335,15 @@
       const target = root.querySelector("#guide-root") || root;
       target.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在读取指南…</div>';
       try {
-        const [guideResult, bridgeResult, devicesResult, modulesResult] = await Promise.all([
+        const [guideResult, bridgeResult, modulesResult] = await Promise.all([
           API.must("get_guide_data"),
           API.must("get_bridge_status"),
-          API.call("refresh_android_devices"),
           API.call("list_modules"),
         ]);
         const data = Object.assign({}, guideResult, {
           modules: (modulesResult && modulesResult.modules) || [],
         });
-        renderGuide(target, data, bridgeResult.bridge || {}, (devicesResult && devicesResult.devices) || []);
+        renderGuide(target, data, bridgeResult.bridge || {});
       } catch (error) {
         target.innerHTML = `<div class="card">${UI.empty(error.message || "无法读取指南", "!")}</div>`;
       }

@@ -30,6 +30,11 @@ _CLIENT_HEADER = "X-FreeOCS-Client"
 _EXTENSION_CLIENT = "browser-bridge"
 
 
+def _extension_stale(info: dict[str, Any], expected: str) -> bool:
+    reported = str(info.get("version", "") or "").strip()
+    return bool(expected and reported and reported != expected)
+
+
 class LocalHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -62,6 +67,10 @@ class LocalServer:
         self.started_at = 0.0
         self.extension_last_seen = 0.0
         self.extension_info: dict[str, Any] = {}
+        # Version of the extension shipped in <data>/extension, filled in by the
+        # application after it deploys the files.  Used to spot a browser that is
+        # still running an older, cached worker.
+        self.extension_version = ""
 
     @property
     def port(self) -> int:
@@ -119,12 +128,16 @@ class LocalServer:
         return bool(self.extension_last_seen and time.time() - self.extension_last_seen < 60)
 
     def bridge_status(self) -> dict[str, Any]:
+        expected = self.extension_version
         if self.bridge is not None:
             status = self.bridge.status()
+            info = dict(status.get("extension") or {})
             return {
                 "connected": status["connected"],
                 "last_seen": status["last_seen"],
-                "info": dict(status.get("extension") or {}),
+                "info": info,
+                "expected_version": expected,
+                "stale": _extension_stale(info, expected),
                 "server": self.base_url,
                 "last_poll": status.get("last_poll", 0),
                 "pending": status.get("pending", 0),
@@ -133,8 +146,25 @@ class LocalServer:
             "connected": self.extension_connected(),
             "last_seen": self.extension_last_seen,
             "info": dict(self.extension_info),
+            "expected_version": expected,
+            "stale": _extension_stale(self.extension_info, expected),
             "server": self.base_url,
         }
+
+    def note_extension_version(self, reported: str) -> str:
+        """Warn once per registration when the browser runs an outdated worker."""
+        expected = self.extension_version
+        reported = str(reported or "").strip()
+        if not expected or not reported or reported == expected:
+            return ""
+        message = (
+            f"浏览器扩展版本过旧：正在运行 {reported}，应为 {expected}。"
+            "请在 chrome://extensions 点「重新加载」（重启浏览器无效），"
+            "否则页面内抓取音频等新功能不可用。"
+        )
+        logger.warning(message)
+        self.events.emit("", "log", "warn", message)
+        return message
 
     def module_request(self, module_id: str, method: str, payload: dict[str, Any]) -> Any:
         if self.modules is None:
@@ -290,6 +320,25 @@ class _Handler(BaseHTTPRequestHandler):
     def _is_extension(self) -> bool:
         return self.headers.get(_CLIENT_HEADER, "") == _EXTENSION_CLIENT
 
+    def _note_polled_version(self) -> None:
+        """Track the worker version from long-poll headers.
+
+        Registering only happens when the service worker starts, so after an
+        application restart the version would otherwise stay unknown until the
+        browser is restarted; the poll header keeps it accurate.
+        """
+        reported = self.headers.get("X-FreeOCS-Extension-Version", "").strip()
+        if not reported:
+            return
+        app = self.server.app
+        if str(app.extension_info.get("version", "") or "") == reported:
+            return
+        app.extension_info["version"] = reported
+        app.extension_last_seen = time.time()
+        app.note_extension_version(reported)
+        if app.bridge is not None:
+            app.bridge.note_version(reported)
+
     # -- methods -----------------------------------------------------------
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -385,6 +434,7 @@ class _Handler(BaseHTTPRequestHandler):
                 timeout = float((query.get("timeout") or ["25"])[0])
             except (TypeError, ValueError):
                 timeout = 25.0
+            self._note_polled_version()
             task = self.server.app.bridge.poll(timeout) if self.server.app.bridge else {}
             return self._json(task)
         return self._error(404, "not found")
@@ -404,6 +454,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "version": body.get("version", ""),
                 "extension_id": body.get("extension_id", ""),
             }
+            app.note_extension_version(str(body.get("version", "") or ""))
             if app.bridge is not None:
                 app.bridge.register(body)
             return self._json({"ok": True, "server_version": __version__, "poll_timeout": 25})

@@ -238,17 +238,20 @@ def _download_chromium(args: argparse.Namespace) -> int:
 
 
 def _show_fatal(message: str) -> None:
-    """Best-effort desktop error dialog before exiting."""
-    try:
-        import tkinter as tk
-        from tkinter import messagebox
+    """Best-effort desktop error dialog before exiting.
 
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror("llmFWL 启动失败", message)
-        root.destroy()
-    except Exception:
-        print(f"llmFWL 启动失败：{message}", file=sys.stderr)
+    Uses the Win32 message box instead of tkinter so packaged builds can drop
+    the whole Tcl/Tk runtime (~7 MB) — it is the only tkinter user in the app.
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, str(message), "llmFWL 启动失败", 0x10)
+            return
+        except Exception:  # noqa: BLE001 - fall back to stderr
+            pass
+    print(f"llmFWL 启动失败：{message}", file=sys.stderr)
 
 
 if __name__ == "__main__":

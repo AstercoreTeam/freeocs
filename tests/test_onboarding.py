@@ -108,7 +108,7 @@ def test_onboarding_marks_installed_models_and_chromium(
     write_model_file(root, "kokoclone/voice/voices-v1.0.bin")
     write_model_file(root, "kokoclone/model/kokoro-v1.1-zh.onnx")
     write_model_file(root, "kokoclone/voice/voices-v1.1-zh.bin")
-    write_model_file(root, "kokoclone/model/config.json")
+    write_model_file(root, "kokoclone/model/config-v1.1-zh.json")
     app.chromium.installed = lambda: Path("C:/chromium/chrome.exe")  # type: ignore[method-assign]
 
     result = api.get_onboarding()

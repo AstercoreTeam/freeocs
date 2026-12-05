@@ -29,8 +29,24 @@ dependencies = [
 asr = ["faster-whisper>=1.2,<2", "av>=15,<16", "imageio-ffmpeg>=0.4"]
 ocr = ["rapidocr-onnxruntime>=1.4", "pillow>=10"]
 tts = ["pyttsx3>=2.90,<3", "edge-tts>=6.1"]
+# Local KokoClone/Kokoro speech synthesis (tts_kokoclone package).
+# `misaki[zh]` brings pypinyin/ordered-set/cn2an/jieba for Chinese phonemes;
+# without them only English synthesis works.
+kokoclone = [
+  "torch>=2.2",
+  "torchaudio>=2.2",
+  "kokoro-onnx>=0.4",
+  "kanade-tokenizer>=0.1",
+  "vocos>=0.1",
+  "misaki[zh]>=0.9",
+  "phonemizer>=3",
+  "espeakng-loader>=0.2",
+  "safetensors>=0.4",
+  "soundfile>=0.12",
+  "huggingface-hub>=0.23",
+]
 dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6", "pyinstaller>=6.6", "playwright>=1.48"]
-all = ["llmFWL[asr,ocr,tts]"]
+all = ["llmFWL[asr,ocr,tts,kokoclone]"]
 packaging = ["pyinstaller>=6.6"]
 
 [tool.setuptools.packages.find]

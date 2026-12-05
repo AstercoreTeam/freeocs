@@ -40,13 +40,13 @@ llmFWL v1 要交付一个能在 Linux 桌面上直接运行的 pywebview 应用�
         │                       │                       │
 ┌───────▼────────┐     ┌────────▼─────────┐     ┌───────▼──────────────┐
 │ packages       │     │ Local HTTP Server│     │ transports           │
-│ plugin/module  │     │ 127.0.0.1:8765   │     │  adb.py / browser_bridge.py  │
+│ plugin/module  │     │ 127.0.0.1:8765   │     │      browser_bridge.py      │
 │ (Python zip)   │     │ 扩展中继/页面Agent│     │                      │
 └───────┬────────┘     └────────┬─────────┘     └───────┬──────────────┘
         │                       │                       │
         ▼                       ▼                       ▼
-  llm.chat / asr / ocr / tts   浏览器扩展 <──> 目标网页    Android 设备
-  answer.choice                 （Chrome/Edge/Firefox）    （adb）
+  llm.chat / asr / ocr / tts   浏览器扩展 <──> 目标网页
+  answer.choice                 （Chrome/Edge/Firefox）
 ```
 
 ### 3.1 为什么是 pywebview + 本地 HTTP
@@ -68,7 +68,6 @@ v1 的 API 面很小（十几条路由），`http.server.ThreadingHTTPServer` �
 | 模块工作线程 | 每个运行中的模块一个 | 模块自行管理停止事件；所有阻塞调用必须可超时 |
 | 本地 HTTP 服务线程 | 扩展长轮询、页面 Agent API、静态资源 | 每请求一个线程；不直接操作 Tk/GTK |
 | 能力调用线程 | LLM、ASR、TTS、OCR 的同步 HTTP/本地推理 | 在模块线程内同步调用；httpx 设置超时 |
-| ADB 子进程 | `adb` 命令 | `subprocess.run(timeout=...)`；输出解码容错 |
 | 浏览器扩展 | 独立进程 | 只通过 HTTP 长轮询/消息与本地服务通信 |
 
 约束：
@@ -100,7 +99,6 @@ llmFWL/
 │   ├── security.py             # Origin/来源校验、路径校验
 │   ├── logging_setup.py
 │   ├── transports/
-│   │   ├── adb.py              # AdbManager/AdbDevice
 │   │   └── browser_bridge.py           # 扩展队列、长轮询、页面 Agent 注册
 │   └── ui/
 │       └── pages.py            # 页面注册表（供前端导航）
@@ -149,7 +147,6 @@ llmFWL/
     ├── test_capabilities.py
     ├── test_settings.py
     ├── test_browser_bridge.py
-    ├── test_adb_parsers.py
     ├── fixtures/
     └── modules/                # 模块解析/提示词单测
 ```
@@ -197,7 +194,7 @@ llmFWL/
   → 默认到达提交页时停止，等待人工核对
 ```
 
-智慧树模块依赖浏览器扩展和已登录的智慧树网页，不再使用 Android/ADB。Android ADB 文档仅描述框架保留的通用传输能力。
+智慧树模块依赖浏览器扩展和已登录的智慧树网页。
 
 ### 6.3 设置
 
@@ -230,7 +227,7 @@ llmFWL/
 2. 初始化 `paths`：配置目录、数据目录、缓存目录、日志目录。
 3. 加载 `settings.json`；缺失字段补默认值；执行迁移。
 4. 初始化日志（文件 + 事件总线）。
-5. 构建 `CapabilityRegistry`，注册核心能力（`web.bridge`、`android.adb`）。
+5. 构建 `CapabilityRegistry`，注册核心能力（`web.bridge`）。
 6. `PackageManager` 扫描内置包与已安装包；按依赖顺序加载；记录失败原因。
 7. 构建 `ModuleHost`，实例化模块；不自动启动业务。
 8. 启动本地 HTTP 服务（默认 `127.0.0.1:8765`）；端口占用则报错并在 UI 给出修改入口。
@@ -243,7 +240,7 @@ llmFWL/
 
 1. 停止所有运行中的模块（发送 stop，等待有限时间）。
 2. 停止本地 HTTP 服务。
-3. 终止由框架启动的子进程（adb 不需要；TTS/OCR 子进程需清理）。
+3. 终止由框架启动的子进程（TTS/OCR 子进程需清理）。
 4. flush 日志与设置。
 5. 销毁窗口。
 
@@ -294,7 +291,6 @@ llmFWL/
 | 缺少依赖能力 | 包标记为“不可用”，列出缺失能力与安装建议 |
 | LLM 未配置/401 | 模块启动失败或运行中停止，错误写入事件与日志，不重试到刷爆额度 |
 | 浏览器未连接 | 网页模块显示“未连接”，开始按钮禁用；指南页给安装步骤 |
-| 手机未授权 | 显示 `adb devices` 输出与授权提示 |
 | ASR 模型缺失 | 返回可读错误；听力题标记“未识别”，不猜测答案 |
 | 题目无法识别 | 写入 `logs/unrecognized.log`，停止当前流程，不尝试提交 |
 | 本地端口占用 | 启动时明确报错，提供修改端口入口 |
@@ -315,7 +311,6 @@ llmFWL/
 | --- | --- | --- |
 | pywebview 后端 | GTK + WebKit2GTK 4.1 | WebView2 |
 | 系统依赖 | `python3-gi`、`gir1.2-webkit2-4.1`、`gir1.2-gtk-3.0` | WebView2 Runtime |
-| ADB | 系统 `adb` 或设置路径 | 随包携带 `tools/adb.exe`，或系统 PATH |
 | 本地 TTS | `pyttsx3` + espeak-ng | SAPI5 |
 | 打包 | tar.gz / AppImage（后续） | zip / 安装器（后续） |
 | 路径 | XDG | `%APPDATA%` / `%LOCALAPPDATA%` |

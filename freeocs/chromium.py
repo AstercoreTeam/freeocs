@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -117,6 +117,47 @@ def archive_url(mirror: str, revision: int, platform: str | None = None) -> str:
 
 def executable_relative(platform: str | None = None) -> str:
     return platform_spec(platform)[2]
+
+
+def bundled_chromium_dirs(
+    extra_dirs: Sequence[Path] | None = None,
+    environ: dict[str, str] | os._Environ[str] | None = None,
+) -> list[Path]:
+    """Return candidate directories for bundled/downloaded Chromium in priority order."""
+    from .paths import app_root
+
+    root = app_root()
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates: list[Path] = [
+        root / "chromium",
+        root / "tools" / "chromium",
+        root / "_internal" / "chromium",
+        root / "_internal" / "tools" / "chromium",
+        exe_dir / "chromium",
+        exe_dir / "tools" / "chromium",
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "chromium")
+        candidates.append(Path(meipass) / "tools" / "chromium")
+    candidates.extend(extra_dirs or [])
+    env = os.environ if environ is None else environ
+    configured = str(env.get("FREEOCS_CHROMIUM_DIR", "") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
+    candidates.extend([Path.cwd() / "chromium", Path.cwd() / "tools" / "chromium"])
+
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for item in candidates:
+        try:
+            resolved = item.resolve()
+        except OSError:
+            resolved = item
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(item)
+    return unique
 
 
 def find_chromium(directory: Path) -> Path | None:
@@ -624,4 +665,8 @@ class ChromiumDownloadManager:
             return dict(self._state)
 
     def installed(self) -> Path | None:
-        return find_chromium(self.target)
+        for directory in bundled_chromium_dirs(extra_dirs=[self.target]):
+            executable = find_chromium(directory)
+            if executable is not None:
+                return executable
+        return None

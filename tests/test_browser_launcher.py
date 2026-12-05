@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,10 +15,103 @@ from freeocs import browser_launcher
 from freeocs.browser_launcher import (
     BrowserInstall,
     BrowserLaunchError,
+    extension_version,
     find_browsers,
     launch_supported_website,
+    refresh_extension_cache,
     supported_websites,
 )
+
+
+def _make_extension(tmp_path: Path, version: str = "0.2.2") -> Path:
+    extension = tmp_path / "extension"
+    extension.mkdir(exist_ok=True)
+    (extension / "manifest.json").write_text(
+        json.dumps({"manifest_version": 3, "version": version}), encoding="utf-8"
+    )
+    return extension
+
+
+def _make_service_worker(profile: Path, *, version: str = "0.2.1") -> Path:
+    cache = profile / "Default" / "Service Worker" / "ScriptCache"
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "abcdef_0").write_text(f'VERSION = "{version}"', encoding="utf-8")
+    return cache.parent
+
+
+def test_extension_version_reads_manifest(tmp_path: Path) -> None:
+    extension = _make_extension(tmp_path, "0.2.2")
+
+    assert extension_version(extension) == "0.2.2"
+    assert extension_version(tmp_path / "missing") == ""
+
+
+def test_refresh_extension_cache_purges_stale_worker(tmp_path: Path) -> None:
+    extension = _make_extension(tmp_path, "0.2.2")
+    profile = tmp_path / "profile"
+    cache = _make_service_worker(profile)
+    (profile / browser_launcher.EXTENSION_STAMP).write_text("0.2.1", encoding="utf-8")
+
+    result = refresh_extension_cache(profile, extension)
+
+    assert result == {"version": "0.2.2", "purged": True, "running": False}
+    assert not cache.exists()
+    assert (profile / browser_launcher.EXTENSION_STAMP).read_text(encoding="utf-8") == "0.2.2"
+
+
+def test_refresh_extension_cache_skips_current_version(tmp_path: Path) -> None:
+    extension = _make_extension(tmp_path, "0.2.2")
+    profile = tmp_path / "profile"
+    cache = _make_service_worker(profile)
+    (profile / browser_launcher.EXTENSION_STAMP).write_text("0.2.2", encoding="utf-8")
+
+    result = refresh_extension_cache(profile, extension)
+
+    assert result == {"version": "0.2.2", "purged": False, "running": False}
+    assert cache.is_dir()
+
+
+def test_refresh_extension_cache_keeps_profile_when_browser_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extension = _make_extension(tmp_path, "0.2.2")
+    profile = tmp_path / "profile"
+    cache = _make_service_worker(profile)
+    (profile / browser_launcher.EXTENSION_STAMP).write_text("0.2.1", encoding="utf-8")
+
+    def locked(self, _target):
+        raise PermissionError(13, "in use", str(self))
+
+    monkeypatch.setattr(Path, "rename", locked)
+
+    result = refresh_extension_cache(profile, extension)
+
+    assert result == {"version": "0.2.2", "purged": False, "running": True}
+    assert cache.is_dir()
+    # The stamp stays behind so the next launch retries the cleanup.
+    assert (profile / browser_launcher.EXTENSION_STAMP).read_text(encoding="utf-8") == "0.2.1"
+
+
+def test_launch_refreshes_extension_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    extension = _make_extension(tmp_path, "0.2.2")
+    profile = tmp_path / "profile"
+    cache = _make_service_worker(profile)
+    (profile / browser_launcher.EXTENSION_STAMP).write_text("0.2.1", encoding="utf-8")
+    monkeypatch.setattr(
+        browser_launcher,
+        "find_browsers",
+        lambda **_kwargs: [BrowserInstall("Edge", "msedge.exe")],
+    )
+    monkeypatch.setattr(
+        browser_launcher.subprocess,
+        "Popen",
+        lambda _command: SimpleNamespace(pid=1),
+    )
+
+    launch_supported_website("ucampus", extension_dir=extension, profile_dir=profile)
+
+    assert not cache.exists()
+    assert (profile / browser_launcher.EXTENSION_STAMP).read_text(encoding="utf-8") == "0.2.2"
 
 
 def test_find_browsers_on_linux_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,6 +278,10 @@ def test_launch_uses_new_window_and_extension(tmp_path, monkeypatch: pytest.Monk
     assert commands == [
         [
             "msedge.exe",
+            "--autoplay-policy=no-user-gesture-required",
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
             f"--user-data-dir={profile.resolve()}",
             f"--load-extension={extension.resolve()}",
             "--no-first-run",
@@ -228,6 +327,7 @@ def test_launch_thorium_uses_own_profile_and_crashpad_flags(
     assert f"--user-data-dir={(tmp_path / 'thorium').resolve()}" in command
     assert "--disable-breakpad" in command
     assert "--disable-crash-reporter" in command
+    assert "--autoplay-policy=no-user-gesture-required" in command
     assert f"--load-extension={extension.resolve()}" in command
 
 

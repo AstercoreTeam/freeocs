@@ -49,6 +49,15 @@ class BrowserBridge:
             return {}
         return task
 
+    def note_version(self, version: str) -> None:
+        """Remember the worker version reported by long-poll headers."""
+        version = str(version or "").strip()
+        if not version:
+            return
+        with self._lock:
+            if self._extension_info.get("version") != version:
+                self._extension_info = {**self._extension_info, "version": version}
+
     def complete(self, payload: dict[str, Any]) -> bool:
         task_id = str(payload.get("id", ""))
         if not task_id:
