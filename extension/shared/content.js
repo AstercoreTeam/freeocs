@@ -99,6 +99,9 @@
           resolve(false);
         }, Number(timeout) || 5000);
       }),
+    // Debug-only: read shadow DOM / structured page state. Guarded by the
+    // local server (X-FreeOCS-Debug header) and disabled for page scripts.
+    eval: (code) => (0, eval)(String(code || "")),
     getPageInfo: () => pageInfo(),
   };
 

@@ -520,6 +520,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(400, "缺少 method")
             if not isinstance(args, list):
                 return self._error(400, "args 必须是数组")
+            if method == "eval" and self.headers.get("X-FreeOCS-Debug", "") != "1":
+                # Arbitrary page JS is only for local debugging; the header is
+                # deliberately absent from Access-Control-Allow-Headers so web
+                # pages cannot bypass the preflight.
+                return self._error(403, "eval 需要 X-FreeOCS-Debug: 1", "FORBIDDEN")
             try:
                 result = self.server.app.bridge.call(method, *args, timeout=15)
             except BridgeError as exc:
