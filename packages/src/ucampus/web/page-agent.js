@@ -4108,7 +4108,15 @@
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
     const context = new AudioContextClass();
     await resumeAudioContext(context);
-    const speechText = learnerLines.map((line) => line.text).join(" ");
+    const speechText = learnerLines.map((line) => line.text).join(" ").trim();
+    // 页面在「选角色」阶段还没有真正的台词，解析很容易抓到面包屑/教程标题。
+    if (!speechText || /新标准大学英语|视听说教程|Directions:|Step\s*\d/i.test(speechText) ||
+      speechText.length < 3) {
+      throw new Error(
+        `没有解析到角色台词（拿到的是“${speechText.slice(0, 60)}”）；` +
+        "这个角色扮演页可能要先播放示范对话才显示你要读的句子"
+      );
+    }
     updateRunLog(
       `角色扮演：合成文本 ${speechText.length} 字符：${speechText.slice(0, 80)}`,
       "info"
