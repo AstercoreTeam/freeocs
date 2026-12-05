@@ -43,6 +43,30 @@ logger = logging.getLogger("freeocs.app")
 os.environ.setdefault("COMPLUS_LoadFromRemoteSources", "1")
 
 
+def _window_icon(web_dir: Path) -> str | None:
+    """Return the window icon path only when the GTK backend can decode it.
+
+    pywebview's GTK backend calls ``set_icon_from_file`` unguarded, so a
+    malformed ``favicon.ico`` aborts startup before the window appears.
+    """
+    icon = web_dir / "favicon.ico"
+    if not icon.is_file():
+        return None
+    if not sys.platform.startswith("linux"):
+        return str(icon)
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
+        GdkPixbuf.Pixbuf.new_from_file(str(icon))
+    except Exception:
+        logger.warning("窗口图标无法加载，已跳过：%s", icon)
+        return None
+    return str(icon)
+
+
 class Application:
     def __init__(
         self,
@@ -228,9 +252,7 @@ class Application:
                 "debug": self.dev,
                 "private_mode": False,
                 "storage_path": str(storage),
-                "icon": str(web_dir / "favicon.ico")
-                if (web_dir / "favicon.ico").is_file()
-                else None,
+                "icon": _window_icon(web_dir),
             }
             # pywebview may try Qt first even when only GTK/WebKit2 is installed.
             # Force the Linux backend so the window actually opens.
