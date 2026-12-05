@@ -4108,6 +4108,11 @@
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
     const context = new AudioContextClass();
     await resumeAudioContext(context);
+    const speechText = learnerLines.map((line) => line.text).join(" ");
+    updateRunLog(
+      `角色扮演：合成文本 ${speechText.length} 字符：${speechText.slice(0, 80)}`,
+      "info"
+    );
     updateRunLog("角色扮演：正在合成语音（首次加载 TTS 模型可能较慢）…", "info");
     const buffers = [];
     for (const line of learnerLines) {
