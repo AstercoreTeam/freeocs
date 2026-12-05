@@ -4238,14 +4238,14 @@
           virtualClick(roleCard);
         }
         let step2 = false;
-        for (let attempt = 0; attempt < 8; attempt += 1) {
+        for (let attempt = 0; attempt < 25; attempt += 1) {
           await wait(400);
-          if (doc.querySelector(".role-reply .record-seat") ||
-            /Step\s*2|Start role-play/i.test(doc.body?.innerText || "")) {
+          if (doc.querySelector(".role-reply") ||
+            doc.querySelector(".role-reply .record-seat")) {
             step2 = true;
             break;
           }
-          if (!reactClick(roleCard) && !reactClick(roleTarget)) {
+          if (attempt % 3 === 0 && !reactClick(roleCard) && !reactClick(roleTarget)) {
             virtualClick(roleCard);
           }
         }
@@ -4458,6 +4458,7 @@
     let nextIndex = 0;
     let stopping = false;
     let timeoutRetries = 0;
+    let lastPlayedRowIndex = -1;
     const deadline = Date.now() + 300000;
     while (nextIndex < buffers.length && Date.now() < deadline && automationRunning) {
       if (dismissRecordTimeout()) {
@@ -4512,7 +4513,10 @@
         return (dash - offset) / dash;
       })();
       const recordingStarted = ringProgress !== null && ringProgress > 0.01;
-      if (isMine && recordingStarted && !stopping) {
+      const rowIndex = row
+        ? [...doc.querySelectorAll(".list-item-review")].indexOf(row)
+        : -1;
+      if (isMine && recordingStarted && !stopping && rowIndex !== lastPlayedRowIndex) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
         // 录音计时已在走；再等提示音放完再出声。
         updateRunLog(
@@ -4549,6 +4553,7 @@
           if (!stillMine && !recordingIndicator()) break;
           await wait(400);
         }
+        lastPlayedRowIndex = rowIndex;
         nextIndex += 1;
         stopping = false;
         await wait(500);
