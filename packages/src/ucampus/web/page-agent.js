@@ -4114,8 +4114,10 @@
         role = (roleCard.innerText || "").trim().split(/\s+/)[0];
         // 和录音按钮一样，React 的处理挂在卡片内部的 label/svg 上。
         const roleTarget = roleCard.querySelector("label") || roleCard;
-        if (!reactClick(roleTarget) && !reactClick(roleCard)) {
-          virtualClick(roleTarget);
+        // 选中角色的是 .role 卡片本身的 onClick；label 的 handler 只做 radio
+        // 外观切换，先调用卡片本身。
+        if (!reactClick(roleCard) && !reactClick(roleTarget)) {
+          virtualClick(roleCard);
         }
         let step2 = false;
         for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -4125,8 +4127,8 @@
             step2 = true;
             break;
           }
-          if (!reactClick(roleTarget) && !reactClick(roleCard)) {
-            virtualClick(roleTarget);
+          if (!reactClick(roleCard) && !reactClick(roleTarget)) {
+            virtualClick(roleCard);
           }
         }
         if (!step2) {
