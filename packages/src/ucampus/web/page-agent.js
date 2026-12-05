@@ -4488,7 +4488,7 @@
         if (!(dash > 0) || !Number.isFinite(offset)) return null;
         return (dash - offset) / dash;
       })();
-      const recordingStarted = ringProgress !== null && ringProgress > 0.001;
+      const recordingStarted = ringProgress !== null && ringProgress > 0.01;
       if (isMine && recordingStarted && !stopping) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
         // 录音计时已在走；再等提示音放完再出声。
