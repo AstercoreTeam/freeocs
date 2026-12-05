@@ -3910,8 +3910,8 @@
   }
 
   function dubbingScore(item) {
-    const root = item.item;
-    if (!root) return null;
+    // 整段朗读没有逐条容器，分数直接渲染在页面上（.score_layout / 详情）。
+    const root = item.item || document;
     // Word-reading pages put the real score in .sentence-result-score-detail;
     // .score-wrapper itself may stay empty even after successful scoring.
     const detail = root.querySelector(".sentence-result-score-detail");
