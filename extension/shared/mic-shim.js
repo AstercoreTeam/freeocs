@@ -34,10 +34,17 @@
     const context = ensureContext();
     if (!context) return null;
     try {
-      state.destination = context.createMediaStreamDestination();
-      globalThis.__ucaVirtualDest = state.destination;
-      globalThis.__ucaDubbingStream = state.destination.stream;
-      return state.destination.stream;
+      const destination = context.createMediaStreamDestination();
+      state.destination = destination;
+      globalThis.__ucaVirtualDest = destination;
+      globalThis.__ucaDubbingStream = destination.stream;
+      // 页面每句可能多次请求麦克风，实际录的不一定是最新那条；
+      // 保留所有音轨，页面 agent 会同时往每条里灌声音。
+      const list = globalThis.__ucaVirtualDests || [];
+      list.push(destination);
+      while (list.length > 8) list.shift();
+      globalThis.__ucaVirtualDests = list;
+      return destination.stream;
     } catch (error) {
       return null;
     }

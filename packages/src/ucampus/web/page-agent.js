@@ -4522,11 +4522,17 @@
 
     const playLine = (buffer) => {
       try {
-        const sink = pageWindow.__ucaVirtualDest || destination;
+        const sinks = [
+          ...(pageWindow.__ucaVirtualDests || []),
+          pageWindow.__ucaVirtualDest,
+          destination,
+        ].filter((item, index, list) => item && list.indexOf(item) === index);
         try { pageWindow.__ucaVirtualContext?.resume?.(); } catch (error) { /* ignore */ }
         const node = context.createBufferSource();
         node.buffer = buffer;
-        node.connect(sink);
+        for (const sink of sinks) {
+          try { node.connect(sink); } catch (error) { /* ignore */ }
+        }
         // 同时从扬声器放出来：如果页面没使用注入的流（而是真实麦克风），
         // 声音也能被麦克风采到。
         try { node.connect(context.destination); } catch (error) { /* ignore */ }
