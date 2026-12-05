@@ -4161,7 +4161,7 @@
     // the item is genuinely idle.
     const before = dubbingRecordState(item);
     if (!(before.started && before.progress !== null && before.progress > 0.02)) {
-      virtualClick(item.button);
+      if (!reactClick(item.button)) virtualClick(item.button);
     }
     // Wait until the page's recorder ring is actually running; a fixed delay
     // is not reliable because the first start of a page is much slower than
@@ -4171,7 +4171,7 @@
       // state; click once to stop it, then give the page's 15s start-timeout
       // time to release the lock before the caller retries.
       if (dubbingRecordState(item).started) {
-        virtualClick(item.button);
+        if (!reactClick(item.button)) virtualClick(item.button);
         await wait(900);
       }
       updateRunLog(`第 ${item.index + 1} 句录音未启动，本次跳过`, "warn");
@@ -4194,7 +4194,7 @@
     }
     const state = dubbingRecordState(item);
     if (state.started && (state.progress === null || state.progress < 0.98)) {
-      virtualClick(item.button);
+      if (!reactClick(item.button)) virtualClick(item.button);
     }
     await wait(2500);
     try { source.stop(); } catch (_) {}
