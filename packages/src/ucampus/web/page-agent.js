@@ -4283,6 +4283,28 @@
     const rowRole = (row) =>
       (row?.querySelector(".role-text-wrapper .role")?.innerText || "").trim();
 
+    const findPauseControl = (row) => {
+      const scopes = [];
+      if (row) scopes.push(row);
+      const box = doc.querySelector(".role-reply .control-box");
+      if (box) scopes.push(box);
+      for (const scope of scopes) {
+        for (const element of scope.querySelectorAll("*")) {
+          if (!visible(element)) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width < 4 || rect.height < 4) continue;
+          const label = [
+            element.getAttribute("title") || "",
+            element.getAttribute("aria-label") || "",
+            element.getAttribute("alt") || "",
+            typeof element.className === "string" ? element.className : "",
+          ].join(" ");
+          if (/pause|暂停/i.test(label)) return element;
+        }
+      }
+      return null;
+    };
+
     const playLine = (buffer) => {
       try {
         const node = context.createBufferSource();
@@ -4316,13 +4338,19 @@
           `角色扮演：播放第 ${nextIndex + 1}/${buffers.length} 句`,
           "info"
         );
+        const pause = findPauseControl(row);
         stopping = true;
         await wait(buffers[nextIndex].duration * 1000 + 250);
-        // 注意：这里不能再点麦克风，再点会结束整个录音会话；
-        // 说完后页面会自己继续播下一句。
+        // 再点麦克风会结束整个录音；本句结束要点句子旁边虚线框里的暂停标志。
+        if (pause && pause.isConnected) {
+          updateRunLog("角色扮演：点击暂停结束本句", "info");
+          if (!reactClick(pause)) virtualClick(pause);
+        } else {
+          updateRunLog("角色扮演：没找到暂停按钮，等待页面自动继续", "warn");
+        }
         nextIndex += 1;
         stopping = false;
-        await wait(600);
+        await wait(800);
         continue;
       }
       await wait(200);
