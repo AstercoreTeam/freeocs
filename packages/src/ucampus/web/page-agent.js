@@ -2131,7 +2131,16 @@
         .map((letter) => controls.meanings.find((item) => item.label === letter))
         .filter(Boolean);
       if (desired.length !== controls.meanings.length) {
-        throw new Error(`模型返回 ${desired.length} 个答案，页面有 ${controls.meanings.length} 项。`);
+        // 模型偶尔少给/多给一项；匹配题只做展示、由用户手动拖拽，
+        // 没必要因为数量不一致就中止整轮自动化。
+        updateRunLog(
+          `模型返回 ${desired.length} 个答案，页面有 ${controls.meanings.length} 项，` +
+          "按已有答案显示（请手动核对拖拽）",
+          "warn"
+        );
+        if (!desired.length) {
+          throw new Error("模型没有返回可用的匹配答案。");
+        }
       }
       const sequence = desired.map((item) => item.label).join(" → ");
       const pairs = desired.map((item, index) => {
