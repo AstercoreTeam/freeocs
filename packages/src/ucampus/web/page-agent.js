@@ -4588,6 +4588,20 @@
         // 录完不会自动结束：点句子旁边出现的暂停标志（svg.pause-circle-player）。
         const indicator = recordingIndicator();
         const ended = indicator ? nativeClick(indicator) : false;
+        // 实测暂停点击有时不生效（录音环还在转），多点几次直到录音环消失。
+        let pauseRetries = 0;
+        for (let retry = 0; retry < 5 && automationRunning; retry += 1) {
+          await wait(1500);
+          const still = recordingIndicator();
+          if (!still) break;
+          const rowNow = activeRow();
+          if (rowNow && rowRole(rowNow).toLowerCase() !== role.toLowerCase()) break;
+          pauseRetries += 1;
+          nativeClick(still);
+        }
+        if (pauseRetries) {
+          updateRunLog(`角色扮演：暂停按钮重试 ${pauseRetries} 次`, "warn");
+        }
         updateRunLog(
           ended ? "角色扮演：点击暂停结束本句" : "角色扮演：没找到暂停按钮",
           ended ? "info" : "warn"
