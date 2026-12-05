@@ -4216,13 +4216,24 @@
 
   async function answerRoleplay(controls) {
     let doc = controls.doc;
-    // pageDocuments() 里可能有同内容的隐藏副本；真正显示在页面上的是顶层文档，
-    // 点副本不会改变可见 UI，所以优先用顶层 document。
-    try {
-      if (document.querySelector(".question-role-play")) doc = document;
-    } catch (error) {
-      // Ignore.
+    // pageDocuments() 可能先命中同内容的隐藏副本（iframe），点它不会改变可见 UI。
+    // 顶层文档的题目是异步渲染的，这里最多等 10 秒让顶层就绪后再切换。
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        if (document.querySelector(".question-role-play")) {
+          doc = document;
+          break;
+        }
+      } catch (error) {
+        break;
+      }
+      await wait(500);
     }
+    updateRunLog(
+      `角色扮演：使用${doc === document ? "顶层文档" : "子文档"}，角色卡片 ` +
+      `${doc.querySelectorAll(".role-list .role").length} 个`,
+      "info"
+    );
     const text = doc.body?.innerText || "";
     const cardElements = [...doc.querySelectorAll(".role-list .role")]
       .filter((element) => visible(element) && (element.innerText || "").trim());
@@ -4269,7 +4280,11 @@
           }
         }
         if (!step2) {
-          throw new Error("角色选择后没有进入录音步骤（角色卡片点不动，或页面停在选角页）");
+          const replyNow = Boolean(doc.querySelector(".role-reply"));
+          throw new Error(
+            `角色选择后没有进入录音步骤（卡片 ${cardElements.length} 个，` +
+            `role-reply=${replyNow}，页面=${doc.querySelectorAll(".record-seat").length} 个录音控件）`
+          );
         }
         updateRunLog(`角色扮演：已选择 ${role}，进入录音步骤`, "info");
         await wait(500);
