@@ -4318,15 +4318,15 @@
         );
         stopping = true;
         await wait(buffers[nextIndex].duration * 1000 + 250);
-        clickMic();
+        // 注意：这里不能再点麦克风，再点会结束整个录音会话；
+        // 说完后页面会自己继续播下一句。
         nextIndex += 1;
         stopping = false;
-        await wait(900);
+        await wait(600);
         continue;
       }
       await wait(200);
     }
-    if (recorderRunning()) clickMic();
     await wait(3000);
     try { await context.close(); } catch (error) { /* ignore */ }
     pageWindow.__ucaDubbingStream = null;
