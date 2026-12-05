@@ -1313,8 +1313,11 @@
   }
 
   function scoopFields(doc) {
-    return [...doc.querySelectorAll(".fe-scoop input")]
-      .filter((element) => !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+    return [...doc.querySelectorAll(
+      ".fe-scoop input, .comp-abs-input input, .scoop-input input"
+    )].filter((element) =>
+      !element.closest("#uca-panel, #freeocs-ucampus-panel")
+    );
   }
 
   function paragraphMatchControls(doc) {
@@ -1818,7 +1821,11 @@
         if (!blankCount) {
           return { type: "dubbing", items, doc };
         }
-        updateRunLog("检测到填空输入框，按填空处理（忽略同页的录音控件）", "info");
+        const now = Date.now();
+        if (now - (answerControls.__blankNoteAt || 0) > 15000) {
+          answerControls.__blankNoteAt = now;
+          updateRunLog("检测到填空输入框，先按填空处理", "info");
+        }
       }
 
       const sortable = doc.querySelector(".sortable-list-wrapper");
