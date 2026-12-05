@@ -4024,14 +4024,17 @@
   async function answerRoleplay(controls) {
     const doc = controls.doc;
     const text = doc.body?.innerText || "";
+    const cardElements = [...doc.querySelectorAll(".role-list .role")]
+      .filter((element) => visible(element) && (element.innerText || "").trim());
+    const roleCards = cardElements.map((element) =>
+      (element.innerText || "").trim().split(/\s+/)[0]
+    ).filter(Boolean);
     const chosenMatch = /Choose a role\s*[：:]\s*([A-Za-z]+)/i.exec(text);
     let role = chosenMatch ? chosenMatch[1] : "";
     if (!role) {
       // 新版角色扮演是「Step 1. Choose a role」的卡片：Mark / Kate / Janet。
       // 没有预设角色时默认选最后一个（通常是学习者要扮演的一方）。
-      const cards = [...doc.querySelectorAll(".role-list .role")]
-        .filter((element) => visible(element) && (element.innerText || "").trim());
-      const roleCard = cards.length ? cards[cards.length - 1] : null;
+      const roleCard = cardElements.length ? cardElements[cardElements.length - 1] : null;
       if (roleCard) {
         role = (roleCard.innerText || "").trim().split(/\s+/)[0];
         // 和录音按钮一样，React 的处理挂在卡片内部的 label/svg 上。
@@ -4069,14 +4072,32 @@
       await wait(1800);
     }
 
-    const lines = text.split(/\n+/).map((item) => item.trim()).filter(Boolean);
-    const scoreIndex = lines.lastIndexOf("Score");
+    const lines = text.split(/\n+/)
+      .map((item) => item.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    // 角色名从页面角色卡/台词里动态取（Mark / Kate / Janet …），不再写死
+    // Janet/Porter；每行形如 "Mark You know, it sounds crazy …"，续行并入
+    // 当前角色。
+    const roleNames = [...new Set([
+      ...roleCards,
+      role,
+    ].map((name) => String(name || "").trim()).filter(Boolean))];
+    const scoreIndex = Math.max(0, lines.lastIndexOf("Score"));
     const dialogue = [];
-    for (let index = scoreIndex + 1; index < lines.length - 1; index += 1) {
-      if (!/^(Janet|Porter)$/i.test(lines[index])) continue;
-      const next = lines[index + 1];
-      if (!next || /^(Janet|Porter)$/i.test(next)) continue;
-      dialogue.push({ role: lines[index], text: next });
+    let currentRole = "";
+    for (let index = scoreIndex; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (/^Score$/i.test(line)) continue;
+      const matched = roleNames.find((name) =>
+        line === name || line.toLowerCase().startsWith(name.toLowerCase() + " ")
+      );
+      if (matched) {
+        currentRole = matched;
+        const rest = line.slice(matched.length).trim();
+        if (rest) dialogue.push({ role: matched, text: rest });
+        continue;
+      }
+      if (currentRole && line) dialogue.push({ role: currentRole, text: line });
     }
     const learnerLines = dialogue.filter((item) =>
       item.role.toLowerCase() === role.toLowerCase()
@@ -4152,11 +4173,28 @@
         doc.querySelector(".ucomp-recorder");
       return node ? String(node.className || "") : "";
     };
-    virtualClick(micTarget());
-    await wait(900);
-    for (let attempt = 0; attempt < 4 && /disabled/.test(recorderState()); attempt += 1) {
-      virtualClick(micTarget());
-      await wait(600);
+    const pressMic = async () => {
+      const hosts = [...doc.querySelectorAll(
+        ".role-reply .record-seat, .role-reply .button-record"
+      )].filter((element) => element.getBoundingClientRect().width > 3);
+      for (const host of hosts) {
+        const targets = [
+          host.querySelector("svg path, svg use, svg *"),
+          host.querySelector("svg"),
+          host,
+        ].filter(Boolean);
+        for (const target of targets) {
+          virtualClick(target);
+          await wait(300);
+          if (!/disabled/.test(recorderState())) return true;
+        }
+      }
+      return false;
+    };
+    await pressMic();
+    for (let attempt = 0; attempt < 3 && /disabled/.test(recorderState()); attempt += 1) {
+      await pressMic();
+      await wait(500);
     }
     if (/disabled/.test(recorderState())) {
       // 录音没真正开始就不要播 TTS、也不要等完整时长，直接失败并说明原因。
@@ -4169,7 +4207,7 @@
     source.start();
     updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
     await wait(total * 1000 + 1800);
-    virtualClick(micTarget());
+    await pressMic();
     await wait(2000);
     try { source.stop(); } catch (_) {}
     await context.close();
