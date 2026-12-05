@@ -3824,11 +3824,40 @@
     return clicked;
   }
 
+  function dialogFollowReference(item) {
+    // 口语对话补全（dialog-follow）：题目数据挂在 React fiber 的 props 上，
+    // rule.text 给出该角色的完整整句（已含要填的部分）。只念可见文字会缺词，
+    // 语音评分里的准确度/完整度就上不去。
+    try {
+      const root = item.root ||
+        item.item?.closest?.(".dialog-follow-question-wrapper") ||
+        item.button?.closest?.(".role-wrapper")?.closest?.(".dialog-follow-question-wrapper");
+      if (!root) return "";
+      const input = root.querySelector(".comp-abs-input input");
+      if (!input) return "";
+      const key = Object.keys(input).find((name) => name.startsWith("__reactFiber$"));
+      let fiber = key ? input[key] : null;
+      for (let depth = 0; fiber && depth < 24; depth += 1, fiber = fiber.return) {
+        const props = fiber.memoizedProps;
+        if (!props || props.type !== "dialog-follow" || !props.rule) continue;
+        const lines = (props.rule.text || [])
+          .flat()
+          .map((line) => String(line || "").replace(/<[^>]+>/g, "").trim())
+          .filter(Boolean);
+        if (lines.length) return lines.sort((left, right) => right.length - left.length)[0];
+      }
+    } catch (error) {
+      // Fall back to the visible text.
+    }
+    return "";
+  }
+
   async function recordDubbingItem(item) {
+    const speech = item.speechText || item.text;
     let blob = null;
     for (let attempt = 0; attempt < 3 && !blob; attempt += 1) {
       try {
-        blob = await request("/api/speech", { text: item.text }, "blob");
+        blob = await request("/api/speech", { text: speech }, "blob");
       } catch (error) {
         if (attempt >= 2) throw error;
         updateRunLog(`第 ${item.index + 1} 句语音合成失败，重试：${error.message}`, "warn");
@@ -3877,7 +3906,7 @@
       return 0;
     }
     await wait(250);
-    updateRunLog(`开始录制第 ${item.index + 1} 句：${item.text.slice(0, 60)}`, "info");
+    updateRunLog(`开始录制第 ${item.index + 1} 句：${speech.slice(0, 60)}`, "info");
     source.start();
     // The page recorder stops itself at recordTime; only click stop while the
     // ring is still running, otherwise the click would start a new recording.
@@ -3931,6 +3960,13 @@
       return true;
     }
     updateRunLog(`准备朗读 ${pending.length} 句（语音合成 → 模拟麦克风）`, "info");
+    for (const item of pending) {
+      const reference = dialogFollowReference(item);
+      if (reference && reference !== item.text) {
+        item.speechText = reference;
+        updateRunLog(`第 ${item.index + 1} 句按题目原文朗读：${reference.slice(0, 60)}`, "info");
+      }
+    }
     const scores = [];
     for (const item of pending) {
       if (!automationRunning) return false;
