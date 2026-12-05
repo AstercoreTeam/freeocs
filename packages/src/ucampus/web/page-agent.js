@@ -3384,6 +3384,47 @@
     return false;
   }
 
+  function nativeClick(element) {
+    // 实测：录音环的暂停按钮只有点它内部真实命中的 <path>（坐标 + 完整
+    // 鼠标事件）才生效，直接调 React onClick 或点 svg 外层都无效。
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    const x = Math.round(rect.left + rect.width / 2);
+    const y = Math.round(rect.top + rect.height / 2);
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    const doc = element.ownerDocument || document;
+    const hit = doc.elementFromPoint(x, y) || element;
+    const fire = (target, type, Ctor, buttons) => {
+      try {
+        target.dispatchEvent(new Ctor(type, {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view: window,
+          clientX: x,
+          clientY: y,
+          screenX: x,
+          screenY: y,
+          button: 0,
+          buttons,
+          pointerId: 1,
+          isPrimary: true,
+          pointerType: "mouse",
+        }));
+      } catch (error) {
+        // Ignore.
+      }
+    };
+    fire(hit, "pointerdown", PointerEvent, 1);
+    fire(hit, "mousedown", MouseEvent, 1);
+    setTimeout(() => {
+      fire(hit, "pointerup", PointerEvent, 0);
+      fire(hit, "mouseup", MouseEvent, 0);
+      fire(hit, "click", MouseEvent, 0);
+    }, 120);
+    return true;
+  }
+
   function reactClick(element, type = "onClick") {
     // 部分组件（角色扮演）只认真实用户手势，合成的 DOM 事件会被忽略；
     // 直接调用 React 挂在节点上的 onClick 可以绕过该检查。
@@ -4402,19 +4443,7 @@
         await wait(buffers[nextIndex].duration * 1000 + 250);
         // 录完不会自动结束：点句子旁边出现的暂停标志（svg.pause-circle-player）。
         const indicator = recordingIndicator();
-        let ended = false;
-        if (indicator) {
-          const targets = [
-            indicator,
-            ...indicator.querySelectorAll("path, circle, g, use, *"),
-          ].filter((element) => visible(element));
-          for (const target of targets) {
-            if (reactClick(target)) {
-              ended = true;
-              break;
-            }
-          }
-        }
+        const ended = indicator ? nativeClick(indicator) : false;
         updateRunLog(
           ended ? "角色扮演：点击暂停结束本句" : "角色扮演：没找到暂停按钮",
           ended ? "info" : "warn"
