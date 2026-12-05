@@ -3363,6 +3363,31 @@
     return false;
   }
 
+  function reactClick(element, type = "onClick") {
+    // 部分组件（角色扮演）只认真实用户手势，合成的 DOM 事件会被忽略；
+    // 直接调用 React 挂在节点上的 onClick 可以绕过该检查。
+    if (!element) return false;
+    try {
+      const key = Object.keys(element).find((name) => name.startsWith("__reactProps$"));
+      const props = key ? element[key] : null;
+      if (!props || typeof props[type] !== "function") return false;
+      props[type]({
+        isTrusted: true,
+        preventDefault() {},
+        stopPropagation() {},
+        persist() {},
+        target: element,
+        currentTarget: element,
+        nativeEvent: { isTrusted: true },
+        button: 0,
+        buttons: 1,
+      });
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
   function pageActionButton() {
     const labels = ["下一题", "下一步", "继续", "继续学习", "完成并继续"];
     let best = null;
@@ -4043,6 +4068,34 @@
     return true;
   }
 
+  const RECORD_TIMEOUT_TEXT = /启动录音超时|录音启动超时|录音超时|未检测到麦克风|请检查麦克风/i;
+
+  function dismissRecordTimeout() {
+    for (const doc of pageDocuments()) {
+      const nodes = [...doc.querySelectorAll(
+        ".ant-modal, .ant-modal-root, .layui-layer, [class*='dialog'], " +
+        "[class*='modal'], [class*='popup'], [class*='toast']"
+      )];
+      for (const node of nodes) {
+        if (!visible(node)) continue;
+        const text = node.innerText || "";
+        if (!RECORD_TIMEOUT_TEXT.test(text)) continue;
+        const buttons = [...node.querySelectorAll("button, .ant-btn, a, span, div")]
+          .filter((element) => visible(element) &&
+            /^(确定|知道了|好的|关闭|重试|OK)$/i.test((element.innerText || "").trim()));
+        const button = buttons[buttons.length - 1];
+        if (button) {
+          if (!reactClick(button)) virtualClick(button);
+        } else {
+          const close = node.querySelector(".ant-modal-close, [class*='close']");
+          if (close) virtualClick(close);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function answerRoleplay(controls) {
     const doc = controls.doc;
     const text = doc.body?.innerText || "";
@@ -4060,17 +4113,21 @@
       if (roleCard) {
         role = (roleCard.innerText || "").trim().split(/\s+/)[0];
         // 和录音按钮一样，React 的处理挂在卡片内部的 label/svg 上。
-        const roleTarget = roleCard.querySelector("label") ||
-          roleCard.querySelector("svg path, svg use, svg *") || roleCard;
-        virtualClick(roleTarget);
+        const roleTarget = roleCard.querySelector("label") || roleCard;
+        if (!reactClick(roleTarget) && !reactClick(roleCard)) {
+          virtualClick(roleTarget);
+        }
         let step2 = false;
         for (let attempt = 0; attempt < 8; attempt += 1) {
-          await wait(500);
-          if (/Step\s*2|Start role-play/i.test(doc.body?.innerText || "")) {
+          await wait(400);
+          if (doc.querySelector(".role-reply .record-seat") ||
+            /Step\s*2|Start role-play/i.test(doc.body?.innerText || "")) {
             step2 = true;
             break;
           }
-          virtualClick(roleTarget);
+          if (!reactClick(roleTarget) && !reactClick(roleCard)) {
+            virtualClick(roleTarget);
+          }
         }
         if (!step2) {
           throw new Error("角色选择后没有进入录音步骤（角色卡片可能要点内部 label/svg）");
@@ -4190,76 +4247,85 @@
     const destination = context.createMediaStreamDestination();
     pageWindow.__ucaDubbingStream = destination.stream;
 
-    const pageAudioPlaying = () => {
-      for (const audio of doc.querySelectorAll("audio")) {
-        try {
-          if (!audio.paused && !audio.ended && audio.currentTime > 0) return true;
-        } catch (error) {
-          /* ignore */
-        }
-      }
-      return false;
+    const findMicSvg = () => {
+      const seats = [...doc.querySelectorAll(".role-reply .record-seat")]
+        .filter((element) => visible(element));
+      const seat = seats[0];
+      return seat ? (seat.querySelector("svg") || seat) : null;
     };
-    const pressMic = async () => {
-      const hosts = [...doc.querySelectorAll(
-        ".role-reply .record-seat, .role-reply .button-record"
-      )].filter((element) => element.getBoundingClientRect().width > 3);
-      for (const host of hosts) {
-        const target = host.querySelector("svg path, svg use, svg *") ||
-          host.querySelector("svg") || host;
-        virtualClick(target);
-        await wait(200);
-        virtualClick(host);
-        return true;
-      }
-      return false;
+    const clickMic = () => {
+      const target = findMicSvg();
+      if (!target) return false;
+      if (reactClick(target)) return true;
+      virtualClick(target);
+      return true;
     };
-    if (!(await pressMic())) {
+    if (!clickMic()) {
       try { await context.close(); } catch (error) { /* ignore */ }
       pageWindow.__ucaDubbingStream = null;
       throw new Error("未找到角色扮演麦克风按钮。");
     }
-    // 页面自己依次播放对话；轮到你的角色时它会自动开始录音（页面音频暂停），
-    // 这时必须立刻把该句已合成好的音频播出去，页面不会等你合成。
-    let sessionStarted = false;
-    const startDeadline = Date.now() + 20000;
-    while (!sessionStarted && Date.now() < startDeadline && automationRunning) {
-      if (pageAudioPlaying()) sessionStarted = true;
-      await wait(200);
-    }
-    updateRunLog(
-      sessionStarted
-        ? `角色扮演：对话开始播放，共 ${buffers.length} 句待朗读`
-        : `角色扮演：未检测到对话播放，改为按顺序朗读 ${buffers.length} 句`,
-      "info"
-    );
+    updateRunLog(`角色扮演：已点麦克风，共 ${buffers.length} 句待朗读`, "info");
 
-    const playBuffer = (buffer) => {
+    const recorderRunning = () => {
+      const node = doc.querySelector(".ucomp-recorder");
+      if (!node) return false;
+      return !/\bdisabled\b/.test(String(node.className || ""));
+    };
+    const activeRow = () => {
+      for (const row of doc.querySelectorAll(".list-item-review")) {
+        if (/\bactive\b/i.test(String(row.className || ""))) return row;
+      }
+      return null;
+    };
+    const rowRole = (row) =>
+      (row?.querySelector(".role-text-wrapper .role")?.innerText || "").trim();
+
+    const playLine = (buffer) => {
       try {
-        const source = context.createBufferSource();
-        source.buffer = buffer;
-        source.connect(destination);
-        source.start();
+        const node = context.createBufferSource();
+        node.buffer = buffer;
+        node.connect(destination);
+        node.start();
         return true;
       } catch (error) {
         return false;
       }
     };
+
+    // 实测协议：点麦克风 → 页面顺序播放对话；播到你的角色时 .ucomp-recorder
+    // 变成启用、当前行带 active，此时立刻播该句预合成音频，再点一次麦克风结束本句。
     let nextIndex = 0;
-    let playUntil = 0;
-    const deadline = Date.now() + 240000;
+    let stopping = false;
+    const deadline = Date.now() + 300000;
     while (nextIndex < buffers.length && Date.now() < deadline && automationRunning) {
-      const quiet = !sessionStarted ? true : !pageAudioPlaying();
-      if (quiet && Date.now() > playUntil) {
-        playBuffer(buffers[nextIndex]);
-        playUntil = Date.now() + buffers[nextIndex].duration * 1000 +
-          (sessionStarted ? 400 : 4000);
-        nextIndex += 1;
-        updateRunLog(`角色扮演：播放第 ${nextIndex}/${buffers.length} 句`, "info");
+      if (dismissRecordTimeout()) {
+        updateRunLog("角色扮演：出现“启动录音超时”提示，已关闭并重试", "warn");
+        await wait(600);
+        clickMic();
+        await wait(1500);
+        continue;
       }
-      await wait(120);
+      const row = activeRow();
+      const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
+      if (isMine && recorderRunning() && !stopping) {
+        playLine(buffers[nextIndex]);
+        updateRunLog(
+          `角色扮演：播放第 ${nextIndex + 1}/${buffers.length} 句`,
+          "info"
+        );
+        stopping = true;
+        await wait(buffers[nextIndex].duration * 1000 + 250);
+        clickMic();
+        nextIndex += 1;
+        stopping = false;
+        await wait(900);
+        continue;
+      }
+      await wait(200);
     }
-    await wait(2500);
+    if (recorderRunning()) clickMic();
+    await wait(3000);
     try { await context.close(); } catch (error) { /* ignore */ }
     pageWindow.__ucaDubbingStream = null;
 
