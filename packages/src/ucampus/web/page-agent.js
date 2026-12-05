@@ -1815,10 +1815,14 @@
         if (items.every((item) => !item.text || /^第 \d+ 句$/.test(item.text))) {
           const passage = passageTextForReadAloud(doc);
           if (passage) {
-            updateRunLog(
-              `整段朗读题：取到 ${passage.length} 字符正文，按一段录制`,
-              "info"
-            );
+            const now = Date.now();
+            if (now - (answerControls.__readAloudNoteAt || 0) > 15000) {
+              answerControls.__readAloudNoteAt = now;
+              updateRunLog(
+                `整段朗读题：取到 ${passage.length} 字符正文，按一段录制`,
+                "info"
+              );
+            }
             return {
               type: "dubbing",
               items: [{ button: recordButtons[0], item: null, text: passage, index: 0 }],
