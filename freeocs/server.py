@@ -28,6 +28,24 @@ logger = logging.getLogger("freeocs.server")
 
 _WARNED_EXTENSION_VERSIONS: set[str] = set()
 
+
+def expected_extension_version(packages: Any) -> str:
+    """Version of the extension bundle the app deployed (best effort)."""
+    paths = getattr(packages, "paths", None)
+    extension_dir = getattr(paths, "extension_dir", None)
+    if extension_dir is None:
+        return ""
+    for browser in ("firefox", "chromium"):
+        path = extension_dir / browser / "manifest.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError):
+            continue
+        version = str(data.get("version", "") or "").strip()
+        if version:
+            return version
+    return ""
+
 _CLIENT_HEADER = "X-FreeOCS-Client"
 _EXTENSION_CLIENT = "browser-bridge"
 
@@ -251,6 +269,12 @@ class _Handler(BaseHTTPRequestHandler):
         logger.debug("%s - %s", self.address_string(), format % args)
 
     def _note_extension_version(self) -> None:
+        try:
+            self._note_extension_version_inner()
+        except Exception:  # noqa: BLE001 - diagnostics must never fail a request
+            logger.debug("扩展版本自检失败", exc_info=True)
+
+    def _note_extension_version_inner(self) -> None:
         version = self.headers.get("X-FreeOCS-Extension-Version", "").strip()
         if not version:
             return
@@ -272,16 +296,7 @@ class _Handler(BaseHTTPRequestHandler):
         )
 
     def _expected_extension_version(self) -> str:
-        for browser in ("firefox", "chromium"):
-            path = self.server.app.paths.extension_dir / browser / "manifest.json"
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            version = str(data.get("version", "") or "").strip()
-            if version:
-                return version
-        return ""
+        return expected_extension_version(getattr(self.server.app, "packages", None))
 
     # -- plumbing ----------------------------------------------------------
     def _json(self, payload: Any, status: int = 200) -> None:
