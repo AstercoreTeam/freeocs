@@ -6487,9 +6487,17 @@
               await handleUnsupportedVideo(error.message);
             }
           } else {
-            // Reading/content pages: give the SPA a moment to mount a "next"
-            // action before the caller looks for the next target.
-            await wait(3000);
+            // 空白/无题目页：SPA 常常要过很久才把题目挂出来，给足 20 秒；
+            // 一旦出现题目控件就提前结束等待。
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline && automationRunning) {
+              await wait(1000);
+              const detected = answerControls();
+              if (detected && !["unsupported", "content"].includes(detected.type)) {
+                break;
+              }
+              if (nextQuestionButton()) break;
+            }
           }
           return { type: "content" };
         }
