@@ -2718,6 +2718,30 @@
     return null;
   }
 
+  function nextHeaderTask() {
+    // 新视听说教程的头部任务条：Functions | Everyday English | Skill and guide
+    // | Pronunciation …；当前任务带 pc-header-task-activity。做完一个任务后
+    // 应该先切到下一个任务，而不是跳到侧边目录里的某个页面。
+    for (const doc of pageDocuments()) {
+      const row = doc.querySelector(".pc-header-tasks-row");
+      if (!row) continue;
+      const tasks = [...row.querySelectorAll(".pc-task")]
+        .filter((element) => visible(element) && (element.innerText || "").trim());
+      if (tasks.length < 2) continue;
+      const active = tasks.findIndex((element) =>
+        /pc-header-task-activity/.test(String(element.className || ""))
+      );
+      if (active < 0 || active + 1 >= tasks.length) return null;
+      const next = tasks[active + 1];
+      return {
+        element: next,
+        label: (next.innerText || "").trim().replace(/\s+/g, " "),
+        sectionTab: true,
+      };
+    }
+    return null;
+  }
+
   function nextSectionTab() {
     const speaking = nextSpeakingTask();
     if (speaking) return speaking;
@@ -2727,6 +2751,8 @@
     if (practiceTask) return practiceTask;
     const nested = nextNestedTab();
     if (nested) return nested;
+    const headerTask = nextHeaderTask();
+    if (headerTask) return headerTask;
     const menu = nextMenuTarget();
     if (menu) return menu;
     const tabs = contentTabs();

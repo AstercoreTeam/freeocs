@@ -218,6 +218,17 @@ waiting
 现在 `.ques-title` 为空时回退到 Directions 文本；同时把
 `.question-common-abs-choice.multipleChoice` 识别为多选（之前只认 checkbox 和多选文案）。
 
+## 10.95 完成后优先切下一个头部任务（2026-12-05）
+
+新视听说教程的头部任务条是 `.pc-header-tasks-row > .pc-task`（Functions |
+Everyday English | Skill and guide | Pronunciation …），当前任务带
+`pc-header-task-activity`。之前做完一个任务（例如 Functions 里的 Unit file
+Self-check）会先命中侧边目录跳转，跳到 “Opening the show” 这种页面。
+
+现在 `nextSectionTab()` 在侧边目录之前先调用 `nextHeaderTask()`：如果当前任务
+不是最后一个，就切到下一个头部任务（例如 Functions → Everyday English）；
+最后一个任务才退回目录/下一单元。
+
 ## 11. 排序题
 
 **不自动拖拽**（用户明确要求）：只把正确顺序和对应关系显示在面板里，由用户手动拖。

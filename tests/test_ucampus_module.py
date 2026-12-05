@@ -601,3 +601,14 @@ def test_page_agent_control_panel_is_draggable() -> None:
     assert "setPointerCapture" in code
     assert "panelPosition" in code
     assert "dblclick" in code
+
+
+def test_ucampus_prefers_next_header_task() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function nextHeaderTask()" in code
+    assert "pc-header-tasks-row" in code
+    assert "pc-header-task-activity" in code
+    # 头部任务要排在侧边目录跳转之前
+    assert code.index("const headerTask = nextHeaderTask();") < code.index(
+        "const menu = nextMenuTarget();"
+    )
