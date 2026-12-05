@@ -13,6 +13,7 @@ so the main application stays lightweight.
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import os
 import shutil
@@ -153,6 +154,39 @@ class KokoCloneTTS:
         if (torch_home / "hub" / "checkpoints" / "wavlm_base_plus.pth").is_file():
             settings["torch_home"] = str(torch_home)
 
+    def _cache_path(self, text: str, settings: dict[str, Any], lang: str) -> Path | None:
+        try:
+            payload = json.dumps(
+                {
+                    "text": text,
+                    "lang": lang,
+                    "engine": settings.get("engine"),
+                    "model": settings.get("kokoro_model"),
+                    "voices": settings.get("voices_file"),
+                    "kanade_config": settings.get("kanade_config"),
+                    "kanade_weights": settings.get("kanade_weights"),
+                    "reference": settings.get("reference_audio"),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        except (TypeError, ValueError):
+            return None
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:40]
+        return self.api.data_dir / "tts" / "cache" / f"{digest}.wav"
+
+    def _store_cache(self, cache_path: Path | None, result: AudioResult) -> AudioResult:
+        if cache_path is None or not result.data:
+            return result
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = cache_path.with_suffix(".tmp")
+            temporary.write_bytes(result.data)
+            os.replace(temporary, cache_path)
+        except OSError:
+            pass
+        return result
+
     def _ensure_wav(self, reference: Path) -> Path:
         """KokoClone's loaders only understand wav/flac; convert webm/m4a first."""
         if reference.suffix.lower() in {".wav", ".flac"}:
@@ -238,6 +272,10 @@ class KokoCloneTTS:
             )
         reference = self._ensure_wav(reference)
         lang = (language or settings["language"] or "en").lower()
+        cache_path = self._cache_path(text, settings, lang)
+        if cache_path is not None and cache_path.is_file() and cache_path.stat().st_size > 44:
+            self.api.log("info", "TTS 命中缓存，跳过重新合成")
+            return AudioResult(data=cache_path.read_bytes(), mime="audio/wav", ext="wav")
         if lang not in {"en", "zh", "ja", "fr", "hi", "it", "pt", "es"}:
             lang = "en"
 
@@ -262,7 +300,10 @@ class KokoCloneTTS:
         output_path = output_dir / f"kokoclone-{token}.wav"
 
         if selected_models and settings["engine"] != "external":
-            return self._synthesize_internal(text, settings, reference, lang, output_path)
+            return self._store_cache(
+                cache_path,
+                self._synthesize_internal(text, settings, reference, lang, output_path),
+            )
 
         project = Path(settings["project_dir"]).expanduser() if settings["project_dir"] else None
         if project is None or not project.is_dir():
@@ -352,7 +393,10 @@ class KokoCloneTTS:
                     f"KokoClone 合成失败（退出码 {completed.returncode}）：{detail}",
                     provider="tts_kokoclone",
                 )
-            return AudioResult(data=output_path.read_bytes(), mime="audio/wav", ext="wav")
+            return self._store_cache(
+                cache_path,
+                AudioResult(data=output_path.read_bytes(), mime="audio/wav", ext="wav"),
+            )
         except subprocess.TimeoutExpired as exc:
             raise ProviderError(
                 f"KokoClone 合成超时（{settings['timeout']:.0f} 秒）",

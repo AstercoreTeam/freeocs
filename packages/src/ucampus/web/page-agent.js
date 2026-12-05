@@ -4113,7 +4113,7 @@
 
     virtualClick(micTarget());
     await wait(900);
-    for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
       const recorder = doc.querySelector(".role-reply .ucomp-recorder") ||
         doc.querySelector(".ucomp-recorder");
       if (!recorder || !/disabled/.test(String(recorder.className || ""))) break;
@@ -4124,7 +4124,7 @@
     updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
     await wait(total * 1000 + 1800);
     virtualClick(micTarget());
-    await wait(3000);
+    await wait(2000);
     try { source.stop(); } catch (_) {}
     await context.close();
     pageWindow.__ucaDubbingStream = null;
@@ -4141,12 +4141,12 @@
       .map((element) => Number(element.innerText.trim()))
       .filter((value) => value <= 100);
     let scores = readScores();
-    for (let attempt = 0; attempt < 15 && !scores.length; attempt += 1) {
+    for (let attempt = 0; attempt < 8 && !scores.length; attempt += 1) {
       await wait(1000);
       scores = readScores();
     }
     if (!scores.length) {
-      updateRunLog(`角色扮演：10 秒内没有读到评分（页面文本：${(doc.body?.innerText || "").replace(/\s+/g, " ").slice(0, 120)}）`, "warn");
+      updateRunLog(`角色扮演：8 秒内没有读到评分（页面文本：${(doc.body?.innerText || "").replace(/\s+/g, " ").slice(0, 120)}）`, "warn");
     }
     const average = scores.length
       ? scores.reduce((sum, value) => sum + value, 0) / scores.length
