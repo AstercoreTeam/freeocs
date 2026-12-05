@@ -2480,7 +2480,13 @@
       const buttons = [...doc.querySelectorAll(
         "button, a, [role='button'], [class*='next'], [class*='Next']"
       )]
-        .filter((element) => visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+        .filter((element) => visible(element) &&
+          // 评论区/讨论区的“下一页”是翻页，不是下一题；分页器同理。
+          !element.closest(
+            "#uca-panel, #freeocs-ucampus-panel, .ant-pagination, " +
+            "[class*='pagination'], [class*='pager'], [class*='comment'], " +
+            "[class*='discuss'], [class*='review-list'], [class*='reply-list']"
+          ));
       const button = buttons.find((element) => {
         const text = (element.innerText || element.getAttribute("aria-label") ||
           element.getAttribute("title") || "").trim();
