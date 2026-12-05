@@ -4183,29 +4183,32 @@
     return true;
   }
 
-  const RECORD_TIMEOUT_TEXT = /启动录音超时|录音启动超时|录音超时|未检测到麦克风|请检查麦克风/i;
+  const RECORD_TIMEOUT_TEXT = /启动录音超时|录音启动超时|录音超时|未检测到麦克风|请检查麦克风|麦克风/i;
 
   function dismissRecordTimeout() {
     for (const doc of pageDocuments()) {
+      // 不限定容器：任何可见元素只要带“启动录音超时”就当作弹窗，
+      // 再在它附近的最近公共容器里找确认按钮。
       const nodes = [...doc.querySelectorAll(
-        ".ant-modal, .ant-modal-root, .layui-layer, [class*='dialog'], " +
-        "[class*='modal'], [class*='popup'], [class*='toast']"
+        "body *"
       )];
       for (const node of nodes) {
         if (!visible(node)) continue;
-        const text = node.innerText || "";
+        const text = (node.innerText || "").trim();
+        if (!text || text.length > 120) continue;
         if (!RECORD_TIMEOUT_TEXT.test(text)) continue;
-        const buttons = [...node.querySelectorAll("button, .ant-btn, a, span, div")]
+        const container = node.closest(
+          ".ant-modal, .ant-modal-root, .layui-layer, [class*='dialog'], " +
+          "[class*='modal'], [class*='popup'], [class*='toast'], [class*='confirm']"
+        ) || node;
+        const buttons = [...container.querySelectorAll("button, .ant-btn, a, span, div")]
           .filter((element) => visible(element) &&
-            /^(确定|知道了|好的|关闭|重试|OK)$/i.test((element.innerText || "").trim()));
+            /^(确定|知道了|好的|关闭|重试|OK|知道了！)$/i.test((element.innerText || "").trim()));
         const button = buttons[buttons.length - 1];
         if (button) {
           if (!reactClick(button)) virtualClick(button);
-        } else {
-          const close = node.querySelector(".ant-modal-close, [class*='close']");
-          if (close) virtualClick(close);
+          return true;
         }
-        return true;
       }
     }
     return false;
@@ -4478,7 +4481,7 @@
       if (isMine && indicator && !stopping) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
         // 录音开始时有提示音，等它放完再出声，否则会被录进提示音。
-        await wait(1200);
+        await wait(1700);
         const stillMine = activeRow() &&
           rowRole(activeRow()).toLowerCase() === role.toLowerCase();
         if (!stillMine || !recordingIndicator()) {
