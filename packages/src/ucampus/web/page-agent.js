@@ -7055,6 +7055,16 @@
   async function handleControllerCommand(command) {
     if (command.action === "start") {
       if (automationRunning) return;
+      // 用户手动停止后，页面跳转/轮询触发的自动启动必须被忽略，否则一换页
+      // 就会自己跑起来；只有面板里的“开始”会写入 explicitStartAt。
+      const stopAt = Number(gmGet("manualStopAt", 0) || 0);
+      const explicitAt = Number(gmGet("explicitStartAt", 0) || 0);
+      if (stopAt && Date.now() - stopAt < 300000 &&
+        Date.now() - explicitAt > 15000) {
+        updateRunLog("已手动停止，忽略本页的自动启动", "info");
+        setStatus("已手动停止（点“开始”可重新启动）");
+        return;
+      }
       clearSubmitHandoff();
       manualStop = false;
       runHalted = false;
@@ -7068,6 +7078,7 @@
     if (command.action === "stop") {
       clearSubmitHandoff();
       automationRunning = false;
+      gmSet("manualStopAt", Date.now());
       setStatus("控制台已请求停止。");
       updateRunLog("收到控制台停止指令");
       return;
@@ -7421,6 +7432,8 @@
   }
 
   async function panelCommand(action, button) {
+    if (action === "start") gmSet("explicitStartAt", Date.now());
+    if (action === "stop") gmSet("manualStopAt", Date.now());
     button.disabled = true;
     const original = button.textContent;
     button.textContent = action === "start" ? "启动中…" : "停止中…";
