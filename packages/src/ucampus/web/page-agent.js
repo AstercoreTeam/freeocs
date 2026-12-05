@@ -4162,7 +4162,19 @@
     // recording and leaves the first item permanently at 0; only click when
     // the item is genuinely idle.
     const before = dubbingRecordState(item);
-    if (!(before.started && before.progress !== null && before.progress > 0.02)) {
+    const autoStarted = before.started && before.progress !== null &&
+      before.progress > 0.02;
+    if (autoStarted && before.progress > 0.4) {
+      // 页面挂载时自动开录，等我们合成完已经跑掉大半时长；先停再重开，
+      // 否则长段朗读会被录音时长上限截断。
+      updateRunLog(
+        `录音已自动进行 ${Math.round(before.progress * 100)}%，先停止并重新开始`,
+        "info"
+      );
+      if (!reactClick(item.button)) virtualClick(item.button);
+      await wait(700);
+      if (!reactClick(item.button)) virtualClick(item.button);
+    } else if (!autoStarted) {
       if (!reactClick(item.button)) virtualClick(item.button);
     }
     // Wait until the page's recorder ring is actually running; a fixed delay
