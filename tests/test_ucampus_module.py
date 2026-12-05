@@ -427,7 +427,7 @@ def test_page_agent_has_no_auto_submit() -> None:
     assert "discussionEditorText" in code
     assert "pointerdown" in code
     assert "initialVideoWithQuestions" in code
-    assert "videoWithQuestions && !videoTranscript" in code
+    assert "videoWithQuestions && videoNeedsTranscript && !videoTranscript" in code
     assert "isPublishFrame" in code
     assert "processPublishGroups" in code
     publish_start = code.index("async function processPublishGroups")

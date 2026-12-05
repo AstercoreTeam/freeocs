@@ -2041,7 +2041,16 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  function sortableWrapper() {
+    for (const doc of pageDocuments()) {
+      const wrapper = doc.querySelector(".sortable-list-wrapper");
+      if (wrapper) return wrapper;
+    }
+    return null;
+  }
+
   async function dragSortable(source, target, after = false) {
+    const dragDoc = source.ownerDocument || document;
     const sourceRect = source.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
     const startX = sourceRect.left + sourceRect.width / 2;
@@ -2068,16 +2077,16 @@
     for (let step = 1; step <= 12; step += 1) {
       const x = startX + ((endX - startX) * step) / 12;
       const y = startY + ((endY - startY) * step) / 12;
-      fire(document, "mousemove", x, y);
+      fire(dragDoc, "mousemove", x, y);
       await wait(60);
     }
     fire(target, "mouseup", endX, endY, 0);
-    fire(document, "mouseup", endX, endY, 0);
+    fire(dragDoc, "mouseup", endX, endY, 0);
     await wait(500);
   }
 
   async function dragMatchingOptions(desiredLabels) {
-    const wrapper = document.querySelector(".sortable-list-wrapper");
+    const wrapper = sortableWrapper();
     if (!wrapper) return false;
     const items = () => [...wrapper.querySelectorAll(
       ".sequence-reply-view-item-text, .sortable-item"
@@ -5414,9 +5423,17 @@
     }
     const detectedVideo = videoForAutomation();
     const previewQuestion = currentQuestion();
+    // A video page may carry any question type below the player.  Only the
+    // content-based types need the video transcript; matching/sorting and the
+    // self-check style pages can be answered from the page itself.
+    const videoNeedsTranscript = ["choice", "multi-choice", "vocabulary", "dropdown",
+      "blank", "blanks", "essays", "oral"].includes(previewControls.type);
+    const videoAnswerable = !["unsupported", "video", "content"].includes(
+      previewControls.type
+    );
     const videoWithQuestions = Boolean(
-      detectedVideo.video && previewQuestion &&
-      ["choice", "dropdown", "blank", "blanks", "oral"].includes(previewControls.type)
+      detectedVideo.video && videoAnswerable &&
+      (videoNeedsTranscript ? Boolean(previewQuestion) : true)
     );
     if (detectedVideo.error && !videoWithQuestions) {
       if (unsupportedVideoSignal()) {
@@ -5468,7 +5485,7 @@
     }
 
     let videoTranscript = "";
-    if (videoWithQuestions) {      const videoKey = detectedVideo.video.currentSrc ||
+    if (videoWithQuestions && videoNeedsTranscript) {      const videoKey = detectedVideo.video.currentSrc ||
         detectedVideo.video.src || location.href;
       videoTranscript = VIDEO_TRANSCRIPT_CACHE.get(videoKey) || "";
       if (videoTranscript) {
@@ -5494,7 +5511,7 @@
         }
       }
     }
-    if (videoWithQuestions && !videoTranscript) {
+    if (videoWithQuestions && videoNeedsTranscript && !videoTranscript) {
       await waitingForManual(
         "视频音轨未能转写，无法依据视频内容作答；请配置 ASR 或手动完成"
       );
