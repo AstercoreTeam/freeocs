@@ -1292,6 +1292,23 @@
         .replace(/\s+/g, " ");
       if (text && text.length <= 200 && !values.includes(text)) values.push(text);
     }
+    if (!values.length) {
+      // 有的选词/句子库是普通表格（<table> 里一行多个 <p>），没有专用 class。
+      const material = doc.querySelector(
+        ".text-material-wrapper, .layout-material-container, .question-common-abs-material"
+      );
+      if (material) {
+        for (const node of material.querySelectorAll("td p, td li, li p, .component-htmlview p")) {
+          if (node.closest("#uca-panel, #freeocs-ucampus-panel")) continue;
+          const text = (node.innerText || node.textContent || "")
+            .trim()
+            .replace(/\s+/g, " ");
+          if (!text || text.length > 120) continue;
+          if (/^(Directions|Complete the|Listen|Choose the|Match the)/i.test(text)) continue;
+          if (!values.includes(text)) values.push(text);
+        }
+      }
+    }
     return values;
   }
 
