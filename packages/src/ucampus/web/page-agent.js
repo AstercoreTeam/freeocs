@@ -4191,19 +4191,15 @@
       const modals = [...doc.querySelectorAll(".ant-modal-wrap, .ant-modal, [class*='dialog'], [class*='modal']")]
         .filter((node) => visible(node) && RECORD_TIMEOUT_TEXT.test(node.innerText || ""));
       for (const modal of modals) {
-        const buttons = [...modal.querySelectorAll("button, .ant-btn, a, span, div")]
-          .filter((element) => visible(element) &&
-            /^(确定|知道了|好的|关闭|重试|OK)$/i.test(
-              (element.innerText || "").replace(/\s+/g, "")
-            ));
-        const button = buttons[buttons.length - 1];
-        if (button) {
+        // 优先按钮元素本身；文字常被排成“确 定”，需要去掉空白。
+        const candidates = [
+          ...modal.querySelectorAll(".ant-btn-primary, button, .ant-btn"),
+        ].filter((element) => visible(element));
+        for (const button of candidates) {
+          const label = (button.innerText || "").replace(/\s+/g, "");
+          if (label && !/^(确定|知道了|好的|关闭|重试|OK)$/i.test(label)) continue;
           if (!reactClick(button)) nativeClick(button);
-          return true;
-        }
-        const primary = modal.querySelector(".ant-modal-footer .ant-btn-primary, .ant-btn-primary");
-        if (primary) {
-          if (!reactClick(primary)) nativeClick(primary);
+          try { button.click(); } catch (error) { /* ignore */ }
           return true;
         }
       }
