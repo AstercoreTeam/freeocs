@@ -5518,8 +5518,15 @@
       return { type: "content" };
     }
     const blankAudio = controls.type === "blanks" && audioList.length > 1;
-    const listeningPage = /Directions\s*[:：]?\s*听|听录音|听单词|听句子|选出你所听到|listen\s+(?:to|and)|what\s+(?:did|do)\s+you\s+hear/i.test(
-      document.body?.innerText || ""
+    // 题目内容常渲染在 micro-app 的 shadow DOM 里，document.body.innerText
+    // 读不到 Directions；按页遍历所有文档再判断听力/录音填空页。
+    const audioQuestion = ["dropdown", "choice", "multi-choice", "blank", "blanks"]
+      .includes(controls.type);
+    const audioPageText = audioQuestion
+      ? pageDocuments().map((doc) => doc.body?.innerText || "").join("\n").slice(0, 20000)
+      : "";
+    const listeningPage = /Directions\s*[:：]?\s*听|听录音|听单词|听句子|选出你所听到|根据(?:录音|听力)|listen\s+(?:to|and)|what\s+(?:did|do)\s+you\s+hear/i.test(
+      audioPageText
     );
     const audioLimit = (blankAudio || listeningPage) ? 30 : 3;
     if (!videoTranscript && audioList.length >= 1 && audioList.length <= audioLimit) {
