@@ -4065,13 +4065,20 @@
     const learnerLines = dialogue.filter((item) =>
       item.role.toLowerCase() === role.toLowerCase()
     );
-    const mic = [...doc.querySelectorAll(
+    const findMic = () => [...doc.querySelectorAll(
       ".role-reply .record-seat, .role-reply .button-record, " +
       "img[alt='录音'], img[help='录音'], [class*='record']"
     )].find((element) =>
       visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
     );
-    if (!mic) throw new Error("未找到角色扮演麦克风按钮。");
+    const micHost = findMic();
+    if (!micHost) throw new Error("未找到角色扮演麦克风按钮。");
+    // React 的点击处理挂在麦克风图标内部的 svg/path 上，点外层 div 不会触发录音。
+    const micTarget = () => {
+      const host = findMic() || micHost;
+      return host.querySelector("svg path, svg use, svg *") ||
+        host.querySelector("svg") || host;
+    };
     updateRunLog(`角色扮演：${role}，共 ${learnerLines.length} 句`, "info");
 
     const pageWindow = installDubbingMic();
@@ -4104,18 +4111,19 @@
     source.connect(destination);
     pageWindow.__ucaDubbingStream = destination.stream;
 
-    virtualClick(mic);
-    await wait(800);
+    virtualClick(micTarget());
+    await wait(900);
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      const recorder = doc.querySelector(".role-reply .ucomp-recorder");
+      const recorder = doc.querySelector(".role-reply .ucomp-recorder") ||
+        doc.querySelector(".ucomp-recorder");
       if (!recorder || !/disabled/.test(String(recorder.className || ""))) break;
-      virtualClick(mic);
+      virtualClick(micTarget());
       await wait(600);
     }
     source.start();
     updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
     await wait(total * 1000 + 1800);
-    virtualClick(mic);
+    virtualClick(micTarget());
     await wait(3000);
     try { source.stop(); } catch (_) {}
     await context.close();

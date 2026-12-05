@@ -246,7 +246,7 @@ Self-check）会先命中侧边目录跳转，跳到 “Opening the show” 这�
 `.control-box` 里有播放示范音轨的 `.audio-control-trumpet`、麦克风
 `.record-seat`，真正录音的 `.ucomp-recorder` 默认带 `disabled`。
 
-- 麦克风优先点 `.role-reply .record-seat`
+- 麦克风与其他页面一样是录音按钮：React 的 click 挂在图标内部的 `svg/path` 上，点外层 `.record-seat` 的 div 不会触发，必须点内部的 svg 节点
 - 点完最多重试 12 次（每次 0.6s），直到 `.ucomp-recorder` 不再是 `disabled`
 - 停止录音后轮询最多 15s 读评分；读不到会打印页面文本片段方便定位
 - 合成语音前先记一条日志，避免首次加载 TTS 模型（约 1 分钟）被误认为卡死
