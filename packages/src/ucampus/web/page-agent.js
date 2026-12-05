@@ -3655,6 +3655,28 @@
         pageWindow.__ucaDubbingStream || original(constraints);
       pageWindow.__ucaMicPatched = true;
     }
+    // 角色扮演组件会先查麦克风权限；权限状态不是 granted 时录音按钮会一直
+    // disabled。这里把 microphone 的查询结果伪装成已授权。
+    const permissions = pageWindow.navigator?.permissions;
+    if (!pageWindow.__ucaPermPatched && permissions?.query) {
+      const originalQuery = permissions.query.bind(permissions);
+      permissions.query = (descriptor) => {
+        try {
+          if (descriptor && /microphone/i.test(String(descriptor.name || ""))) {
+            return Promise.resolve({
+              state: "granted",
+              onchange: null,
+              addEventListener() {},
+              removeEventListener() {},
+            });
+          }
+        } catch (error) {
+          /* ignore */
+        }
+        return originalQuery(descriptor);
+      };
+      pageWindow.__ucaPermPatched = true;
+    }
     return pageWindow;
   }
 
