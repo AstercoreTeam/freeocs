@@ -1025,15 +1025,17 @@
         failed += 1;
         continue;
       }
-      const letters = word.replace(/[^A-Za-z]/g, "");
+      let letters = word.replace(/[^A-Za-z]/g, "");
       if (!letters) continue;
-      if (item.slots.length < letters.length) {
+      if (letters.length > item.slots.length) {
+        // The grid is the hard limit: keep filling the leading letters the
+        // grid can hold instead of skipping the whole word.
+        const fittedLetters = letters.slice(0, item.slots.length);
         updateRunLog(
-          `听写 ${index + 1} 字母格不足（${item.slots.length}/${letters.length}），先跳过该词`,
+          `听写 ${index + 1} 超出字母格（${letters.length}/${item.slots.length}），按格填充：${letters} → ${fittedLetters}`,
           "warn"
         );
-        failed += 1;
-        continue;
+        letters = fittedLetters;
       }
       item.slots[0].click();
       for (const [offset, letter] of [...letters].entries()) {
@@ -1072,8 +1074,8 @@
           data: letters,
         }));
       }
-      answers.push(word);
-      updateRunLog(`听写 ${index + 1} 已填入：${word}`, "info");
+      answers.push(letters);
+      updateRunLog(`听写 ${index + 1} 已填入：${letters}`, "info");
     }
     if (!answers.length && !failed) return false;
     setPanelAnswer(answers.join("\n"), "听写答案");
