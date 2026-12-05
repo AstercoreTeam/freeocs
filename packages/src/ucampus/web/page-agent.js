@@ -69,7 +69,6 @@
   let pendingNavigation = false;
   let actionAdvanced = false;
   let skippedSummaryKey = "";
-  let matchingDragged = false;
   const DUBBING_PASS_SCORE = 60;
   let coverageSeq = 0;
   let coverageActive = null;
@@ -2049,63 +2048,6 @@
     return null;
   }
 
-  async function dragSortable(source, target, after = false) {
-    const dragDoc = source.ownerDocument || document;
-    const sourceRect = source.getBoundingClientRect();
-    const targetRect = target.getBoundingClientRect();
-    const startX = sourceRect.left + sourceRect.width / 2;
-    const startY = sourceRect.top + sourceRect.height / 2;
-    const endX = targetRect.left + targetRect.width / 2;
-    // react-sortable-hoc (U校园 sequence questions) uses vertical mouse
-    // dragging.  Drop above the target when moving up, below it when moving
-    // down, so the insertion index matches the requested order.
-    const endY = after
-      ? targetRect.bottom - Math.min(6, targetRect.height / 4)
-      : targetRect.top + Math.min(8, targetRect.height / 4);
-    const fire = (element, type, x, y, buttons = 1) => element.dispatchEvent(
-      new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        buttons,
-        clientX: x,
-        clientY: y,
-      })
-    );
-    fire(source, "mousedown", startX, startY);
-    await wait(120);
-    for (let step = 1; step <= 12; step += 1) {
-      const x = startX + ((endX - startX) * step) / 12;
-      const y = startY + ((endY - startY) * step) / 12;
-      fire(dragDoc, "mousemove", x, y);
-      await wait(60);
-    }
-    fire(target, "mouseup", endX, endY, 0);
-    fire(dragDoc, "mouseup", endX, endY, 0);
-    await wait(500);
-  }
-
-  async function dragMatchingOptions(desiredLabels) {
-    const wrapper = sortableWrapper();
-    if (!wrapper) return false;
-    const items = () => [...wrapper.querySelectorAll(
-      ".sequence-reply-view-item-text, .sortable-item"
-    )].filter(visible);
-    const labelOf = (element) => {
-      const text = (element.innerText || "").trim();
-      return (/^([A-Z])[.、]/.exec(text) || [])[1] || "";
-    };
-    for (let target = 0; target < desiredLabels.length; target += 1) {
-      const list = items();
-      const from = list.findIndex((element) => labelOf(element) === desiredLabels[target]);
-      if (from < 0) return false;
-      if (from === target) continue;
-      await dragSortable(list[from], list[target], from < target);
-      await wait(350);
-    }
-    return true;
-  }
-
   async function applyAnswer(answer, controls) {
     if (controls.type === "matching") {
       let letters = [];
@@ -2129,14 +2071,7 @@
       updateRunLog(`排序/匹配正确答案：${sequence}`, "info");
       updateRunLog(`对应关系：${pairs}`, "info");
       setPanelAnswer(`${sequence}\n${pairs}`, "排序/匹配正确答案");
-      const dragged = await dragMatchingOptions(desired.map((item) => item.label));
-      if (dragged) {
-        matchingDragged = true;
-        updateRunLog("已用虚拟鼠标完成匹配拖拽", "success", true);
-        setStatus("匹配拖拽已完成，继续提交…");
-        await wait(800);
-        return;
-      }
+      // 用户要求匹配题不自动拖动，只把正确顺序显示在面板里。
       setStatus("请按面板答案手动拖拽，然后提交");
       await waitingForManual("排序/匹配答案已显示在面板；请手动拖拽后提交");
       return;
@@ -3497,7 +3432,7 @@
       setStatus("拖动/排序题需要手动完成，未自动提交。");
       return false;
     }
-    if (answerControls().type === "matching" && !matchingDragged) {
+    if (answerControls().type === "matching") {
       updateRunLog("检测到匹配/排序下拉题，需要用户手动确认，已跳过自动提交", "warn");
       setStatus("匹配题需要手动选择，未自动提交。");
       return false;
@@ -5252,7 +5187,6 @@
   }
 
   async function processQuestionInner() {
-    matchingDragged = false;
     // Consume the navigation flag up front.  The early returns below (already
     // submitted / publish / auth) used to leave it set, so runAutomation kept
     // hitting "continue" without ever choosing the next target and looked

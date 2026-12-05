@@ -412,7 +412,7 @@ def test_page_agent_has_no_auto_submit() -> None:
     assert "isUnsafeActionLabel" in code
     assert "pageContextForModel" in code
     assert "正确答案：" in code
-    assert "await dragSortable(list[from], list[target]" in code
+    assert "排序/匹配答案已显示在面板；请手动拖拽后提交" in code
     assert "window.confirm" in code
     assert "save-page" in code
     assert "radioGroups" in code
@@ -580,13 +580,15 @@ def test_page_agent_uses_virtual_mouse_for_controls() -> None:
     assert "if (visible(element)) virtualClick(element);" in code
 
 
-def test_page_agent_drags_matching_meanings() -> None:
+def test_page_agent_shows_matching_answers_without_dragging() -> None:
     code = AGENT.read_text(encoding="utf-8")
-    assert "async function dragMatchingOptions(" in code
     assert "sequence-reply-view-item-text" in code
-    assert "matchingDragged" in code
-    assert "已用虚拟鼠标完成匹配拖拽" in code
-    assert "async function dragSortable(source, target, after = false)" in code
+    assert "排序/匹配正确答案" in code
+    assert "排序/匹配答案已显示在面板；请手动拖拽后提交" in code
+    # 匹配题按用户要求不自动拖动，只给答案
+    assert "dragMatchingOptions" not in code
+    assert "dragSortable" not in code
+    assert "已用虚拟鼠标完成匹配拖拽" not in code
 
 
 def test_page_agent_control_panel_is_draggable() -> None:
