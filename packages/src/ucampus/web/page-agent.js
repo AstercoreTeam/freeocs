@@ -3736,6 +3736,13 @@
     const pageWindow = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     const media = pageWindow.navigator?.mediaDevices;
     if (!media) return null;
+    try {
+      // 主世界垫片（document_start 注入）会在页面取走 getUserMedia 之前
+      // 就完成包装，这里只需把它切成“使用注入流”模式。
+      pageWindow.__freeocsSetVirtualMic?.(true);
+    } catch (error) {
+      // Ignore.
+    }
     if (!pageWindow.__ucaMicPatched) {
       const original = media.getUserMedia?.bind(media);
       media.getUserMedia = async (constraints) => {
@@ -3743,6 +3750,50 @@
         return pageWindow.__ucaDubbingStream || original(constraints);
       };
       pageWindow.__ucaMicPatched = true;
+    }
+    // 页面可能在注入之前就缓存了 getUserMedia，因此再接管 MediaRecorder：
+    // 录音时直接把输入流换成我们注入的音频流。
+    if (!pageWindow.__ucaRecorderPatched && typeof pageWindow.MediaRecorder === "function") {
+      const OriginalRecorder = pageWindow.MediaRecorder;
+      class PatchedRecorder extends OriginalRecorder {
+        constructor(stream, options) {
+          let input = stream;
+          try {
+            if (pageWindow.__ucaDubbingStream) input = pageWindow.__ucaDubbingStream;
+          } catch (error) {
+            // Ignore.
+          }
+          super(input, options);
+          pageWindow.__ucaRecorderCalls = (pageWindow.__ucaRecorderCalls || 0) + 1;
+          try {
+            document.documentElement.dataset.ucaRecorderCalls =
+              String(pageWindow.__ucaRecorderCalls);
+          } catch (error) {
+            // Ignore.
+          }
+        }
+      }
+      try {
+        pageWindow.MediaRecorder = PatchedRecorder;
+        pageWindow.__ucaRecorderPatched = true;
+      } catch (error) {
+        // Ignore.
+      }
+    }
+    if (pageWindow.navigator.getUserMedia && !pageWindow.__ucaLegacyMicPatched) {
+      const legacy = pageWindow.navigator.getUserMedia.bind(pageWindow.navigator);
+      pageWindow.navigator.getUserMedia = (constraints, success, failure) => {
+        if (pageWindow.__ucaDubbingStream) {
+          try {
+            success?.(pageWindow.__ucaDubbingStream);
+          } catch (error) {
+            // Ignore.
+          }
+          return;
+        }
+        legacy(constraints, success, failure);
+      };
+      pageWindow.__ucaLegacyMicPatched = true;
     }
     // 角色扮演组件会先查麦克风权限；权限状态不是 granted 时录音按钮会一直
     // disabled。这里把 microphone 的查询结果伪装成已授权。
@@ -4467,7 +4518,8 @@
     await wait(3000);
     updateRunLog(
       `角色扮演：音频上下文 ${context.state}，页面请求麦克风 ` +
-      `${pageWindow.__ucaMicCalls || 0} 次`,
+      `${pageWindow.__ucaMicCalls || 0} 次，MediaRecorder ` +
+      `${pageWindow.__ucaRecorderCalls || 0} 次`,
       "info"
     );
     try { await context.close(); } catch (error) { /* ignore */ }

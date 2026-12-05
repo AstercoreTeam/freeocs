@@ -7,7 +7,7 @@
 
 /* llmFWL browser bridge - background service worker / event page. */
 const ext = globalThis.browser || globalThis.chrome;
-const VERSION = "0.2.4";
+const VERSION = "0.2.5";
 const CLIENT_HEADER = "X-FreeOCS-Client";
 const CLIENT_VALUE = "browser-bridge";
 const DEFAULT_PORT = 8765;
@@ -16,6 +16,25 @@ let config = { port: DEFAULT_PORT, enabled: true };
 let polling = false;
 let lastError = "";
 let targetTabId = null;
+
+// 在 u校园页面脚本之前注入虚拟麦克风垫片（MAIN world）。
+try {
+  if (ext.scripting && typeof ext.scripting.registerContentScripts === "function") {
+    ext.scripting
+      .registerContentScripts([
+        {
+          id: "freeocs-virtual-mic",
+          matches: ["*://ucontent.unipus.cn/*", "*://ucloud.unipus.cn/*"],
+          js: ["mic-shim.js"],
+          runAt: "document_start",
+          world: "MAIN",
+        },
+      ])
+      .catch(() => {});
+  }
+} catch (error) {
+  // 已注册或浏览器不支持时忽略。
+}
 
 function baseUrl() {
   return `http://127.0.0.1:${config.port}`;
