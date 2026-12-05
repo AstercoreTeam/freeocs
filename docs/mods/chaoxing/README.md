@@ -62,6 +62,15 @@ packages/src/chaoxing/
 - 点“下一节”时学习通会弹「当前章节还有任务点未完成，是否去完成？」（去学习 / 下一节），Agent 自动选“下一节”继续，不会卡在这个提示上。
 - **不重复播放已完成视频**：播放前检查 `video.ended` / 接近结尾 / 播放器上的“已看完·已完成”，并在 `localStorage.foc-cx-played-videos` 记录本机完整播放过的视频地址；命中任一条件直接跳过，换任务点或重启应用后也不会重播。
 
+### 文档/PPT 任务点
+
+`ananas/modules/pdf/index.html`（PPT 也走这个 PDF 阅读器）
+
+- 文档任务点的外层 iframe 是 `iframe.insertdoc-online-pdf`，内部是 `#docContainer > #panView`，真正的阅读器里有 `span.pageNum`（每页一个）。
+- 自动浏览：找到含 `span.pageNum` 且可纵向滚动的文档，按视口高度约 0.8 倍逐步 `scrollTop` 到底，每步 0.5 秒，同时派发 `scroll`/`wheel` 事件，让平台把翻页进度记上。
+- 浏览完成（滑到底）后把文档地址记入 `localStorage["foc-cx-viewed-docs"]`（保留最近 300 条），之后再遇到同一份文档直接跳过，不会重复刷。
+- 设置项 `auto_view_document`（默认开）可关闭自动浏览。
+
 ### 鼠标离开检测
 
 播放器在 `videojs-ext` 中监听 `mouseout`：

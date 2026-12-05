@@ -462,3 +462,20 @@ def test_chaoxing_dismisses_pending_task_dialog() -> None:
     assert "function findPendingTaskDialog()" in agent
     assert "还有任务点未完成" in agent
     assert "选择“${pendingDialog.label}”" in agent or "pendingDialog.label" in agent
+
+
+def test_chaoxing_views_document_tasks_once() -> None:
+    import json
+
+    root = Path(__file__).resolve().parent.parent
+    manifest = json.loads((root / "packages/src/chaoxing/manifest.json").read_text(encoding="utf-8"))
+    keys = {field["key"]: field for section in manifest["settings"] for field in section["fields"]}
+    assert keys["auto_view_document"]["type"] == "boolean"
+    assert keys["auto_view_document"]["default"] is True
+
+    agent = (root / "packages/src/chaoxing/web/page-agent.js").read_text(encoding="utf-8")
+    assert "CFG.autoViewDocument = settings.auto_view_document !== false" in agent
+    assert "function findDocTask()" in agent
+    assert "async function viewDocumentTask(task)" in agent
+    assert "foc-cx-viewed-docs" in agent
+    assert "文档/PPT 已完成，跳过重复浏览" in agent

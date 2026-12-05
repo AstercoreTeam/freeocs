@@ -72,6 +72,13 @@
           "help": "开启后只播放课程视频并跳过章节测验、作业和考试，不答题、不自动提交。"
         },
         {
+          "key": "auto_view_document",
+          "type": "boolean",
+          "label": "自动浏览文档/PPT",
+          "default": true,
+          "help": "遇到 PDF/PPT 文档任务点时自动滑到底（每页停留约 0.5 秒），完成后继续下一节。"
+        },
+        {
           "key": "mute_video",
           "type": "boolean",
           "label": "播放时静音",

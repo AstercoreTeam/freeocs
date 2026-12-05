@@ -21,6 +21,7 @@
     keepMouseActive: true,
     playbackRate: 1,
     videoOnly: false,
+    autoViewDocument: true,
     keepPlaybackRate: true,
     autoNextChapter: true,
     autoSubmit: false,
@@ -1670,6 +1671,113 @@
   /* ------------------------------------------------------------------ */
   /* 章节学习页                                                         */
   /* ------------------------------------------------------------------ */
+  const VIEWED_DOC_KEY = 'foc-cx-viewed-docs';
+
+  function docStorageMap() {
+    try {
+      const raw = window.top.localStorage.getItem(VIEWED_DOC_KEY);
+      const data = raw ? JSON.parse(raw) : {};
+      return data && typeof data === 'object' ? data : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function markDocViewed(key) {
+    if (!key) return;
+    try {
+      const data = docStorageMap();
+      data[key] = Date.now();
+      const trimmed = Object.fromEntries(
+        Object.entries(data).sort((left, right) => right[1] - left[1]).slice(0, 300)
+      );
+      window.top.localStorage.setItem(VIEWED_DOC_KEY, JSON.stringify(trimmed));
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  function docTaskKey(doc) {
+    // 文档任务点的 iframe 地址里带 objectid，跨章节稳定；签名地址每次都会变。
+    for (const frame of allDocs()) {
+      let el = null;
+      try {
+        el = frame.querySelector(
+          'iframe.insertdoc-online-pdf, iframe[class*="insertdoc-online"], iframe[class*="ans-attach-online"]'
+        );
+      } catch (error) {
+        el = null;
+      }
+      if (!el) continue;
+      const src = String(el.getAttribute('src') || el.src || '');
+      if (!src) continue;
+      try {
+        const url = new URL(src, location.href);
+        return `${url.pathname}?${url.search}`.slice(0, 900);
+      } catch (error) {
+        return src.slice(0, 900);
+      }
+    }
+    try {
+      return `${location.pathname}|${doc.querySelectorAll('span.pageNum').length}`.slice(0, 900);
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function findDocTask() {
+    if (!CFG.autoViewDocument) return null;
+    for (const doc of allDocs()) {
+      try {
+        const pages = doc.querySelectorAll('span.pageNum');
+        if (pages.length < 2) continue;
+        const scroller = doc.scrollingElement || doc.documentElement;
+        if (!scroller || scroller.scrollHeight <= (scroller.clientHeight || 0) + 100) continue;
+        return {
+          doc,
+          pages: pages.length,
+          scroller,
+          key: docTaskKey(doc),
+          done: /已看完|已学完|已完成/.test(textOf(doc.body)),
+        };
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return null;
+  }
+
+  async function viewDocumentTask(task) {
+    const doc = task.doc;
+    const win = doc.defaultView || window;
+    const scroller = task.scroller;
+    const total = Math.max(scroller.scrollHeight, 1);
+    const step = Math.max(260, Math.floor((win.innerHeight || 600) * 0.8));
+    log(`文档/PPT 任务：共 ${task.pages} 页，开始自动浏览`);
+    setStatus('正在自动浏览文档/PPT…');
+    let position = 0;
+    let guard = 0;
+    while (position < total && !S.stopped && guard < 500) {
+      guard += 1;
+      position = Math.min(total, position + step);
+      try {
+        scroller.scrollTop = position;
+        win.scrollTo?.(0, position);
+        win.dispatchEvent(new Event('scroll'));
+        doc.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: step, bubbles: true, cancelable: true,
+        }));
+      } catch (error) {
+        /* ignore */
+      }
+      await sleep(500);
+    }
+    if (S.stopped) return false;
+    log('文档/PPT 已滑到底');
+    await sleep(1200);
+    return true;
+  }
+
   function findPendingTaskDialog() {
     // 点“下一节”时学习通会弹「当前章节还有任务点未完成，是否去完成？」，
     // 按钮是“去学习 / 下一节”。我们要继续往下走，所以点“下一节”。
@@ -1770,11 +1878,11 @@
         continue;
       }
       // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
-      if (!findPopup() && !questionRoots().length && !findVideo(played)) {
+      if (!findPopup() && !questionRoots().length && !findVideo(played) && !findDocTask()) {
         log('等待章节内容加载…');
         for (let wait = 0; wait < 15 && !S.stopped; wait++) {
           await sleep(800);
-          if (findPopup() || questionRoots().length || findVideo(played)) break;
+          if (findPopup() || questionRoots().length || findVideo(played) || findDocTask()) break;
         }
         if (S.stopped) return false;
       }
@@ -1835,6 +1943,20 @@
         lastNext = null;
         sameNext = 0;
         continue;
+      }
+      const docTask = findDocTask();
+      if (docTask) {
+        const key = docTask.key;
+        const viewed = Boolean(key && docStorageMap()[key]);
+        if (viewed || docTask.done) {
+          log('文档/PPT 已完成，跳过重复浏览');
+        } else if (await viewDocumentTask(docTask)) {
+          markDocViewed(key);
+          log('文档/PPT 浏览完成');
+        } else {
+          return false;
+        }
+        await sleep(800);
       }
       const video = findVideo(played);
       if (video && CFG.playVideo) {
@@ -1991,6 +2113,7 @@
     if (!settings || typeof settings !== 'object') return;
     CFG.playVideo = settings.play_video !== false;
     CFG.videoOnly = settings.video_only === true;
+    CFG.autoViewDocument = settings.auto_view_document !== false;
     CFG.muteVideo = settings.mute_video !== false;
     CFG.keepMouseActive = settings.keep_mouse_active !== false;
     CFG.keepPlaybackRate = settings.keep_playback_rate !== false;
