@@ -479,3 +479,15 @@ def test_chaoxing_views_document_tasks_once() -> None:
     assert "async function viewDocumentTask(task)" in agent
     assert "foc-cx-viewed-docs" in agent
     assert "文档/PPT 已完成，跳过重复浏览" in agent
+
+
+def test_chaoxing_plays_every_video_on_the_page() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "function pageVideos()" in agent
+    assert "async function scrollVideoIntoView(video)" in agent
+    assert "async function waitVideoReady(video" in agent
+    assert "本页检测到 ${pendingVideos.length} 个视频任务点" in agent
+    # 已完成的判断只看播放器自己的界面文本，避免父页面“已完成”误伤同页其它视频
+    assert "video.ownerDocument?.body?.innerText" in agent

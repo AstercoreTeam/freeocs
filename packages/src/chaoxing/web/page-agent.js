@@ -695,16 +695,12 @@
     } catch (error) {
       /* ignore */
     }
-    // 播放器或任务卡片上的“已看完/已完成”标记。
+    // 只看视频所在播放器自己的界面文本；父页面/任务卡片里的“已完成”属于
+    // 其它任务点，不能当成这个视频已经播完（同页多视频时会误跳过）。
     try {
-      let host = video.parentElement;
-      for (let depth = 0; host && depth < 4; depth += 1) {
-        const cls = String(host.className || '');
-        if (/video|card|task|job/i.test(cls)) break;
-        host = host.parentElement;
-      }
-      const text = textOf(host || video.parentElement);
-      if (/已看完|已学完|视频已完成|看完了/.test(text)) return true;
+      const uiText = String(video.ownerDocument?.body?.innerText || '')
+        .replace(/\s+/g, ' ');
+      if (/已看完|看完了|视频已完成/.test(uiText)) return true;
     } catch (error) {
       /* ignore */
     }
@@ -1747,6 +1743,46 @@
     return null;
   }
 
+  function pageVideos() {
+    const videos = [];
+    for (const doc of allDocs()) {
+      try {
+        for (const video of doc.querySelectorAll('video')) {
+          if (!videos.includes(video)) videos.push(video);
+        }
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return videos;
+  }
+
+  async function scrollVideoIntoView(video) {
+    try {
+      const frame = video.ownerDocument?.defaultView?.frameElement;
+      if (frame && typeof frame.scrollIntoView === 'function') {
+        frame.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    await sleep(700);
+  }
+
+  async function waitVideoReady(video, timeout = 9000) {
+    const started = Date.now();
+    while (Date.now() - started < timeout && !S.stopped) {
+      if (video.readyState >= 1 && Number.isFinite(video.duration)) return true;
+      try {
+        video.load?.();
+      } catch (error) {
+        /* ignore */
+      }
+      await sleep(500);
+    }
+    return Boolean(video.readyState >= 1);
+  }
+
   async function viewDocumentTask(task) {
     const doc = task.doc;
     const win = doc.defaultView || window;
@@ -1878,11 +1914,13 @@
         continue;
       }
       // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
-      if (!findPopup() && !questionRoots().length && !findVideo(played) && !findDocTask()) {
+      if (!findPopup() && !questionRoots().length && !findVideo(played) && !findDocTask() &&
+        !pageVideos().some((item) => !played.has(item))) {
         log('等待章节内容加载…');
         for (let wait = 0; wait < 15 && !S.stopped; wait++) {
           await sleep(800);
-          if (findPopup() || questionRoots().length || findVideo(played) || findDocTask()) break;
+          if (findPopup() || questionRoots().length || findVideo(played) || findDocTask() ||
+            pageVideos().some((item) => !played.has(item))) break;
         }
         if (S.stopped) return false;
       }
@@ -1958,17 +1996,26 @@
         }
         await sleep(800);
       }
-      const video = findVideo(played);
-      if (video && CFG.playVideo) {
-        if (videoAlreadyDone(video)) {
-          log('视频已完成，跳过重复播放');
-          played.add(video);
-          await sleep(600);
-        } else {
+      // 同一个章节页可能有多个视频任务点，逐个播放，不能只处理第一个。
+      const pendingVideos = pageVideos().filter((item) => !played.has(item));
+      if (pendingVideos.length && CFG.playVideo) {
+        log(`本页检测到 ${pendingVideos.length} 个视频任务点`);
+        for (const video of pendingVideos) {
+          if (S.stopped) return false;
+          await scrollVideoIntoView(video);
+          if (!(await waitVideoReady(video))) {
+            log('视频尚未加载出时长，本轮先跳过', true);
+            continue;
+          }
+          if (videoAlreadyDone(video)) {
+            log('视频已完成，跳过重复播放');
+            played.add(video);
+            continue;
+          }
           if (!(await playVideoToEnd(video))) return false;
           played.add(video);
           markVideoPlayed(video);
-          await sleep(1200);
+          await sleep(1000);
         }
       }
       const next = nextTaskControl();
