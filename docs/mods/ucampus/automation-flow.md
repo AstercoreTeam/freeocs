@@ -240,6 +240,17 @@ Self-check）会先命中侧边目录跳转，跳到 “Opening the show” 这�
 `.role-list-wrapper` 就返回 `roleplay`；`answerRoleplay` 支持从角色卡片里
 选一个（默认最后一个）并点击 Start/开始按钮，再进入原来的录音流程。
 
+## 10.97 角色扮演录音交互加固（2026-12-05）
+
+新版角色扮演第二步的结构：`.role-reply` → `Step 2. Start role-play` →
+`.control-box` 里有播放示范音轨的 `.audio-control-trumpet`、麦克风
+`.record-seat`，真正录音的 `.ucomp-recorder` 默认带 `disabled`。
+
+- 麦克风优先点 `.role-reply .record-seat`
+- 点完最多重试 12 次（每次 0.6s），直到 `.ucomp-recorder` 不再是 `disabled`
+- 停止录音后轮询最多 15s 读评分；读不到会打印页面文本片段方便定位
+- 合成语音前先记一条日志，避免首次加载 TTS 模型（约 1 分钟）被误认为卡死
+
 ## 11. 排序题
 
 **不自动拖拽**（用户明确要求）：只把正确顺序和对应关系显示在面板里，由用户手动拖。

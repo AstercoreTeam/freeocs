@@ -4066,8 +4066,11 @@
       item.role.toLowerCase() === role.toLowerCase()
     );
     const mic = [...doc.querySelectorAll(
+      ".role-reply .record-seat, .role-reply .button-record, " +
       "img[alt='录音'], img[help='录音'], [class*='record']"
-    )].find(visible);
+    )].find((element) =>
+      visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
+    );
     if (!mic) throw new Error("未找到角色扮演麦克风按钮。");
     updateRunLog(`角色扮演：${role}，共 ${learnerLines.length} 句`, "info");
 
@@ -4075,6 +4078,7 @@
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
     const context = new AudioContextClass();
     await resumeAudioContext(context);
+    updateRunLog("角色扮演：正在合成语音（首次加载 TTS 模型可能较慢）…", "info");
     const buffers = [];
     for (const line of learnerLines) {
       const blob = await request("/api/speech", {
@@ -4100,20 +4104,26 @@
     source.connect(destination);
     pageWindow.__ucaDubbingStream = destination.stream;
 
-    mic.click();
-    await wait(600);
+    virtualClick(mic);
+    await wait(800);
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const recorder = doc.querySelector(".role-reply .ucomp-recorder");
+      if (!recorder || !/disabled/.test(String(recorder.className || ""))) break;
+      virtualClick(mic);
+      await wait(600);
+    }
     source.start();
     updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
     await wait(total * 1000 + 1800);
-    mic.click();
-    await wait(5000);
+    virtualClick(mic);
+    await wait(3000);
     try { source.stop(); } catch (_) {}
     await context.close();
     pageWindow.__ucaDubbingStream = null;
     dismissRecordingError();
     await wait(500);
 
-    const scores = [...doc.querySelectorAll("*")]
+    const readScores = () => [...doc.querySelectorAll("*")]
       .filter((element) => {
         const value = (element.innerText || "").trim();
         return /^\d{1,3}$/.test(value) && !element.querySelector("*") &&
@@ -4122,6 +4132,14 @@
       })
       .map((element) => Number(element.innerText.trim()))
       .filter((value) => value <= 100);
+    let scores = readScores();
+    for (let attempt = 0; attempt < 15 && !scores.length; attempt += 1) {
+      await wait(1000);
+      scores = readScores();
+    }
+    if (!scores.length) {
+      updateRunLog(`角色扮演：10 秒内没有读到评分（页面文本：${(doc.body?.innerText || "").replace(/\s+/g, " ").slice(0, 120)}）`, "warn");
+    }
     const average = scores.length
       ? scores.reduce((sum, value) => sum + value, 0) / scores.length
       : 0;
