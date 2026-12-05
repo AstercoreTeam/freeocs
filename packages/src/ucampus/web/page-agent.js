@@ -4187,26 +4187,44 @@
 
   function dismissRecordTimeout() {
     for (const doc of pageDocuments()) {
-      // 不限定容器：任何可见元素只要带“启动录音超时”就当作弹窗，
-      // 再在它附近的最近公共容器里找确认按钮。
-      const nodes = [...doc.querySelectorAll(
-        "body *"
-      )];
-      for (const node of nodes) {
+      // 先处理 antd 的对话框：按钮文字常被排成“确 定”，需要去掉空白再匹配。
+      const modals = [...doc.querySelectorAll(".ant-modal-wrap, .ant-modal, [class*='dialog'], [class*='modal']")]
+        .filter((node) => visible(node) && RECORD_TIMEOUT_TEXT.test(node.innerText || ""));
+      for (const modal of modals) {
+        const buttons = [...modal.querySelectorAll("button, .ant-btn, a, span, div")]
+          .filter((element) => visible(element) &&
+            /^(确定|知道了|好的|关闭|重试|OK)$/i.test(
+              (element.innerText || "").replace(/\s+/g, "")
+            ));
+        const button = buttons[buttons.length - 1];
+        if (button) {
+          if (!reactClick(button)) nativeClick(button);
+          return true;
+        }
+        const primary = modal.querySelector(".ant-modal-footer .ant-btn-primary, .ant-btn-primary");
+        if (primary) {
+          if (!reactClick(primary)) nativeClick(primary);
+          return true;
+        }
+      }
+      // 兜底：任何可见短文本带“录音超时/麦克风”的容器。
+      for (const node of doc.querySelectorAll("body *")) {
         if (!visible(node)) continue;
         const text = (node.innerText || "").trim();
         if (!text || text.length > 120) continue;
         if (!RECORD_TIMEOUT_TEXT.test(text)) continue;
         const container = node.closest(
-          ".ant-modal, .ant-modal-root, .layui-layer, [class*='dialog'], " +
-          "[class*='modal'], [class*='popup'], [class*='toast'], [class*='confirm']"
+          ".ant-modal-wrap, .ant-modal, .layui-layer, [class*='dialog'], " +
+          "[class*='modal'], [class*='popup'], [class*='confirm']"
         ) || node;
         const buttons = [...container.querySelectorAll("button, .ant-btn, a, span, div")]
           .filter((element) => visible(element) &&
-            /^(确定|知道了|好的|关闭|重试|OK|知道了！)$/i.test((element.innerText || "").trim()));
+            /^(确定|知道了|好的|关闭|重试|OK)$/i.test(
+              (element.innerText || "").replace(/\s+/g, "")
+            ));
         const button = buttons[buttons.length - 1];
         if (button) {
-          if (!reactClick(button)) virtualClick(button);
+          if (!reactClick(button)) nativeClick(button);
           return true;
         }
       }
