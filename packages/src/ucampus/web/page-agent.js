@@ -1590,6 +1590,17 @@
     return true;
   }
 
+  function strongBlankFields(doc) {
+    // Fill-in-the-blank exercises often sit next to a "record/playback"
+    // control that shares the class U校园 uses for oral practice.  Only treat
+    // a page as dubbing when no blank input exists anywhere on it.
+    const scoop = [...doc.querySelectorAll(".comp-abs-input input")]
+      .filter((element) => element && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+    const inputboxes = [...doc.querySelectorAll(".question-inputbox-input, .fe-scoop input")]
+      .filter((element) => visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+    return [...scoop, ...inputboxes];
+  }
+
   function answerControls() {
     const docs = pageDocuments();
     for (const doc of docs) {
@@ -1739,7 +1750,16 @@
         if (items.every((item) => !item.text || /^第 \d+ 句$/.test(item.text))) {
           return { type: "unsupported", reason: "无法提取朗读句子文本。", doc };
         }
-        return { type: "dubbing", items, doc };
+        const blankCount = pageDocuments().reduce(
+          (count, each) => count + strongBlankFields(each).length,
+          0
+        );
+        // Same page renders fill-in inputs: the record control is for
+        // listening/pronunciation, the task itself is blanks.
+        if (!blankCount) {
+          return { type: "dubbing", items, doc };
+        }
+        updateRunLog("检测到填空输入框，按填空处理（忽略同页的录音控件）", "info");
       }
 
       const sortable = doc.querySelector(".sortable-list-wrapper");
