@@ -3118,6 +3118,13 @@
   }
 
   function nextLearningTarget(preferCatalog = false) {
+    // 题目页里“下一题”才是正确的下一步；先切子板块会把模块内的题目跳过。
+    const inPageNext = nextQuestionButton();
+    if (inPageNext) {
+      const label = (inPageNext.innerText || inPageNext.getAttribute("aria-label") ||
+        inPageNext.getAttribute("title") || "下一题").trim();
+      return { element: inPageNext, label };
+    }
     const sectionTab = nextSectionTab();
     if (sectionTab) return sectionTab;
     // Always finish the current Practice tabs before jumping to the next
@@ -3127,12 +3134,6 @@
     if (preferCatalog) {
       const catalog = nextCatalogSection();
       if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
-    }
-    const nextButton = nextQuestionButton();
-    if (nextButton) {
-      const label = (nextButton.innerText || nextButton.getAttribute("aria-label") ||
-        nextButton.getAttribute("title") || "下一题").trim();
-      return { element: nextButton, label };
     }
     const catalog = nextCatalogSection();
     if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
@@ -6760,7 +6761,9 @@
         updateRunLog(
           `跳转到：${next.label} 坐标 (${Math.round(targetRect.left)},${Math.round(targetRect.top)})`
         );
-        next.element.click();
+        if (!reactClick(next.element)) {
+          if (!nativeClick(next.element)) next.element.click();
+        }
         let changed = false;
         if (next.sectionTab) {
           // Wait for the SPA to finish rendering before deciding the click did
