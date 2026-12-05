@@ -4134,14 +4134,24 @@
     source.connect(destination);
     pageWindow.__ucaDubbingStream = destination.stream;
 
+    const recorderState = () => {
+      const node = doc.querySelector(".role-reply .ucomp-recorder") ||
+        doc.querySelector(".ucomp-recorder");
+      return node ? String(node.className || "") : "";
+    };
     virtualClick(micTarget());
     await wait(900);
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const recorder = doc.querySelector(".role-reply .ucomp-recorder") ||
-        doc.querySelector(".ucomp-recorder");
-      if (!recorder || !/disabled/.test(String(recorder.className || ""))) break;
+    for (let attempt = 0; attempt < 4 && /disabled/.test(recorderState()); attempt += 1) {
       virtualClick(micTarget());
       await wait(600);
+    }
+    if (/disabled/.test(recorderState())) {
+      // 录音没真正开始就不要播 TTS、也不要等完整时长，直接失败并说明原因。
+      try { await context.close(); } catch (error) { /* ignore */ }
+      pageWindow.__ucaDubbingStream = null;
+      throw new Error(
+        "角色扮演录音控件没有启动（.ucomp-recorder 仍是 disabled），已中止本次录制"
+      );
     }
     source.start();
     updateRunLog(`开始录制角色扮演，时长约 ${Math.round(total)} 秒`, "info");
