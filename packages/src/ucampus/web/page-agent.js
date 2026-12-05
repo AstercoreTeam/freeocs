@@ -1654,6 +1654,9 @@
       element &&
       visible(element) &&
       !element.disabled &&
+      // 只读输入框是题面展示用的空缺（无法填写），不是待作答的填空题；
+      // 这类页面只需要把句子录出来（混合题型）。
+      !element.readOnly &&
       !String(element.value || "").trim() &&
       !element.closest("#uca-panel, #freeocs-ucampus-panel");
     const scoop = [...doc.querySelectorAll(".comp-abs-input input")].filter(pending);
