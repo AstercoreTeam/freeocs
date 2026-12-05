@@ -4034,8 +4034,24 @@
       const roleCard = cards.length ? cards[cards.length - 1] : null;
       if (roleCard) {
         role = (roleCard.innerText || "").trim().split(/\s+/)[0];
-        roleCard.click();
-        await wait(1500);
+        // 和录音按钮一样，React 的处理挂在卡片内部的 label/svg 上。
+        const roleTarget = roleCard.querySelector("label") ||
+          roleCard.querySelector("svg path, svg use, svg *") || roleCard;
+        virtualClick(roleTarget);
+        let step2 = false;
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          await wait(500);
+          if (/Step\s*2|Start role-play/i.test(doc.body?.innerText || "")) {
+            step2 = true;
+            break;
+          }
+          virtualClick(roleTarget);
+        }
+        if (!step2) {
+          throw new Error("角色选择后没有进入录音步骤（角色卡片可能要点内部 label/svg）");
+        }
+        updateRunLog(`角色扮演：已选择 ${role}，进入录音步骤`, "info");
+        await wait(500);
       }
     }
     if (!role) throw new Error("无法确定角色扮演角色。");
@@ -4068,9 +4084,16 @@
     const findMic = () => [...doc.querySelectorAll(
       ".role-reply .record-seat, .role-reply .button-record, " +
       "img[alt='录音'], img[help='录音'], [class*='record']"
-    )].find((element) =>
-      visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
-    );
+    )].find((element) => {
+      if (!visible(element) || element.closest("#uca-panel, #freeocs-ucampus-panel")) {
+        return false;
+      }
+      const rect = element.getBoundingClientRect();
+      // 隐藏的 swiper 页里也有同样的按钮，只认真正显示在视口里的那个。
+      return rect.width > 5 && rect.height > 5 &&
+        rect.left >= 0 && rect.top >= 0 &&
+        rect.left < (window.innerWidth || 1200);
+    });
     const micHost = findMic();
     if (!micHost) throw new Error("未找到角色扮演麦克风按钮。");
     // React 的点击处理挂在麦克风图标内部的 svg/path 上，点外层 div 不会触发录音。
