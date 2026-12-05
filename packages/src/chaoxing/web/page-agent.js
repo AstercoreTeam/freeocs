@@ -1769,18 +1769,34 @@
     await sleep(700);
   }
 
-  async function waitVideoReady(video, timeout = 9000) {
+  async function waitVideoReady(video, timeout = 6000) {
     const started = Date.now();
     while (Date.now() - started < timeout && !S.stopped) {
       if (video.readyState >= 1 && Number.isFinite(video.duration)) return true;
-      try {
-        video.load?.();
-      } catch (error) {
-        /* ignore */
-      }
       await sleep(500);
     }
     return Boolean(video.readyState >= 1);
+  }
+
+  function kickVideoPlayer(video) {
+    // 学习通的视频要等封面的播放按钮被点过才开始加载；不要用 video.load()
+    // 反复重置，否则一直拿不到时长。
+    try {
+      const doc = video.ownerDocument;
+      const button = doc.querySelector(
+        '.vjs-big-play-button, .vjs-play-control, .play-btn, ' +
+        '[class*="play-button"], [class*="play_btn"], .vjs-poster'
+      );
+      if (button) {
+        clickEl(button);
+        return;
+      }
+      video.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      video.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      if (typeof video.click === 'function') video.click();
+    } catch (error) {
+      /* ignore */
+    }
   }
 
   async function viewDocumentTask(task) {
@@ -2003,9 +2019,18 @@
         for (const video of pendingVideos) {
           if (S.stopped) return false;
           await scrollVideoIntoView(video);
-          if (!(await waitVideoReady(video))) {
-            log('视频尚未加载出时长，本轮先跳过', true);
+          const source = video.currentSrc || video.src ||
+            video.querySelector('source')?.getAttribute('src') || '';
+          if (!source) {
+            log('视频地址为空，跳过该视频', true);
+            played.add(video);
             continue;
+          }
+          if (!(await waitVideoReady(video))) {
+            // 还没加载出时长：点一下封面播放按钮触发加载，再等一轮；
+            // 仍然没有就交给 playVideoToEnd（它的 play() 也会触发加载）。
+            kickVideoPlayer(video);
+            await waitVideoReady(video);
           }
           if (videoAlreadyDone(video)) {
             log('视频已完成，跳过重复播放');

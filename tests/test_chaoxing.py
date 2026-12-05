@@ -491,3 +491,13 @@ def test_chaoxing_plays_every_video_on_the_page() -> None:
     assert "本页检测到 ${pendingVideos.length} 个视频任务点" in agent
     # 已完成的判断只看播放器自己的界面文本，避免父页面“已完成”误伤同页其它视频
     assert "video.ownerDocument?.body?.innerText" in agent
+
+
+def test_chaoxing_kicks_lazy_video_player() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "function kickVideoPlayer(video)" in agent
+    assert "vjs-big-play-button" in agent
+    assert "视频地址为空，跳过该视频" in agent
+    assert "视频尚未加载出时长，本轮先跳过" not in agent
