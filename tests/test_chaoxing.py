@@ -453,3 +453,12 @@ def test_chaoxing_video_only_and_no_replay() -> None:
     assert "function markVideoPlayed(video)" in agent
     assert "foc-cx-played-videos" in agent
     assert "视频已完成，跳过重复播放" in agent
+
+
+def test_chaoxing_dismisses_pending_task_dialog() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "function findPendingTaskDialog()" in agent
+    assert "还有任务点未完成" in agent
+    assert "选择“${pendingDialog.label}”" in agent or "pendingDialog.label" in agent

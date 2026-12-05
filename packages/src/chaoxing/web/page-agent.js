@@ -1670,6 +1670,29 @@
   /* ------------------------------------------------------------------ */
   /* 章节学习页                                                         */
   /* ------------------------------------------------------------------ */
+  function findPendingTaskDialog() {
+    // 点“下一节”时学习通会弹「当前章节还有任务点未完成，是否去完成？」，
+    // 按钮是“去学习 / 下一节”。我们要继续往下走，所以点“下一节”。
+    for (const doc of allDocs()) {
+      const nodes = doc.querySelectorAll(
+        '.layui-layer, .layui-layer-page, .layui-layer-dialog, .popDiv, ' +
+        '[class*="dialog"], [class*="pop-box"]'
+      );
+      for (const node of nodes) {
+        if (!rendered(node)) continue;
+        const text = textOf(node);
+        if (!/还有任务点未完成|任务点未完成/.test(text)) continue;
+        const buttons = [...node.querySelectorAll(
+          'button, a, span, div, [role="button"], .layui-layer-btn a'
+        )].filter((el) => rendered(el) && textOf(el));
+        const next = buttons.find((el) => /^下一节$/.test(textOf(el)));
+        if (next) return { el: next, label: '下一节' };
+        return null;
+      }
+    }
+    return null;
+  }
+
   function nextTaskControl() {
     // mooc2 章节页顶部固定有 #prevNextFocusNext（onclick=PCount.next），
     // 这是最可靠的“下一节”入口；它不在 iframe 里，切换任务点时不会失效。
@@ -1739,6 +1762,13 @@
     let sameQuiz = 0;
     for (let i = 0; i < CFG.maxTasksPerRun; i++) {
       if (S.stopped) return false;
+      const pendingDialog = findPendingTaskDialog();
+      if (pendingDialog) {
+        log(`提示“当前章节还有任务点未完成”，选择“${pendingDialog.label}”`);
+        await humanClick(pendingDialog.el, pendingDialog.label);
+        await sleep(2000);
+        continue;
+      }
       // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
       if (!findPopup() && !questionRoots().length && !findVideo(played)) {
         log('等待章节内容加载…');
