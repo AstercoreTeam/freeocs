@@ -1627,10 +1627,18 @@
     // Fill-in-the-blank exercises often sit next to a "record/playback"
     // control that shares the class U校园 uses for oral practice.  Only treat
     // a page as dubbing when no blank input exists anywhere on it.
-    const scoop = [...doc.querySelectorAll(".comp-abs-input input")]
-      .filter((element) => element && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+    // 只有“空着的”输入框才算待填空：选词填空做完后这些输入框还在页面上，
+    // 若把已填好的也算进去，混合题型（填空 + 逐句朗读）会永远判成填空题，
+    // 朗读控件被忽略、流程反复循环。
+    const pending = (element) =>
+      element &&
+      visible(element) &&
+      !element.disabled &&
+      !String(element.value || "").trim() &&
+      !element.closest("#uca-panel, #freeocs-ucampus-panel");
+    const scoop = [...doc.querySelectorAll(".comp-abs-input input")].filter(pending);
     const inputboxes = [...doc.querySelectorAll(".question-inputbox-input, .fe-scoop input")]
-      .filter((element) => visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+      .filter(pending);
     return [...scoop, ...inputboxes];
   }
 
