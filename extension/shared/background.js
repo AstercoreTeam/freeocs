@@ -337,6 +337,20 @@ async function handleMessage(message, sender) {
       return { ok: false, error: String(error && error.message ? error.message : error) };
     }
   }
+  if (message.type === "freeocs:inject-mic-shim") {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null) return { ok: false, error: "缺少目标标签页" };
+    try {
+      await ext.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: "MAIN",
+        files: ["mic-shim.js"],
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  }
   if (message.type === "freeocs:inject-agent") {
     const tabId = sender.tab && sender.tab.id;
     const frameId = typeof sender.frameId === "number" ? sender.frameId : 0;
