@@ -4520,19 +4520,22 @@
       return null;
     };
 
-    const playLine = (buffer) => {
+    // 每句一条音轨，预先在已运行的上下文里建好；垫片按顺序分配。
+    const lineDests = learnerLines.map(() => {
       try {
-        const sinks = [
-          ...(pageWindow.__ucaVirtualDests || []),
-          pageWindow.__ucaVirtualDest,
-          destination,
-        ].filter((item, index, list) => item && list.indexOf(item) === index);
-        try { pageWindow.__ucaVirtualContext?.resume?.(); } catch (error) { /* ignore */ }
+        return context.createMediaStreamDestination();
+      } catch (error) {
+        return null;
+      }
+    });
+    try { pageWindow.__ucaVirtualPool = [...lineDests]; } catch (error) { /* ignore */ }
+
+    const playLine = (buffer, index) => {
+      try {
+        const sink = lineDests[index] || lineDests[lineDests.length - 1] || destination;
         const node = context.createBufferSource();
         node.buffer = buffer;
-        for (const sink of sinks) {
-          try { node.connect(sink); } catch (error) { /* ignore */ }
-        }
+        try { node.connect(sink); } catch (error) { /* ignore */ }
         // 同时从扬声器放出来：如果页面没使用注入的流（而是真实麦克风），
         // 声音也能被麦克风采到。
         try { node.connect(context.destination); } catch (error) { /* ignore */ }
@@ -4627,7 +4630,7 @@
           await wait(300);
           continue;
         }
-        playLine(buffers[nextIndex]);
+        playLine(buffers[nextIndex], nextIndex);
         updateRunLog(
           `角色扮演：播放第 ${nextIndex + 1}/${buffers.length} 句`,
           "info"

@@ -28,22 +28,25 @@
     return state.context;
   };
 
-  // 页面每次录音结束可能会 stop() 掉音轨，复用同一个 stream 会导致第二句
-  // 起不来（表现为“录音启动超时”），所以每次请求都新建一个 destination。
-  const freshStream = () => {
+  // 优先使用页面 agent 预先在“已运行”的 AudioContext 里建好的音轨池：
+  // 垫片自己创建的上下文在无用户手势时是 suspended，灌进去的声音是静音。
+  const nextStream = () => {
+    const pool = globalThis.__ucaVirtualPool;
+    if (Array.isArray(pool) && pool.length) {
+      const destination = pool.shift();
+      if (destination && destination.stream) {
+        globalThis.__ucaVirtualDest = destination;
+        globalThis.__ucaDubbingStream = destination.stream;
+        return destination.stream;
+      }
+    }
+    if (globalThis.__ucaDubbingStream) return globalThis.__ucaDubbingStream;
     const context = ensureContext();
     if (!context) return null;
     try {
       const destination = context.createMediaStreamDestination();
-      state.destination = destination;
       globalThis.__ucaVirtualDest = destination;
       globalThis.__ucaDubbingStream = destination.stream;
-      // 页面每句可能多次请求麦克风，实际录的不一定是最新那条；
-      // 保留所有音轨，页面 agent 会同时往每条里灌声音。
-      const list = globalThis.__ucaVirtualDests || [];
-      list.push(destination);
-      while (list.length > 8) list.shift();
-      globalThis.__ucaVirtualDests = list;
       return destination.stream;
     } catch (error) {
       return null;
@@ -52,7 +55,7 @@
 
   const virtualStream = () => {
     if (!state.enabled) return null;
-    return freshStream();
+    return nextStream();
   };
 
   globalThis.__freeocsSetVirtualMic = (enabled) => {
