@@ -734,16 +734,29 @@
           }))
           .filter((option) => option.text);
         const groupText = (group.innerText || "").slice(0, 1000);
+        // 有些题面写在 Directions 里，而 .ques-title 是空的（例如语音练习的
+        // “Choose the words in which the stressed syllable changes.”）。
+        let stem = textWithUnderline(group.querySelector(".ques-title")).trim();
+        if (!stem) {
+          const host = group.closest(".question-basic, .question-wrap, .layout-container") ||
+            group.parentElement;
+          const direction = host?.querySelector(
+            ".layout-direction-container .abs-direction, .abs-direction"
+          );
+          stem = textWithUnderline(direction).trim();
+        }
         return {
           element: group,
-          stem: textWithUnderline(group.querySelector(".ques-title")).trim(),
+          stem,
           options,
           // Existing selections are intentionally ignored; the user wants
           // pre-filled pages re-answered.
           answered: false,
           multi: Boolean(group.querySelector(
             "[role='checkbox'], input[type='checkbox'], .checkbox, .check-box"
-          )) || /multiple|choose all|select all|多选|选出所有|所有正确/i.test(groupText),
+          )) || /multipleChoice|multiChoice|multiple_choice/i.test(
+            String(group.className || "")
+          ) || /multiple|choose all|select all|多选|选出所有|所有正确/i.test(groupText),
         };
       })
       .filter((group) => group.options.length >= 2);

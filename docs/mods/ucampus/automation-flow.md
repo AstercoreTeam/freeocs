@@ -209,6 +209,15 @@ waiting
 - 执行后只走安全导航
 - 失败则停在当前页并提示；不会因为模块仍在运行而自动重试同一页面
 
+## 10.9 题面为空时回退到 Directions（2026-12-05）
+
+语音练习的选择题（如 Pronunciation → Oral practice 3）把题目写在
+`.layout-direction-container .abs-direction` 里，而 `.ques-title` 是空节点，
+旧逻辑拿不到题干就报“无法从页面提取当前题目文本”并停止。
+
+现在 `.ques-title` 为空时回退到 Directions 文本；同时把
+`.question-common-abs-choice.multipleChoice` 识别为多选（之前只认 checkbox 和多选文案）。
+
 ## 11. 排序题
 
 **不自动拖拽**（用户明确要求）：只把正确顺序和对应关系显示在面板里，由用户手动拖。
