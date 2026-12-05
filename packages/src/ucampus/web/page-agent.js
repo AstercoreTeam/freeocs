@@ -4478,14 +4478,25 @@
       const row = activeRow();
       const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
       const indicator = recordingIndicator();
-      // 真正的录音开始信号：垫片捕获到页面请求麦克风/构造 MediaRecorder。
-      const micStartedAt = Number(pageWindow.__ucaMicStartedAt || 0) || 0;
-      const micFresh = micStartedAt > 0 && Date.now() - micStartedAt < 5000;
-      if (isMine && (micFresh || indicator) && !stopping) {
+      // 录音真正开始的标志：录音环 circle-progress 的 stroke-dashoffset
+      // 开始递减（计时在走）。麦克风请求可能发生在会话初始化阶段，不可靠。
+      const ringProgress = (() => {
+        const circle = indicator?.querySelector("circle.circle-progress");
+        if (!circle) return null;
+        const dash = Number.parseFloat(String(circle.style.strokeDasharray || "0"));
+        const offset = Number.parseFloat(String(circle.style.strokeDashoffset || "0"));
+        if (!(dash > 0) || !Number.isFinite(offset)) return null;
+        return (dash - offset) / dash;
+      })();
+      const recordingStarted = ringProgress !== null && ringProgress > 0.001;
+      if (isMine && recordingStarted && !stopping) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
-        // 录音开始时有提示音，等它放完再出声，否则会被录进提示音。
-        await wait(1700);
-        pageWindow.__ucaMicStartedAt = 0;
+        // 录音计时已在走；再等提示音放完再出声。
+        updateRunLog(
+          `角色扮演：录音计时已开始（进度 ${Math.round((ringProgress || 0) * 100)}%）`,
+          "info"
+        );
+        await wait(1500);
         const stillMine = activeRow() &&
           rowRole(activeRow()).toLowerCase() === role.toLowerCase();
         if (!stillMine || !recordingIndicator()) {
