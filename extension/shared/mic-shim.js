@@ -24,10 +24,21 @@
     state.enabled = Boolean(enabled);
   };
 
+  const stamp = () => {
+    try {
+      globalThis.__ucaMicStartedAt = Date.now();
+    } catch (error) {
+      // Ignore.
+    }
+  };
+
   const wrapGUM = (original) =>
     function (...args) {
       const stream = virtualStream();
-      if (stream) return Promise.resolve(stream);
+      if (stream) {
+        stamp();
+        return Promise.resolve(stream);
+      }
       return original.apply(this, args);
     };
 
@@ -83,6 +94,7 @@
         constructor(stream, options) {
           const replacement = virtualStream();
           super(replacement || stream, options);
+          if (replacement) stamp();
         }
       }
       Patched.__freeocsPatched = true;

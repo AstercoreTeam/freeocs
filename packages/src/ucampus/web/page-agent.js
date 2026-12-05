@@ -4478,10 +4478,14 @@
       const row = activeRow();
       const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
       const indicator = recordingIndicator();
-      if (isMine && indicator && !stopping) {
+      // 真正的录音开始信号：垫片捕获到页面请求麦克风/构造 MediaRecorder。
+      const micStartedAt = Number(pageWindow.__ucaMicStartedAt || 0) || 0;
+      const micFresh = micStartedAt > 0 && Date.now() - micStartedAt < 5000;
+      if (isMine && (micFresh || indicator) && !stopping) {
         // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
         // 录音开始时有提示音，等它放完再出声，否则会被录进提示音。
         await wait(1700);
+        pageWindow.__ucaMicStartedAt = 0;
         const stillMine = activeRow() &&
           rowRole(activeRow()).toLowerCase() === role.toLowerCase();
         if (!stillMine || !recordingIndicator()) {
