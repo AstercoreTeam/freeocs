@@ -4215,7 +4215,14 @@
   }
 
   async function answerRoleplay(controls) {
-    const doc = controls.doc;
+    let doc = controls.doc;
+    // pageDocuments() 里可能有同内容的隐藏副本；真正显示在页面上的是顶层文档，
+    // 点副本不会改变可见 UI，所以优先用顶层 document。
+    try {
+      if (document.querySelector(".question-role-play")) doc = document;
+    } catch (error) {
+      // Ignore.
+    }
     const text = doc.body?.innerText || "";
     const cardElements = [...doc.querySelectorAll(".role-list .role")]
       .filter((element) => visible(element) && (element.innerText || "").trim());
@@ -4245,7 +4252,8 @@
             step2 = true;
             break;
           }
-          if (attempt % 3 === 0 && !reactClick(roleCard) && !reactClick(roleTarget)) {
+          if ((attempt < 4 || attempt % 2 === 0) &&
+            !reactClick(roleCard) && !reactClick(roleTarget)) {
             virtualClick(roleCard);
           }
         }
