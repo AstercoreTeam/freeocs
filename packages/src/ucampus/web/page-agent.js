@@ -1813,6 +1813,18 @@
           return { button, item, text, index };
         });
         if (items.every((item) => !item.text || /^第 \d+ 句$/.test(item.text))) {
+          const passage = passageTextForReadAloud(doc);
+          if (passage) {
+            updateRunLog(
+              `整段朗读题：取到 ${passage.length} 字符正文，按一段录制`,
+              "info"
+            );
+            return {
+              type: "dubbing",
+              items: [{ button: recordButtons[0], item: null, text: passage, index: 0 }],
+              doc,
+            };
+          }
           return { type: "unsupported", reason: "无法提取朗读句子文本。", doc };
         }
         const blankCount = pageDocuments().reduce(
@@ -2438,6 +2450,24 @@
     await wait(1200);
     dismissBlockingDialog();
     await wait(500);
+  }
+
+  function passageTextForReadAloud(doc) {
+    // “Now read the passage aloud”这种整段朗读题：取页面里最长的那段正文。
+    const directions = [
+      doc.querySelector(".abs-direction")?.innerText || "",
+      doc.querySelector(".layout-direction-container")?.innerText || "",
+    ].join(" ");
+    if (!/read\s+(?:the\s+)?passage\s+aloud|read\s+aloud|朗读(?:整段|课文|文章)/i.test(directions)) {
+      return "";
+    }
+    let best = "";
+    for (const node of doc.querySelectorAll(".component-htmlview, .question-reply-content, .text-material-wrapper")) {
+      if (node.closest("#uca-panel, #freeocs-ucampus-panel")) continue;
+      const text = (node.innerText || "").replace(/\s+/g, " ").trim();
+      if (text.length > best.length && text.length >= 80) best = text;
+    }
+    return best.slice(0, 4000);
   }
 
   function nextQuestionButton() {
