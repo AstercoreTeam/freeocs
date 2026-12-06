@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ast
 import subprocess
 from pathlib import Path
 
@@ -82,6 +83,42 @@ def test_linux_build_collects_gtk(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert "--hidden-import=webview.platforms.gtk" in commands[0]
     assert "--hidden-import=gi.repository.WebKit2" in commands[0]
+
+
+def test_build_collects_core_submodules(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(build_app.sys, "platform", "win32")
+    monkeypatch.setattr(build_app.subprocess, "run", fake_run)
+
+    build_app.build(onefile=False, clean=False, name="llmFWL")
+
+    # Packages are loaded from .focpkg at runtime, so PyInstaller cannot see
+    # the core helpers they import (freeocs.agent_state broke 0.2.0 builds).
+    assert "--collect-submodules=freeocs" in commands[0]
+
+
+def test_packages_only_import_existing_core_modules() -> None:
+    imported: set[str] = set()
+    for path in (build_app.ROOT / "packages" / "src").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.startswith("freeocs."):
+                    imported.add(node.module)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("freeocs."):
+                        imported.add(alias.name)
+
+    assert "freeocs.agent_state" in imported
+    for name in imported:
+        target = build_app.ROOT.joinpath(*name.split("."))
+        assert target.with_suffix(".py").is_file() or target.is_dir(), name
 
 
 def test_windows_target_option_is_supported(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -273,6 +273,12 @@ def build(
         "--workpath",
         str(work_dir),
         "--collect-submodules=webview",
+        # Modules loaded from .focpkg at runtime import core helpers that the
+        # entry point never touches, so PyInstaller's static analysis misses
+        # them.  freeocs.agent_state was the first casualty: every packaged
+        # module failed with "No module named 'freeocs.agent_state'" and the
+        # home page showed "模块未加载".  Collect the whole core package.
+        "--collect-submodules=freeocs",
     ]
     icon = ROOT / "assets" / "app.ico"
     if sys.platform == "win32" and icon.is_file():

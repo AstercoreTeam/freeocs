@@ -383,19 +383,22 @@ def build_release(args: argparse.Namespace) -> Path | None:
     chromium_arg = chromium
     try:
         if chromium is not None and _is_link(chromium):
-            staging_root = ROOT / "build"
+            # Stage next to the build output: ``build/freeocs-*`` is treated as
+            # leftover junk and removed by cleanup_residual_dirs(), which can
+            # delete an in-progress staging copy mid-build.
+            staging_root = output_dir
             staging_root.mkdir(parents=True, exist_ok=True)
             chromium_staging = Path(
-                tempfile.mkdtemp(prefix="freeocs-chromium-", dir=str(staging_root))
+                tempfile.mkdtemp(prefix="llmFWL-stage-chromium-", dir=str(staging_root))
             )
             stage_linked_chromium(chromium, chromium_staging)
             chromium_arg = chromium_staging
             print(f"[release] 已复制链接形式的 Chromium：{chromium}")
         if model_sources:
-            staging_root = ROOT / "build"
+            staging_root = output_dir
             staging_root.mkdir(parents=True, exist_ok=True)
             staging = Path(
-                tempfile.mkdtemp(prefix="freeocs-models-", dir=str(staging_root))
+                tempfile.mkdtemp(prefix="llmFWL-stage-models-", dir=str(staging_root))
             )
             model_ids = list(getattr(args, "model_id", None) or [])
             if model_ids:

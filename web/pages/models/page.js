@@ -86,6 +86,19 @@
     }).join("");
   }
 
+  function flashModelCard(root, modelId) {
+    if (!modelId) return;
+    const button = root.querySelector(`.model-download[data-model-id="${CSS.escape(modelId)}"]`);
+    const card = button && button.closest(".model-card");
+    if (!card) return;
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    card.classList.remove("is-flash");
+    // Restart the animation when the same card is targeted twice in a row.
+    void card.offsetWidth;
+    card.classList.add("is-flash");
+    window.setTimeout(() => card.classList.remove("is-flash"), 1600);
+  }
+
   function renderDownloadStatus(container, download, root) {
     if (!download || download.state === "idle") {
       container.hidden = true;
@@ -162,7 +175,7 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">模型下载</h1>
-              <p class="page-subtitle">本地语音、OCR 与 Ollama 模型统一管理，下载过程仅在本机完成。</p>
+              <p class="page-subtitle">本地语音、OCR 与 Ollama 模型统一管理，下载过程仅在本机完成。什么，你不使用模型，那玩不了了。</p>
             </div>
           </div>
           <section class="card model-target">
@@ -228,6 +241,7 @@
         };
 
         renderModels(target.querySelector("#model-list"), result.models || []);
+        flashModelCard(target, params && params.highlight);
         renderDownloadStatus(status, result.download, target);
         installedButton.addEventListener("click", () => void refreshInstalled());
         target.querySelector("#model-target-dir").addEventListener("change", () => void refreshInstalled());

@@ -32,6 +32,59 @@ class MediaApiMixin:
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 
+    def check_model_installed(self, model_id: str) -> dict[str, Any]:
+        """Report whether a catalog model's files already exist on disk.
+
+        The home page uses this to label its "需要模型" chips.  Packaged builds
+        ship models next to the executable (``models/`` and
+        ``_internal/models``), so those roots count as installed too — not just
+        the download directory.
+        """
+        try:
+            from .model_inventory import bundled_model_roots
+
+            manager = self.app.model_downloads
+            wanted = str(model_id or "").strip()
+            entry = next(
+                (item for item in manager.catalog() if item["id"] == wanted), None
+            )
+            if entry is None:
+                raise ValueError(f"未知模型：{wanted or '（空）'}")
+            roots = [Path(manager.default_dir)]
+            try:
+                roots.extend(bundled_model_roots())
+            except Exception:  # noqa: BLE001 - bundling is optional
+                pass
+            files = [str(item) for item in entry.get("files", [])]
+
+            missing: list[str] = []
+            located = ""
+            for name in files:
+                found = False
+                for root in roots:
+                    candidate = root / name
+                    try:
+                        if candidate.is_file() and candidate.stat().st_size > 0:
+                            if not located:
+                                located = str(root)
+                            found = True
+                            break
+                    except OSError:
+                        continue
+                if not found:
+                    missing.append(name)
+            return self._ok(
+                model_id=entry["id"],
+                name=entry["name"],
+                kind=entry.get("kind", "files"),
+                installed=not missing and bool(files),
+                missing=missing,
+                file_count=len(files),
+                directory=located or str(roots[0]),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
     def start_model_download(
         self, model_id: str, target_dir: str, mirror: str = ""
     ) -> dict[str, Any]:

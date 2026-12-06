@@ -279,7 +279,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261205-4";
+      const assetVersion = "20261206-3";
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });
@@ -316,6 +316,9 @@
     if (parts[0] === "settings" && parts[1]) {
       return { id: "settings", params: { section: decodeURIComponent(parts[1]) } };
     }
+    if (parts[0] === "models" && parts[1]) {
+      return { id: "models", params: { highlight: decodeURIComponent(parts[1]) } };
+    }
     const known = ["home", "apps", "models", "guide", "settings", "logs", "ai-calls"];
     if (known.includes(parts[0])) return { id: parts[0], params: {} };
     return null;
@@ -328,6 +331,8 @@
       hash = `#/module/${encodeURIComponent(nextParams.id)}`;
     } else if (id === "settings" && nextParams.section) {
       hash = `#/settings/${encodeURIComponent(nextParams.section)}`;
+    } else if (id === "models" && nextParams.highlight) {
+      hash = `#/models/${encodeURIComponent(nextParams.highlight)}`;
     }
     if (location.hash === hash) {
       loadPage(id, nextParams);
@@ -475,7 +480,7 @@
   window.App = {
     navigate,
     loadScript,
-    assetVersion: "20261205-4",
+    assetVersion: "20261206-3",
     toast: UI.toast,
     get params() { return state.params; },
     get bootstrap() { return state.bootstrap; },

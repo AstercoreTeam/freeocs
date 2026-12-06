@@ -192,6 +192,13 @@ TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchindu
 （只结束可执行文件位于该目录下的进程），再让 PyInstaller 清理旧产物；若仍有文件被外部程序占用，
 会输出“构建目录仍被占用”的可读错误，而不是裸的 `PermissionError: chrome.dll`。
 
+> **核心包必须整包收集。** 内置包在运行时才从 `.focpkg` 导入，包里的
+> `from freeocs.agent_state import AgentStateStore` 这类语句入口点（`main.py`）根本看不到，
+> PyInstaller 的静态分析不会带上。`scripts/build_app.py` 因此固定加了
+> `--collect-submodules=freeocs`；漏掉时症状是打包版所有依赖 `freeocs.agent_state` 的模块
+> 加载失败（日志：`ModuleNotFoundError: No module named 'freeocs.agent_state'`），首页显示
+> “模块未加载”。新增“只有内置包才用到的核心模块”时不需要再改打包脚本。
+
 命令行源代码 + exe 目录包：
 
 ```powershell

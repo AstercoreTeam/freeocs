@@ -107,6 +107,77 @@
   border-top: 1px solid var(--border);
 }
 
+/* ---------------- models this site needs ---------------- */
+.home-needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.home-needs-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.home-needs-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.home-needs-empty { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
+.home-need {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+.home-need:hover { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-text); }
+.home-need:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.home-need.is-required {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-text);
+}
+.home-need.is-optional {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-soft);
+}
+.home-need-tag {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+.home-need.is-optional:hover .home-need-tag { color: var(--primary-text); }
+.home-need-state {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.home-need-state.is-ok { color: var(--success); background: var(--success-soft); }
+.home-need-state.is-missing { color: var(--warning); background: var(--warning-soft); }
+.home-need.is-checking { cursor: progress; }
+.home-need.is-checking::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  animation: home-need-spin .7s linear infinite;
+}
+@keyframes home-need-spin { to { transform: rotate(360deg); } }
+
 /* ---------------- collapsible blocks ---------------- */
 .home-more {
   margin-top: 14px;

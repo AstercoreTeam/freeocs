@@ -402,6 +402,8 @@ class Application:
                 "running": len(running),
                 "items": modules,
             },
+            "module_failures": _module_failures(packages),
+            "capabilities": _active_capabilities(self.registry),
             "ui_state": self.ui_state.load(),
             "events": self.events.since(0, limit=12)["events"],
             "usage": self.usage.summary(),
@@ -414,6 +416,59 @@ class Application:
         data["extension_dir"] = str(self.paths.extension_dir)
         data["web"] = self.web.status()
         return data
+
+
+def _module_failures(packages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Summarise enabled modules that failed to load or lost a dependency.
+
+    The home page turns this into a visible banner; without it a broken build
+    silently shows "模块未加载" on every website card with no hint why.
+    """
+    failures: list[dict[str, str]] = []
+    for item in packages:
+        if item.get("type") == "plugin" or not item.get("enabled"):
+            continue
+        status = str(item.get("status") or "")
+        if status not in {"error", "unavailable"}:
+            continue
+        missing = "、".join(item.get("missing") or [])
+        error = str(item.get("load_error") or "").strip()
+        if not error and missing:
+            error = f"缺少能力：{missing}"
+        failures.append(
+            {
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or item.get("id") or ""),
+                "status": status,
+                "error": error,
+            }
+        )
+    return failures
+
+
+def _active_capabilities(registry: Any) -> dict[str, str]:
+    """Map each capability to the provider package that would actually be used.
+
+    The home page turns this into "this website needs these local models"; a
+    capability bound to a cloud provider (e.g. ``asr_openai``) must not ask the
+    user to download a local model.
+    """
+    if registry is None:
+        return {}
+    active: dict[str, str] = {}
+    try:
+        capabilities = registry.capabilities()
+    except Exception:  # noqa: BLE001 - registry boundary
+        return {}
+    for capability in capabilities:
+        try:
+            record = registry.active_record(capability)
+        except Exception:  # noqa: BLE001
+            continue
+        package_id = str(getattr(record, "package_id", "") or "")
+        if package_id:
+            active[str(capability)] = package_id
+    return active
 
 
 def create_app(**kwargs: Any) -> Application:

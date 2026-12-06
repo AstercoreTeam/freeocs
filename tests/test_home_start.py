@@ -12,6 +12,8 @@ import pytest
 
 import freeocs.api as api_module
 from freeocs.api import UiApi
+from freeocs.app import _active_capabilities, _module_failures
+from freeocs.capabilities import CapabilityRegistry
 
 SITES = [
     {
@@ -63,12 +65,22 @@ class _Modules:
         return {"ok": True, "state": {"running": True, "state": "running", "message": ""}}
 
 
-def _api(tmp_path: Path, modules=None, bridge=None):
+class _ModelDownloads:
+    def __init__(self, root: Path, catalog: list[dict]) -> None:
+        self.default_dir = root
+        self._catalog = catalog
+
+    def catalog(self):
+        return [dict(item) for item in self._catalog]
+
+
+def _api(tmp_path: Path, modules=None, bridge=None, models=None):
     app = SimpleNamespace(
         modules=modules or _Modules(),
         server=SimpleNamespace(bridge=bridge or _Bridge()),
         paths=SimpleNamespace(extension_dir=tmp_path / "ext", data_dir=tmp_path / "data"),
         chromium=SimpleNamespace(target=None),
+        model_downloads=models or _ModelDownloads(tmp_path / "models", []),
     )
     return UiApi(app), app
 
@@ -177,3 +189,118 @@ def test_start_site_rejects_unknown_site(tmp_path) -> None:
 
     assert result["ok"] is False
     assert "未知的网站" in result["error"]
+
+
+def test_active_capabilities_reports_effective_provider() -> None:
+    registry = CapabilityRegistry()
+    registry.register_provider("asr_openai", "media.asr", object())
+    registry.register_provider("asr_whisper", "media.asr", object())
+    registry.register_provider("tts_kokoclone", "media.tts", object())
+    registry.set_binding("media.asr", "asr_whisper")
+
+    active = _active_capabilities(registry)
+
+    assert active["media.asr"] == "asr_whisper"
+    assert active["media.tts"] == "tts_kokoclone"
+    assert _active_capabilities(None) == {}
+
+
+def test_check_model_installed_reports_state(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "models"
+    (root / "vocoder").mkdir(parents=True)
+    (root / "vocoder" / "pytorch_model.bin").write_bytes(b"x" * 8)
+    catalog = [
+        {
+            "id": "vocoder",
+            "name": "Vocos 声码器",
+            "kind": "files",
+            "files": ["vocoder/config.yaml", "vocoder/pytorch_model.bin"],
+        }
+    ]
+    api, _app = _api(tmp_path, models=_ModelDownloads(root, catalog))
+
+    import freeocs.model_inventory as model_inventory
+
+    monkeypatch.setattr(model_inventory, "bundled_model_roots", lambda: [])
+    partial = api.check_model_installed("vocoder")
+    assert partial["ok"] is True
+    assert partial["installed"] is False
+    assert partial["missing"] == ["vocoder/config.yaml"]
+
+    (root / "vocoder" / "config.yaml").write_text("y", encoding="utf-8")
+    complete = api.check_model_installed("vocoder")
+    assert complete["installed"] is True
+    assert complete["missing"] == []
+
+    unknown = api.check_model_installed("nope")
+    assert unknown["ok"] is False
+    assert "未知模型" in unknown["error"]
+
+
+def test_check_model_installed_counts_bundled_models(tmp_path, monkeypatch) -> None:
+    download_dir = tmp_path / "data" / "models"
+    bundled = tmp_path / "install" / "models"
+    (bundled / "vocoder").mkdir(parents=True)
+    (bundled / "vocoder" / "config.yaml").write_text("y", encoding="utf-8")
+    (bundled / "vocoder" / "pytorch_model.bin").write_bytes(b"x" * 8)
+    catalog = [
+        {
+            "id": "vocoder",
+            "name": "Vocos 声码器",
+            "kind": "files",
+            "files": ["vocoder/config.yaml", "vocoder/pytorch_model.bin"],
+        }
+    ]
+    api, _app = _api(tmp_path, models=_ModelDownloads(download_dir, catalog))
+
+    import freeocs.model_inventory as model_inventory
+
+    monkeypatch.setattr(model_inventory, "bundled_model_roots", lambda: [bundled])
+    result = api.check_model_installed("vocoder")
+
+    assert result["installed"] is True
+    assert result["directory"] == str(bundled)
+
+
+def test_module_failures_reports_load_errors() -> None:
+    packages = [
+        {
+            "id": "chaoxing",
+            "name": "学习通",
+            "type": "module",
+            "enabled": True,
+            "status": "error",
+            "load_error": "ModuleNotFoundError: No module named 'freeocs.agent_state'",
+        },
+        {
+            "id": "ucampus",
+            "name": "U校园",
+            "type": "module",
+            "enabled": True,
+            "status": "unavailable",
+            "missing": ["media.asr"],
+        },
+        {
+            "id": "welearn",
+            "name": "WE Learn",
+            "type": "module",
+            "enabled": False,
+            "status": "error",
+            "load_error": "boom",
+        },
+        {
+            "id": "llm_openai",
+            "name": "OpenAI",
+            "type": "plugin",
+            "enabled": True,
+            "status": "error",
+            "load_error": "boom",
+        },
+        {"id": "wisdomtree", "name": "智慧树", "type": "module", "enabled": True, "status": "ready"},
+    ]
+
+    failures = _module_failures(packages)
+
+    assert [item["id"] for item in failures] == ["chaoxing", "ucampus"]
+    assert "agent_state" in failures[0]["error"]
+    assert failures[1]["error"] == "缺少能力：media.asr"

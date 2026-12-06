@@ -59,10 +59,13 @@
     if (saved) uiState.lastSite = saved.lastSite || "";
   }
 
-  function mount(target, initialHome, sections, initialValues, initialVoiceSample) {
+  function mount(target, initialHome, sections, initialValues, initialVoiceSample, modelCatalog) {
     let home = initialHome;
     let values = initialValues;
     let voiceSample = initialVoiceSample;
+    const catalogModels = new Map(
+      (Array.isArray(modelCatalog) ? modelCatalog : []).map((model) => [model.id, model])
+    );
     hydrateSelectedSite(initialHome);
 
     let selectedSiteId =
@@ -235,6 +238,102 @@
       return dependencies.includes("media.tts");
     }
 
+    // Local, downloadable models a capability needs, keyed by its active
+    // provider.  Cloud providers (asr_openai / tts_openai / tts_system) need
+    // nothing on disk, so they are simply absent here.
+    const CAPABILITY_MODELS = {
+      "media.asr": { asr_whisper: ["faster-whisper-base"] },
+      "media.tts": { tts_kokoclone: ["kokoro-en", "kokoro-zh", "kanade", "vocoder"] },
+    };
+
+    function neededModels(module) {
+      if (!module) return [];
+      const requiredCaps = new Set(module.requires || []);
+      const optionalCaps = new Set(module.optional_requires || []);
+      const bindings = home.capabilities || {};
+      const models = new Map();
+      for (const capability of new Set([...requiredCaps, ...optionalCaps])) {
+        const provider = bindings[capability] || "";
+        const ids = (CAPABILITY_MODELS[capability] || {})[provider] || [];
+        for (const id of ids) {
+          const required = requiredCaps.has(capability);
+          const existing = models.get(id);
+          if (existing) {
+            existing.required = existing.required || required;
+            continue;
+          }
+          const meta = catalogModels.get(id) || {};
+          models.set(id, { id, name: meta.name || id, required });
+        }
+      }
+      return Array.from(models.values()).sort(
+        (left, right) => Number(right.required) - Number(left.required)
+      );
+    }
+
+    function needsHtml(module) {
+      if (!module) return "";
+      const models = neededModels(module);
+      if (!models.length) {
+        return '<p class="form-help home-needs-empty">这个网站只用云端大模型，不需要下载本地模型。</p>';
+      }
+      const chips = models.map((model) => `
+        <button type="button" class="home-need ${model.required ? "is-required" : "is-optional"}"
+          data-model-id="${UI.escapeHtml(model.id)}"
+          title="打开“模型下载”并定位到 ${UI.escapeHtml(model.name)}">
+          <span>${UI.escapeHtml(model.name)}</span>
+          ${model.required ? "" : '<span class="home-need-tag">用到才需要</span>'}
+        </button>`).join("");
+      return `
+        <div class="home-needs">
+          <span class="home-needs-label">需要模型</span>
+          <span class="home-needs-list">${chips}</span>
+        </div>`;
+    }
+
+    // "需要模型" chips report whether the files are already on disk.
+    const modelInstallCache = new Map();
+
+    function paintNeedState(chip, status) {
+      chip.querySelectorAll(".home-need-state").forEach((node) => node.remove());
+      if (!status) return;
+      const tag = document.createElement("span");
+      tag.className = `home-need-state ${status.installed ? "is-ok" : "is-missing"}`;
+      tag.textContent = status.installed ? "已安装" : "未安装";
+      chip.appendChild(tag);
+      chip.classList.toggle("is-installed", Boolean(status.installed));
+      chip.classList.toggle("is-missing", !status.installed);
+      const name = status.name || chip.dataset.modelId || "";
+      chip.title = status.installed
+        ? `${name} 已安装，点击查看`
+        : `${name} 未安装，点击去下载`;
+    }
+
+    async function checkModelInstalled(chip, { force = false } = {}) {
+      const modelId = chip.dataset.modelId;
+      if (!modelId) return;
+      const cached = !force && modelInstallCache.get(modelId);
+      if (cached) {
+        paintNeedState(chip, cached);
+        return;
+      }
+      if (chip.dataset.checking === "1") return;
+      chip.dataset.checking = "1";
+      chip.classList.add("is-checking");
+      try {
+        const result = await API.call("check_model_installed", modelId);
+        if (result && result.ok) {
+          modelInstallCache.set(modelId, result);
+          paintNeedState(chip, result);
+        }
+      } catch (error) {
+        // Status hints are best effort; the chip still works as a link.
+      } finally {
+        chip.dataset.checking = "0";
+        chip.classList.remove("is-checking");
+      }
+    }
+
     const QUICK_SETTING_KEYS = [
       "auto_submit",
       "playback_rate",
@@ -296,15 +395,23 @@
     function renderSetup() {
       const llm = home.llm || {};
       const bridge = home.bridge || {};
-      const modules = ((home.modules && home.modules.items) || []).filter(
-        (item) => item.enabled !== false
-      );
-      const broken = modules.filter((item) => item.available === false);
+      const failures = home.module_failures || [];
       const items = [];
+      if (failures.length) {
+        const names = failures.map((item) => item.name).join("、");
+        const reason = String((failures.find((item) => item.error) || {}).error || "");
+        const short = reason.length > 90 ? `${reason.slice(0, 90)}…` : reason;
+        items.push({
+          id: "failures",
+          text: `${names} 加载失败${short ? `：${short}` : ""}`,
+          label: "查看日志",
+          level: "danger",
+        });
+      }
       if (!llm.configured) {
         items.push({
           id: "llm",
-          text: "还没有配置大模型：答题、写作和听力都依赖它。",
+          text: "🤚token来！🖐️点击->去配置模型",
           label: "去配置",
           level: "warn",
         });
@@ -315,14 +422,6 @@
           text: "浏览器插件版本过旧，抓取音频等新功能会失败，需要重新加载一次。",
           label: "处理方法",
           level: "warn",
-        });
-      }
-      if (broken.length) {
-        items.push({
-          id: "modules",
-          text: `${broken.map((item) => item.name || item.id).join("、")} 缺少依赖，无法运行。`,
-          label: "查看",
-          level: "danger",
         });
       }
 
@@ -349,6 +448,8 @@
             if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
           } else if (id === "stale") {
             App.navigate("guide");
+          } else if (id === "failures") {
+            App.navigate("logs");
           } else {
             App.navigate("apps");
           }
@@ -418,7 +519,7 @@
         return "已启动，正在等待浏览器页面连接（浏览器窗口会自动打开）。";
       }
       if (state.running) return "运行中；可以最小化窗口，进度会显示在下面的“运行情况”里。";
-      return "点“开始”会打开浏览器并自动操作；中途不需要你动手。";
+      return "打开后请手动登录，然后打开对应的课程页面在开始。";
     }
 
     function updateFlowState() {
@@ -523,6 +624,7 @@
             <button class="btn btn-sm" data-action="details" ${module ? "" : "disabled"}>模块详情</button>
             <button class="btn btn-sm btn-ghost" data-action="module-settings" ${module ? "" : "disabled"}>更多设置</button>
           </div>
+          ${needsHtml(module)}
           ${quick ? `
           <details class="home-more" data-role="quick-details">
             <summary>常用配置（${quick.fields.length} 项）</summary>
@@ -624,6 +726,22 @@
 
       const consoleButton = flow.querySelector('[data-action="console"]');
       if (consoleButton) consoleButton.addEventListener("click", () => void openConsole(siteModuleId(site)));
+
+      // "需要模型" chips jump to the download page and pulse the matching card.
+      const needChips = flow.querySelectorAll("[data-model-id]");
+      needChips.forEach((chip) => {
+        chip.addEventListener("click", () => {
+          App.navigate("models", { highlight: chip.dataset.modelId });
+        });
+        if (chip.classList.contains("is-required")) {
+          // Re-check on hover so a download made in another window shows up.
+          chip.addEventListener("pointerenter", () => void checkModelInstalled(chip, { force: true }));
+          chip.addEventListener("focus", () => void checkModelInstalled(chip, { force: true }));
+        }
+      });
+      needChips.forEach((chip) => {
+        if (chip.classList.contains("is-required")) void checkModelInstalled(chip);
+      });
 
       const details = flow.querySelector('[data-action="details"]');
       if (details) details.addEventListener("click", () => App.navigate("module", { id: siteModuleId(site) }));
@@ -832,18 +950,20 @@
           App.loadScript(`pages/home/model-card.js?v=${v}`),
           App.loadScript(`pages/home/usage.js?v=${v}`),
         ]);
-        const [home, schema, settings, voice] = await Promise.all([
+        const [home, schema, settings, voice, catalog] = await Promise.all([
           API.must("get_home"),
           API.must("get_settings_schema"),
           API.must("get_settings_values"),
           API.must("get_voice_sample"),
+          API.call("get_model_download_catalog").catch(() => ({ models: [] })),
         ]);
         return mount(
           target,
           home,
           schema.sections || [],
           settings.values || {},
-          voice.sample || {}
+          voice.sample || {},
+          (catalog && catalog.models) || []
         );
       } catch (error) {
         target.innerHTML = `<div class="card">${UI.empty(error.message || "无法读取首页", "!")}</div>`;
