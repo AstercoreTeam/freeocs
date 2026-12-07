@@ -22,6 +22,7 @@ from urllib.parse import quote
 from .api_diagnostics import DiagnosticsApiMixin, _open_in_file_manager
 from .api_media import MediaApiMixin
 from .api_packages import PackagesApiMixin
+from .api_update import UpdateApiMixin
 from .browser_launcher import find_site_tab, site_domain, supported_websites
 from .browser_launcher import launch_supported_website as launch_website
 
@@ -92,7 +93,7 @@ def _llm_onboarding(app: Any) -> dict[str, Any]:
     }
 
 
-class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin):
+class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin, UpdateApiMixin):
     def __init__(self, app: Any) -> None:
         self.app = app
 

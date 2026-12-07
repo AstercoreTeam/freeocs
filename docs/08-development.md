@@ -244,6 +244,14 @@ TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchindu
 .venv\Scripts\python.exe scripts\build_release.py --no-models --no-chromium
 ```
 
+`build_release.py` 会同时生成最小 OTA 更新包 `dist/llmFWL-ota-<版本>.zip`
+（前端 + 模块包 + 扩展，几 MB）；`--no-ota` 可跳过。安装包与离线包的命名、
+变体和构建见 [18-packaging.md](18-packaging.md)：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_installer.py --setup models-none --pack all
+```
+
 分步构建：
 
 ```bash

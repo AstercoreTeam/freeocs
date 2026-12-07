@@ -473,6 +473,31 @@ class PackageManager:
             )
             return list(self.packages.values())
 
+    def reload(self) -> list[Package]:
+        """Forget loaded packages and discover them again (OTA updates).
+
+        ``load_all`` is intentionally idempotent at startup; an update must
+        re-read ``packages/dist`` and re-execute the module code, so the old
+        package objects, providers and import cache are dropped first.
+        """
+        with self._lock:
+            bindings = dict(self.settings.capability_bindings())
+            for package in list(self.packages.values()):
+                try:
+                    self.registry.unregister_package(package.id)
+                except Exception:  # noqa: BLE001 - never block a reload
+                    pass
+            self.packages.clear()
+            self._modules.clear()
+            self._loaded = False
+        result = self.load_all()
+        # unregister_package drops bindings that point at the package; restore
+        # the user's choices now that the packages are loaded again.
+        for capability, package_id in bindings.items():
+            if str(package_id) in self.packages:
+                self.registry.set_binding(str(capability), str(package_id))
+        return result
+
     def _load_package(self, package: Package) -> None:
         manifest = package.manifest
         try:
@@ -501,6 +526,13 @@ class PackageManager:
         if not init_file.is_file():
             raise PackageError("缺少 backend/__init__.py")
         module_name = f"freeocs_pkg_{package.id}"
+        # Drop the previous import of this package so an updated .focpkg (OTA)
+        # is actually executed instead of returning the cached submodules.
+        for name in [
+            item for item in sys.modules if item == module_name or item.startswith(module_name + ".")
+        ]:
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
         spec = importlib.util.spec_from_file_location(
             module_name, init_file, submodule_search_locations=[str(backend)]
         )

@@ -47,21 +47,24 @@ def test_server_extension_roundtrip(running_server) -> None:
     result: list[object] = []
 
     def worker() -> None:
-        result.append(bridge.call("getText", "h1", timeout=15))
+        result.append(bridge.call("getText", "h1", timeout=60))
 
     thread = threading.Thread(target=worker)
     thread.start()
     time.sleep(0.1)
-    response = httpx.get(f"{server.base_url}/extension/poll?timeout=3", timeout=10)
+    # Loopback HTTP can be surprisingly slow on a loaded Windows host (AV /
+    # firewall inspection); use generous client timeouts so this test checks
+    # the roundtrip itself instead of the machine's connection setup speed.
+    response = httpx.get(f"{server.base_url}/extension/poll?timeout=3", timeout=60)
     assert response.status_code == 200
     task = response.json()
     assert task["action"] == "dom.call"
     response = httpx.post(
         f"{server.base_url}/extension/result",
         json={"id": task["id"], "ok": True, "result": "hello"},
-        timeout=5,
+        timeout=60,
     )
     assert response.json()["ok"] is True
-    thread.join(15)
+    thread.join(60)
     assert result == ["hello"]
     assert bridge.connected is True

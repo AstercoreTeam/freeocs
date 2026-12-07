@@ -172,6 +172,7 @@ def test_ucampus_auto_start_on_course(ucampus_host) -> None:
 
 def test_ucampus_answer(ucampus_host) -> None:
     host, _registry, _manager = ucampus_host
+    host.start("ucampus")
     result = host.handle_agent_request(
         "ucampus",
         "answer",
@@ -197,6 +198,7 @@ def test_ucampus_poll_includes_settings(ucampus_host) -> None:
 
 def test_ucampus_answer_retries_blank_count_mismatch(ucampus_host) -> None:
     host, registry, _manager = ucampus_host
+    host.start("ucampus")
     llm = FakeSequenceLLM(["one", "one\ntwo\nthree"])
     registry.register_provider("seq_llm", "llm.chat", llm, title="seq")
     registry.set_binding("llm.chat", "seq_llm")
@@ -218,6 +220,7 @@ def test_ucampus_answer_retries_blank_count_mismatch(ucampus_host) -> None:
 
 def test_ucampus_answer_direct_mode_retries_refusal(ucampus_host) -> None:
     host, registry, _manager = ucampus_host
+    host.start("ucampus")
     llm = FakeSequenceLLM(
         [
             '{"error":"缺少视频内容，无法确定"}',
@@ -244,6 +247,7 @@ def test_ucampus_answer_direct_mode_retries_refusal(ucampus_host) -> None:
 
 def test_ucampus_answer_without_direct_raises_on_refusal(ucampus_host) -> None:
     host, registry, _manager = ucampus_host
+    host.start("ucampus")
     llm = FakeSequenceLLM(['{"error":"缺少视频内容，无法确定"}'])
     registry.register_provider("seq_llm", "llm.chat", llm, title="seq")
     registry.set_binding("llm.chat", "seq_llm")
@@ -262,6 +266,7 @@ def test_ucampus_answer_without_direct_raises_on_refusal(ucampus_host) -> None:
 
 def test_ucampus_answer_blank_mismatch_after_retry_raises(ucampus_host) -> None:
     host, registry, _manager = ucampus_host
+    host.start("ucampus")
     llm = FakeSequenceLLM(["one", "one"])
     registry.register_provider("seq_llm", "llm.chat", llm, title="seq")
     registry.set_binding("llm.chat", "seq_llm")

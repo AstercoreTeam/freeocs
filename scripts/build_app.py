@@ -572,7 +572,10 @@ def trim_runtime(
 
 
 def package_onedir(
-    name: str, archive_format: str = "gztar", dist_dir: Path | None = None
+    name: str,
+    archive_format: str = "gztar",
+    dist_dir: Path | None = None,
+    archive_name: str | None = None,
 ) -> Path:
     """Archive the onedir build (tar.gz on Linux, zip for Windows delivery)."""
     base_dir = Path(dist_dir).expanduser().resolve() if dist_dir else ROOT / "dist"
@@ -580,7 +583,7 @@ def package_onedir(
     if not source.is_dir():
         raise SystemExit(f"未找到构建目录：{source}")
     archive = shutil.make_archive(
-        str(base_dir / name),
+        str(base_dir / (archive_name or name)),
         archive_format,
         root_dir=source.parent,
         base_dir=name,

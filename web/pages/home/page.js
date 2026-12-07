@@ -17,6 +17,7 @@
 
   function statusLabel(state) {
     if (state && state.running) return "运行中";
+    if (state && state.state === "stopping") return "停止中";
     if (state && state.state === "waiting") return "等待操作";
     if (state && state.state === "error") return "错误";
     return "未运行";
@@ -24,6 +25,7 @@
 
   function statusClass(state) {
     if (state && state.running) return "success";
+    if (state && state.state === "stopping") return "warning";
     if (state && state.state === "waiting") return "warning";
     if (state && state.state === "error") return "danger";
     return "";
@@ -518,6 +520,9 @@
       if (state.running && state.state === "waiting") {
         return "已启动，正在等待浏览器页面连接（浏览器窗口会自动打开）。";
       }
+      if (state.state === "stopping") {
+        return "正在停止…页面确认后就会显示“已停止”。";
+      }
       if (state.running) return "运行中；可以最小化窗口，进度会显示在下面的“运行情况”里。";
       return "打开后请手动登录，然后打开对应的课程页面在开始。";
     }
@@ -528,6 +533,7 @@
       const module = findModule(site);
       const state = (module && module.state) || {};
       const running = Boolean(state.running);
+      const stopping = state.state === "stopping";
       const badge = flow.querySelector('[data-role="module-badge"]');
       const start = flow.querySelector('[data-action="start"]');
       const stop = flow.querySelector('[data-action="stop"]');
@@ -539,11 +545,14 @@
         badge.className = `badge ${info.cls}`;
       }
       if (start) {
-        start.disabled = !module || module.available === false || running;
-        start.textContent = running ? "运行中…" : "开始";
+        start.disabled = !module || module.available === false || running || stopping;
+        start.textContent = stopping ? "停止中…" : (running ? "运行中…" : "开始");
       }
-      if (stop) stop.disabled = !module || !running;
-      if (launch) launch.hidden = !module || running;
+      if (stop) {
+        stop.disabled = !module || (!running && !stopping) || stopping;
+        stop.textContent = stopping ? "停止中…" : "停止";
+      }
+      if (launch) launch.hidden = !module || running || stopping;
       if (hint) hint.textContent = flowHint(module, state);
     }
 
@@ -699,7 +708,7 @@
           stop.disabled = true;
           try {
             await API.must("module_stop", siteModuleId(site));
-            UI.toast("已停止", "success");
+            UI.toast("正在停止…", "info");
             await refreshHome();
           } catch (error) {
             UI.toast(error.message || "无法停止模块", "error", 6000);
@@ -765,7 +774,9 @@
       const modules = ((home.modules && home.modules.items) || []).filter(
         (item) => item.enabled !== false
       );
-      const running = modules.filter((item) => item.state && item.state.running);
+      const running = modules.filter(
+        (item) => item.state && (item.state.running || item.state.state === "stopping")
+      );
       const sig = JSON.stringify(running.map((item) => [
         item.id,
         item.state.state,
@@ -781,13 +792,14 @@
       runsRoot.innerHTML = running.map((module) => {
         const state = module.state || {};
         const info = siteBadge(module);
-        const message = state.message || "运行中";
+        const stopping = state.state === "stopping";
+        const message = state.message || (stopping ? "正在停止…" : "运行中");
         return `
           <div class="home-run-row">
             <span class="home-run-name">${UI.escapeHtml(module.name || module.id)}</span>
             <span class="badge ${info.cls}">${UI.escapeHtml(info.text)}</span>
             <span class="home-run-msg" title="${UI.escapeHtml(message)}">${UI.escapeHtml(message)}</span>
-            <button class="btn btn-sm" data-run-stop="${UI.escapeHtml(module.id)}">停止</button>
+            <button class="btn btn-sm" data-run-stop="${UI.escapeHtml(module.id)}" ${stopping ? "disabled" : ""}>${stopping ? "停止中…" : "停止"}</button>
             <button class="btn btn-sm btn-ghost" data-run-console="${UI.escapeHtml(module.id)}">控制台</button>
           </div>`;
       }).join("");
@@ -797,7 +809,7 @@
           button.disabled = true;
           try {
             await API.must("module_stop", button.dataset.runStop);
-            UI.toast("已停止", "success");
+            UI.toast("正在停止…", "info");
             await refreshHome();
           } catch (error) {
             UI.toast(error.message || "无法停止模块", "error", 6000);

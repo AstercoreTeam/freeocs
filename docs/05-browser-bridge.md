@@ -195,7 +195,10 @@ Content-Type: application/json
 {
   "ok": true,
   "active": true,
+  "desired_running": true,
+  "stopping": false,
   "lease": true,
+  "run_id": "…",
   "command": { "action": "start" },
   "state": { "completed": 0 }
 }
@@ -217,6 +220,33 @@ Content-Type: application/json
 - 页面导航后旧 client 停止心跳；新 client 在租约过期后接管。
 - Agent 在 `pagehide` 时尽力发送 `release`（失败也无妨）。
 - 租约只保证“同一时刻一个执行者”，不保证跨页面的业务状态；业务状态由 Python 模块保存。
+
+### 3.8 停止语义（v0.2.x 起）
+
+停止不是“把状态写成 idle 就完事”，而是一条带确认的链路：
+
+1. `module_stop` → `Module.stop()`：清空租约与目标标签页、`state=stopping`、`message=正在停止…`；
+2. 之后**任何**页面 Agent 的 `poll` 都会拿到 `active=false`、`desired_running=false`、`stopping=true`，
+   以及一次性下发的 `command: {"action":"stop"}`。不依赖旧租约持有者，所以页面刷新/跳转后
+   新注入的 Agent 也能收到停止指令；
+3. 页面 Agent 收到后立即本地停止：置停止标志、`AbortController.abort()` 中止在途的
+   answer/transcribe/tts 请求、暂停视频/音频、停止录音，并 POST `stopped` 确认：
+
+   ```http
+   POST /api/module/<id>/stopped
+   { "run_id": "<启动时下发的 run_id>", "reason": "已停止" }
+   ```
+
+4. 模块收到确认后转 `idle`/`已停止`；12 秒内没有确认（标签页被关掉等）则超时降级为 `idle`。
+
+配套约束：
+
+- 页面 Agent 在 `active=false` 时**不再**启动自动化（`auto_start_on_course` 也不会在停止后立刻重启）；
+- 停止后到达的 `finish` / `report` / `status` / 事件不会把模块复活，也不会覆盖“已停止”；
+- 模块在 `stopping` 期间拒绝 `answer`/`transcribe`/`tts`，返回“模块已停止”；
+- 页面每次 start/stop 都递增本地 `runEpoch`；旧运行结束时不再发送 `finish`，避免停止→立即开始后
+  旧运行把新运行结束掉。
+
 
 ## 4. 扩展生命周期
 

@@ -27,6 +27,13 @@ class PackagesApiMixin:
 
     def set_package_enabled(self, package_id: str, enabled: bool) -> dict[str, Any]:
         try:
+            if not enabled and self.app.modules is not None:
+                # Stop the module before disabling it: otherwise the page agent
+                # keeps working until the (required) restart.
+                try:
+                    self.app.modules.stop(str(package_id))
+                except Exception:  # noqa: BLE001 - unknown/non-module packages
+                    pass
             return self._ok(**self.app.packages.set_enabled(str(package_id), bool(enabled)))
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)

@@ -552,6 +552,8 @@ class ModelDownloadManager:
             if root is None:
                 raise ModelDownloadError("模型保存目录无效")
             candidates, probe = self._choose_mirrors(job_id, model, root, requested_mirror)
+            if cancel.is_set():
+                raise _DownloadCancelled
             probe_by_id = {str(item.get("id")): item for item in probe}
             best = next((item for item in probe if item.get("ok")), None)
             first = candidates[0]

@@ -64,6 +64,7 @@
 
   function statusText(moduleState) {
     if (moduleState && moduleState.running) return "运行中";
+    if (moduleState && moduleState.state === "stopping") return "停止中";
     if (moduleState && moduleState.state === "waiting") return "等待人工确认";
     if (moduleState && moduleState.state === "error") return "错误";
     return "未运行";
@@ -71,6 +72,7 @@
 
   function statusClass(moduleState) {
     if (moduleState && moduleState.running) return "success";
+    if (moduleState && moduleState.state === "stopping") return "warning";
     if (moduleState && moduleState.state === "waiting") return "warning";
     if (moduleState && moduleState.state === "error") return "danger";
     return "";
@@ -298,12 +300,13 @@
     try {
       const result = await call("get_module_state", moduleId);
       const moduleState = result.state || {};
+      const stopping = moduleState.state === "stopping";
       const badge = $("#console-state");
       badge.className = `badge ${statusClass(moduleState)}`;
       badge.textContent = statusText(moduleState);
       $("#console-message").textContent = moduleState.message || "等待模块状态…";
-      $("#btn-start").disabled = Boolean(moduleState.running);
-      $("#btn-stop").disabled = !moduleState.running;
+      $("#btn-start").disabled = Boolean(moduleState.running) || stopping;
+      $("#btn-stop").disabled = (!moduleState.running && !stopping) || stopping;
       renderStats(moduleState);
     } catch (error) {
       $("#console-message").textContent = error.message || "读取模块状态失败";

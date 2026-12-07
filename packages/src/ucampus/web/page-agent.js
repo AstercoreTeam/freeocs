@@ -144,6 +144,13 @@
   let courseStartAttempted = false;
   let controllerPolling = false;
   let manualStop = false;
+  // Generation counter: incremented on every start/stop so that the finally
+  // block of an old run can never end a newer run.
+  let runEpoch = 0;
+  let currentRunId = "";
+  let stopAckSent = false;
+  let pollFailures = 0;
+  const activeRequests = new Set();
   let runHalted = false;
   let submitHandoff = null;
   let submitWatcherRunning = false;
@@ -280,10 +287,13 @@
       : body || {};
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (attempt) await wait(1800);
+      const controller = new AbortController();
+      activeRequests.add(controller);
       try {
         const response = await __freeocs.request(modulePath(path), {
           method: "POST",
           body: payload,
+          signal: controller.signal,
         });
         if (responseType === "blob") {
           if (!response || !response.audio_base64) throw new Error("语音合成未返回音频");
@@ -291,6 +301,7 @@
         }
         return response;
       } catch (error) {
+        if (controller.signal.aborted) throw new Error("已停止");
         lastError = error;
         const message = String(error && error.message ? error.message : error);
         // MV3 service workers can be torn down while a long answer request is
@@ -299,9 +310,60 @@
         const transient = /message channel closed|listener indicated|message port closed|Extension context invalidated|Failed to fetch|NetworkError/i
           .test(message);
         if (!transient) break;
+      } finally {
+        activeRequests.delete(controller);
       }
     }
     throw new Error(lastError && lastError.message ? lastError.message : String(lastError));
+  }
+
+  /** Abort every in-flight request so the automation loop unblocks at once. */
+  function abortActiveRequests() {
+    for (const controller of activeRequests) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Already settled.
+      }
+    }
+    activeRequests.clear();
+  }
+
+  function pageWindowRef() {
+    try {
+      return typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+    } catch (_) {
+      return window;
+    }
+  }
+
+  /** Pause whatever the automation started (videos, dubbing microphone). */
+  function pausePageMedia() {
+    for (const doc of pageDocuments()) {
+      for (const media of doc.querySelectorAll("video, audio")) {
+        try {
+          media.pause();
+        } catch (_) {
+          // Detached media element.
+        }
+      }
+    }
+    try {
+      const win = pageWindowRef();
+      const stream = win.__ucaDubbingStream;
+      if (stream && typeof stream.getTracks === "function") {
+        stream.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch (_) {
+            // Track already ended.
+          }
+        });
+      }
+      win.__ucaDubbingStream = null;
+    } catch (_) {
+      // Cross-origin window.
+    }
   }
 
   function visible(element) {
@@ -4581,6 +4643,7 @@
   async function waitForUploadResult(doc, timeoutMs = 30000) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
+      if (!automationRunning) return false;
       const text = doc.body?.innerText || "";
       if (/上传失败|文件上传失败|上传出错/.test(text)) return false;
       const item = doc.querySelector(
@@ -6492,6 +6555,7 @@
     if (!store.loaded) await store.load();
     runState = loadRunState();
     automationRunning = true;
+    const myEpoch = runEpoch;
     staleTargetLabels.clear();
     clearPanelAnswer();
     const visited = new Set();
@@ -6503,7 +6567,7 @@
       automationIntro = "";
     }
     try {
-      while (automationRunning) {
+      while (automationRunning && runEpoch === myEpoch) {
         const stepKey = currentStepKey();
         const question = currentQuestion();
         const visits = (visitCounts.get(stepKey) || 0) + 1;
@@ -6518,10 +6582,12 @@
         visited.add(stepKey);
         const outcome = await processQuestion();
         if (!outcome) {
-          if (automationRunning) updateRunLog("遇到无法处理的题目，自动流程已停止", "error");
+          if (automationRunning && runEpoch === myEpoch) {
+            updateRunLog("遇到无法处理的题目，自动流程已停止", "error");
+          }
           break;
         }
-        if (!automationRunning) break;
+        if (!automationRunning || runEpoch !== myEpoch) break;
         if (pendingNavigation) {
           continue;
         }
@@ -6641,23 +6707,37 @@
           break;
         }
       }
-      if (!automationRunning && !manualStop) updateRunLog("已手动停止自动学习");
+      if (!automationRunning && !manualStop && runEpoch === myEpoch) {
+        updateRunLog("已手动停止自动学习");
+      }
     } catch (error) {
-      setStatus(`自动答题已停止：${error.message}`, true);
-      updateRunLog(`发生错误：${error.message}`, "error");
+      if (runEpoch !== myEpoch) {
+        // A newer run already owns the state; this loop was superseded.
+      } else if (manualStop) {
+        setStatus("已停止");
+        updateRunLog("自动流程已停止", "info");
+      } else {
+        setStatus(`自动答题已停止：${error.message}`, true);
+        updateRunLog(`发生错误：${error.message}`, "error");
+      }
     } finally {
-      automationRunning = false;
-      if (!manualStop && !currentStatus.includes("失败") && !currentStatus.includes("发生错误")) {
-        setStatus(`自动学习结束，本次完成 ${runState.completed} 道题。`);
-      }
-      if (!manualStop) {
-        try {
-          await request("/api/module/ucampus/finish", { reason: currentStatus });
-        } catch (_) {
-          // The page may be navigating; the Python module will time out the lease.
+      if (runEpoch === myEpoch) {
+        automationRunning = false;
+        if (!manualStop && !currentStatus.includes("失败") && !currentStatus.includes("发生错误")) {
+          setStatus(`自动学习结束，本次完成 ${runState.completed} 道题。`);
         }
+        if (!manualStop) {
+          try {
+            await request("/api/module/ucampus/finish", {
+              reason: currentStatus,
+              run_id: currentRunId,
+            });
+          } catch (_) {
+            // The page may be navigating; the Python module will time out the lease.
+          }
+        }
+        manualStop = false;
       }
-      manualStop = false;
     }
   }
 
@@ -6775,12 +6855,42 @@
     }
   }
 
+  /**
+   * Stop every automation loop in this document right now: flag the loops,
+   * abort in-flight model/ASR/TTS requests, pause the media the run started
+   * and acknowledge the stop to the local service.
+   */
+  function stopAutomation(reason = "已停止") {
+    manualStop = true;
+    runHalted = true;
+    automationRunning = false;
+    manualAnswerMode = false;
+    runEpoch += 1;
+    abortActiveRequests();
+    pausePageMedia();
+    setStatus(reason);
+    updateRunLog(reason, "info");
+    updateControlPanel({ active: false, lease: false, status: reason });
+    if (!stopAckSent) {
+      stopAckSent = true;
+      void request("/api/module/ucampus/stopped", {
+        reason,
+        run_id: currentRunId,
+      }).catch(() => {
+        // The module falls back to its own timeout when the ack is lost.
+      });
+    }
+  }
+
   async function handleControllerCommand(command) {
     if (command.action === "start") {
       if (automationRunning) return;
       clearSubmitHandoff();
       manualStop = false;
       runHalted = false;
+      stopAckSent = false;
+      runEpoch += 1;
+      if (command.run_id) currentRunId = String(command.run_id);
       showAiButton(true);
       runState = { completed: 0, entries: [] };
       store.set("runState", runState);
@@ -6789,10 +6899,7 @@
       return;
     }
     if (command.action === "stop") {
-      clearSubmitHandoff();
-      automationRunning = false;
-      setStatus("控制台已请求停止。");
-      updateRunLog("收到控制台停止指令");
+      stopAutomation("控制台已请求停止");
       return;
     }
     if (command.action === "read") {
@@ -7151,6 +7258,7 @@
     button.textContent = action === "start" ? "启动中…" : "停止中…";
     try {
       const status = await request(`/api/module/ucampus/${action}`, {});
+      if (action === "stop") stopAutomation("已停止");
       updateControlPanel({
         active: Boolean(status?.extra?.active ?? status?.active),
         lease: true,
@@ -7333,8 +7441,26 @@
         completed: runState.completed,
       });
       backendConnected = true;
+      pollFailures = 0;
+      currentRunId = String(response.run_id || currentRunId || "");
       applyAgentSettings(response.settings);
       updateControlPanel(response);
+      if (!response.active) {
+        if (automationRunning || manualAnswerRunning) {
+          // The backend stopped the module (maybe the stop command went to a
+          // page that has since navigated away), so stop locally as well.
+          stopAutomation("已停止");
+        } else if (response.stopping && !stopAckSent) {
+          // Idle page (e.g. waiting for a manual submit) confirms the stop so
+          // the module can leave "正在停止…" without waiting for its timeout.
+          stopAckSent = true;
+          manualStop = true;
+          void request("/api/module/ucampus/stopped", {
+            reason: "已停止",
+            run_id: currentRunId,
+          }).catch(() => {});
+        }
+      }
       if (response.command) {
         updateRunLog(`收到指令：${response.command.action}`);
         void handleControllerCommand(response.command).catch((error) => {
@@ -7342,8 +7468,8 @@
           setStatus(`指令执行失败：${error.message}`, true);
         });
       }
-      if (response.active && response.lease && !automationRunning && !manualStop &&
-        !runHalted && !resumeScheduled) {
+      if (response.active && response.lease && !response.stopping && !automationRunning &&
+        !manualStop && !runHalted && !resumeScheduled) {
         resumeScheduled = true;
         window.setTimeout(async () => {
           resumeScheduled = false;
@@ -7361,6 +7487,15 @@
       }
     } catch (error) {
       backendConnected = false;
+      pollFailures += 1;
+      if (pollFailures >= 4 && (automationRunning || manualAnswerRunning)) {
+        // The local service is gone (app closed/crashed): never keep answering
+        // in a page the user can no longer see or control.
+        stopAutomation("已停止（本地服务已关闭）");
+      }
+      if (window.top === window.self && pollFailures === 4) {
+        setStatus("等待 llmFWL 连接…");
+      }
     } finally {
       controllerPolling = false;
     }
@@ -7409,5 +7544,10 @@
   } else {
     void boot();
   }
+  // Hidden tabs throttle timers; poll immediately when the page is visible
+  // again so a stop requested meanwhile takes effect at once.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void pollController();
+  });
   window.setInterval(pollController, 1500);
 })();

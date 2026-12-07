@@ -31,6 +31,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts.packaging_common import (  # noqa: E402
+    PACK_VARIANTS,
+    SETUP_VARIANTS,
+    normalize_version,
+)
+
 DIST = ROOT / "dist"
 CHROMIUM_LAYOUTS = (
     "chrome-win/chrome.exe",
@@ -337,8 +343,10 @@ def release_command(
 
 
 def build_release(args: argparse.Namespace) -> Path | None:
+    from freeocs import __version__ as app_version
     from scripts import build_app, build_extension, build_packages
 
+    version = normalize_version(str(getattr(args, "version", None) or app_version))
     build_app.cleanup_residual_dirs()
     output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else DIST
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -355,6 +363,19 @@ def build_release(args: argparse.Namespace) -> Path | None:
         build_extension.build()
     else:
         print("\n[release] 2/5 跳过浏览器扩展")
+
+    if not getattr(args, "no_ota", False):
+        from scripts import build_ota
+
+        print("\n[release] 生成 OTA 更新包")
+        try:
+            ota_result = build_ota.build(version=version, output_dir=output_dir)
+            print(
+                f"[release] OTA：{ota_result['path']}"
+                f"（{ota_result['files']} 个文件，{ota_result['bytes']} B）"
+            )
+        except Exception as exc:  # noqa: BLE001 - OTA must not block a full build
+            print(f"[release] OTA 构建失败（不影响完整包）：{exc}", file=sys.stderr)
 
     chromium: Path | None = None
     if not args.no_chromium:
@@ -452,9 +473,33 @@ def build_release(args: argparse.Namespace) -> Path | None:
         print("\n[release] 4/5 跳过压缩包")
     elif output.is_dir():
         print("\n[release] 4/5 生成发布压缩包")
-        archive = build_app.package_onedir(args.name, "zip", output_dir)
+        archive = build_app.package_onedir(
+            args.name,
+            "zip",
+            output_dir,
+            archive_name=f"llmFWL-portable-{version}-win-x64",
+        )
     else:
         print("\n[release] 4/5 单文件模式，不生成目录压缩包")
+
+    if not getattr(args, "no_installer", False) and output.is_dir():
+        if (output / "llmFWL.exe").is_file():
+            from scripts import build_installer
+            from scripts.packaging_common import expand_packs, expand_setups
+
+            print("\n[release] 构建安装包与离线包")
+            try:
+                build_installer.build_all(
+                    expand_setups(getattr(args, "setups", None)),
+                    expand_packs(getattr(args, "packs", None)),
+                    version=version,
+                    app_dir=output,
+                    output_dir=output_dir,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise SystemExit(f"安装包构建失败：{exc}") from exc
+        else:
+            print("[release] 跳过安装包：应用目录中没有 llmFWL.exe")
 
     print("\n[release] 5/5 完成")
     if output.is_dir():
@@ -489,7 +534,28 @@ def main(argv: list[str] | None = None) -> int:
         help="带常驻控制台构建（日志直接打印到终端，子进程不再闪窗；自测推荐）",
     )
     parser.add_argument("--no-clean", action="store_true", help="不清理 PyInstaller 缓存")
+    parser.add_argument(
+        "--version",
+        default=None,
+        help="发布版本（默认 freeocs.__version__；可写 1.0.0-beta.1）",
+    )
     parser.add_argument("--no-zip", action="store_true", help="不生成发布 zip")
+    parser.add_argument("--no-ota", action="store_true", help="不生成 OTA 更新包")
+    parser.add_argument("--no-installer", action="store_true", help="不生成 Inno Setup 安装包")
+    parser.add_argument(
+        "--setup",
+        action="append",
+        dest="setups",
+        choices=[*SETUP_VARIANTS, "all"],
+        help="安装包变体，可重复；默认 all（models-asr-tts / models-select / models-none）",
+    )
+    parser.add_argument(
+        "--pack",
+        action="append",
+        dest="packs",
+        choices=[*PACK_VARIANTS, "all"],
+        help="离线包变体，可重复；默认 all",
+    )
     parser.add_argument("--skip-packages", action="store_true", help="跳过内置包构建")
     parser.add_argument("--skip-extension", action="store_true", help="跳过扩展构建")
     parser.add_argument(

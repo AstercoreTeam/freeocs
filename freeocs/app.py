@@ -203,7 +203,7 @@ class Application:
 
     # -- lifecycle ---------------------------------------------------------
     def load_packages(self) -> None:
-        self.packages.load_all()
+        self.packages.reload()
         self._apply_preferred_capabilities()
         self.modules = ModuleHost(self.packages, self.events, self.packages.asset_url)
         self.modules.load()

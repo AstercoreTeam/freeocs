@@ -26,6 +26,8 @@ STORAGE_FORMAT = "freeocs.welearn.agent-state"
 STORAGE_VERSION = 1
 STORAGE_LIMIT = 1024 * 1024
 LEASE_TIMEOUT = 10.0
+# How long "正在停止…" is shown while waiting for the page agent's ack.
+STOP_ACK_TIMEOUT = 12.0
 QUESTION_TYPES = {"single", "multiple", "judge", "fill", "short"}
 
 
@@ -201,6 +203,7 @@ class WelearnModule(Module):
         )
         self._storage_path = self._agent_state.path
         self._transcript_cache: dict[str, dict[str, Any]] = {}
+        self._stopped_at = 0.0
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -227,19 +230,25 @@ class WelearnModule(Module):
 
     def stop(self) -> None:
         with self._lock:
+            was_active = self._active
             self._active = False
             self._running = False
             self._revision += 1
             self._lease_client = ""
             self._lease_tab_id = ""
             self._lease_frame = ""
-            self._state = "idle"
-            self._message = "已停止"
+            self._lease_seen = 0.0
+            self._stopped_at = time.time()
+            self._state = "stopping" if was_active else "idle"
+            self._message = "正在停止…" if was_active else "已停止"
             self._touch()
         self.ctx.log("info", "WE Learn 自动化已停止")
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            if self._state == "stopping" and time.time() - self._stopped_at > STOP_ACK_TIMEOUT:
+                self._state = "idle"
+                self._message = "已停止"
             connected = time.time() - self._agent_last_seen < 10
             return {
                 "running": self._running,
@@ -258,6 +267,8 @@ class WelearnModule(Module):
                 "updated_at": self._updated_at,
                 "extra": {
                     "connected": connected,
+                    "active": self._active,
+                    "stopping": self._state == "stopping",
                     "page_url": self._page_url,
                     "page_title": self._page_title,
                     "page_mode": self._page_mode,
@@ -413,6 +424,7 @@ class WelearnModule(Module):
         return {
             "active": self._active,
             "desired_running": self._active and lease,
+            "stopping": self._state == "stopping",
             "revision": self._revision,
             "lease": lease,
             "status": self._message,
@@ -488,20 +500,20 @@ class WelearnModule(Module):
                 }
                 self._touch()
                 self.ctx.emit("click", self._last_click, message=f"点击：{label}")
-            elif event_type == "finished":
-                message = str(payload.get("message", "") or self._message)[:500]
+            elif event_type in {"finished", "stopped"}:
+                message = str(payload.get("message", "") or "")[:500]
+                if not self._active:
+                    # Late ack from a run that was already stopped.
+                    if self._state == "stopping":
+                        self._state = "idle"
+                        self._message = "已停止"
+                        self._touch()
+                    return {"ok": True, "ignored": True}
                 self._active = False
                 self._running = False
                 waiting = any(word in message for word in ("提交", "等待手动", "人工", "核对"))
                 self._state = "waiting" if waiting else "idle"
                 self._message = message or "WE Learn 任务已完成"
-                self._revision += 1
-                self._touch()
-            elif event_type == "stopped":
-                self._active = False
-                self._running = False
-                self._state = "idle"
-                self._message = str(payload.get("message", "") or "WE Learn 任务已停止")[:500]
                 self._revision += 1
                 self._touch()
             else:

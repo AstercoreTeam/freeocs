@@ -266,10 +266,11 @@
       if (!container) return;
       const module = this.module;
       const running = Boolean(this.state && this.state.running);
+      const stopping = Boolean(this.state && this.state.state === "stopping");
       const available = Boolean(module.available);
       const parts = [];
-      parts.push(`<button class="btn btn-primary" id="module-start" ${running || !available ? "disabled" : ""}>开始</button>`);
-      parts.push(`<button class="btn" id="module-stop" ${running ? "" : "disabled"}>停止</button>`);
+      parts.push(`<button class="btn btn-primary" id="module-start" ${running || stopping || !available ? "disabled" : ""}>${stopping ? "停止中…" : "开始"}</button>`);
+      parts.push(`<button class="btn" id="module-stop" ${running && !stopping ? "" : "disabled"}>${stopping ? "停止中…" : "停止"}</button>`);
       for (const action of module.actions || []) {
         const style = action.style === "danger" ? "btn-danger" : (action.style === "primary" ? "btn-primary" : "btn");
         parts.push(`<button class="btn ${style}" data-action="${UI.escapeHtml(action.id)}" ${available ? "" : "disabled"}>${UI.escapeHtml(action.label || action.id)}</button>`);
@@ -368,7 +369,7 @@
     async stop() {
       try {
         await API.must("module_stop", this.moduleId);
-        UI.toast("已请求停止", "info");
+        UI.toast("正在停止…", "info");
         await this.poll(true);
       } catch (error) {
         UI.toast(error.message || "停止失败", "error", 5000);
@@ -398,6 +399,7 @@
         const result = await API.must("get_module_state", this.moduleId);
         this.state = result.state || {};
         const oldRunning = Boolean(this.state && this.state.running);
+        const oldStopping = Boolean(this.state && this.state.state === "stopping");
         this.updateStatus();
         this.stateListeners.forEach((callback) => {
           try { callback(this.state); } catch (error) { console.warn(error); }
@@ -405,7 +407,10 @@
         if (this.mounted && typeof this.mounted.definition.onState === "function") {
           try { this.mounted.definition.onState(this.state); } catch (error) { console.warn(error); }
         }
-        if (oldRunning !== Boolean(this.state.running)) this.renderActions();
+        if (oldRunning !== Boolean(this.state.running) ||
+          oldStopping !== Boolean(this.state.state === "stopping")) {
+          this.renderActions();
+        }
       } catch (error) {
         console.warn("模块状态刷新失败", error);
       } finally {

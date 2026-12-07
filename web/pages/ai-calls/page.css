@@ -19,3 +19,16 @@
 .ai-call-detail pre { margin: 0; max-height: 260px; overflow: auto; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-soft); white-space: pre-wrap; word-break: break-word; font-size: 11px; }
 .ai-call-detail .ai-call-error { color: var(--danger); }
 @media (max-width: 1000px) { .ai-call-layout { grid-template-columns: 1fr; } }
+
+/* -- software update --------------------------------------------------- */
+.update-card { margin-top: 14px; padding: 16px; }
+.update-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.update-state { display: grid; gap: 2px; margin-top: 10px; }
+.update-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px dashed var(--border); font-size: 12px; }
+.update-row span { color: var(--muted); }
+.update-package { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); }
+.update-pkg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.update-pkg-actions, .update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.update-actions { margin-top: 12px; }
+.update-notes { margin: 6px 0; white-space: pre-wrap; font-size: 12px; }
+.update-done { margin: 0; color: var(--success, #15803d); font-size: 12px; }

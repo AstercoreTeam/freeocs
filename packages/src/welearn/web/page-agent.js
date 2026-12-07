@@ -39,6 +39,9 @@
 
   let running = false;
   let halted = false;
+  let stoppedByUser = false;
+  let pollFailures = 0;
+  const activeRequests = new Set();
   let lastSignature = "";
   let status = "正在连接 llmFWL…";
   let pageMode = "none";
@@ -139,20 +142,66 @@
     let lastError = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (attempt) await wait(1200);
+      const controller = new AbortController();
+      activeRequests.add(controller);
       try {
         return await __freeocs.request(`/api/module/welearn/${path}`, {
           method: "POST",
           body: body || {},
+          signal: controller.signal,
         });
       } catch (error) {
+        if (controller.signal.aborted) throw new Error("已停止");
         lastError = error;
         const message = String(error && error.message ? error.message : error);
         if (!/message channel closed|Extension context invalidated|Failed to fetch|NetworkError|超时/i.test(message)) {
           break;
         }
+      } finally {
+        activeRequests.delete(controller);
       }
     }
     throw new Error(lastError && lastError.message ? lastError.message : String(lastError));
+  }
+
+  function abortActiveRequests() {
+    for (const controller of activeRequests) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Already settled.
+      }
+    }
+    activeRequests.clear();
+  }
+
+  function pausePageMedia() {
+    for (const media of document.querySelectorAll("video, audio")) {
+      try {
+        media.pause();
+      } catch (_) {
+        // Detached media element.
+      }
+    }
+  }
+
+  /** Stop the in-page run immediately and tell the module (ack). */
+  async function stopRun(reason = "已停止") {
+    if (stoppedByUser) return;
+    stoppedByUser = true;
+    halted = true;
+    abortActiveRequests();
+    pausePageMedia();
+    setStatus(reason, "waiting");
+    try {
+      await request("event", {
+        agent_id: CLIENT_ID,
+        type: "stopped",
+        message: reason,
+      });
+    } catch (_) {
+      // The module falls back to its own timeout.
+    }
   }
 
   function log(message, level = "info") {
@@ -1589,6 +1638,7 @@
       else if (page.kind === "exam") await fillExam(settings);
       else if (page.kind === "generic") await fillGeneric(settings);
       const filled = metrics.filled - filledBefore;
+      if (stoppedByUser) return;
       if (!lastAdvanceHandled && page.kind !== "catalog" && filled === 0) {
         if (await advanceNext(settings)) {
           setStatus("当前题无法填写，已跳到下一节。", "waiting");
@@ -1599,6 +1649,7 @@
         }
         return;
       }
+      if (stoppedByUser) return;
       if (filled > 0 && (await autoSubmit(settings))) {
         setStatus("已自动提交，准备进入下一节…", "waiting");
         if (await advanceNext(settings)) {
@@ -1606,6 +1657,7 @@
         }
       }
     } catch (error) {
+      if (stoppedByUser) return;
       metrics.errors += 1;
       let moved = false;
       try {
@@ -1772,6 +1824,7 @@
     start.addEventListener("click", async () => {
       start.disabled = true;
       halted = false;
+      stoppedByUser = false;
       lastSignature = "";
       try {
         const result = await request("start", {});
@@ -1786,8 +1839,7 @@
       stop.disabled = true;
       try {
         const result = await request("stop", {});
-        halted = true;
-        setStatus((result && result.message) || "已停止");
+        await stopRun((result && result.message) || "已停止");
       } catch (error) {
         setStatus(`停止失败：${error.message || error}`, "bad");
       } finally {
@@ -1854,14 +1906,28 @@
       if (response && typeof response.generic_fallback === "boolean") {
         allowGeneric = response.generic_fallback;
       }
+      pollFailures = 0;
+      if (response && response.desired_running) stoppedByUser = false;
+      if (response && response.desired_running === false && running) {
+        // The module asked us to stop (backend button, home page, ...).
+        await stopRun("已停止");
+      } else if (response && response.stopping && !running && !stoppedByUser) {
+        await stopRun("已停止");
+      }
       if (!running && /正在连接|等待 llmFWL/.test(status)) {
         status = response && response.active ? "已连接，等待页面任务" : "已连接，等待开始";
         renderPanel();
       }
-      if (response && response.active && response.lease && !running) {
+      if (response && response.active && response.lease && !running && !stoppedByUser) {
         await run(response);
       }
     } catch (error) {
+      pollFailures += 1;
+      if (pollFailures >= 4 && running) {
+        // The local service is gone (app closed/crashed); stop filling pages
+        // nobody can control any more.
+        await stopRun("已停止（本地服务已关闭）");
+      }
       if (isTop) {
         status = "等待 llmFWL 连接…";
         renderPanel();
@@ -1879,6 +1945,9 @@
     }
     void pollController();
     window.setInterval(pollController, 1500);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) void pollController();
+    });
     window.addEventListener("hashchange", () => {
       halted = false;
       answerDocCache.clear();

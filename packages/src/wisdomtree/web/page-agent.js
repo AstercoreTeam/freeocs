@@ -53,6 +53,8 @@
     hasRun: false,
     commandRevision: 0,
     recentLogs: [],
+    stopAcked: false,
+    pollFailures: 0,
   };
   const agentStore = {};
   let storeSaveTimer = 0;
@@ -88,10 +90,28 @@
     }, 200);
   }
 
+  const activeRequests = new Set();
+
+  function abortActiveRequests() {
+    for (const controller of activeRequests) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Already settled.
+      }
+    }
+    activeRequests.clear();
+  }
+
   function moduleRequest(method, body = {}) {
+    const controller = new AbortController();
+    activeRequests.add(controller);
     return __freeocs.request(`/api/module/wisdomtree/${method}`, {
       method: 'POST',
       body,
+      signal: controller.signal,
+    }).finally(() => {
+      activeRequests.delete(controller);
     });
   }
 
@@ -865,6 +885,7 @@
         'GET',
       );
       S.backendOnline = true;
+      S.pollFailures = 0;
       S.backendInfo = command;
       applyClickSettings(command.click);
       applyModuleSettings(command.settings);
@@ -876,11 +897,23 @@
         && command.revision !== lastCommandRevision) {
         lastCommandRevision = command.revision;
         start(true);
-      } else if ((!command.desired_running || !command.lease) && S.running) {
-        stop(false);
+      } else if ((!command.desired_running || !command.lease) && (S.running || S.busy)) {
+        stop(true);
+      }
+      if (command.desired_running) S.stopAcked = false;
+      if (command.stopping && !S.running && !S.busy && !S.stopAcked) {
+        // Idle page confirms the stop so the module leaves "正在停止…".
+        S.stopAcked = true;
+        reportAgentEvent('stopped');
       }
     } catch (error) {
       S.backendOnline = false;
+      S.pollFailures = (S.pollFailures || 0) + 1;
+      if (S.pollFailures >= 4 && (S.running || S.busy)) {
+        // The local service is gone (app closed/crashed).
+        stop(false);
+        log('本地服务已关闭，自动化已停止', true);
+      }
       if (now() - lastAgentErrorAt > 30000) {
         lastAgentErrorAt = now();
         log('本机控制台连接失败：' + error.message, true);
@@ -1510,6 +1543,9 @@
   function stop(report = true) {
     S.stopped = true;
     S.running = false;
+    S.busy = false;
+    S.stopAcked = true;
+    abortActiveRequests();
     gmSet(STORE.run, false);
     setStatus('已停止');
     log('用户停止');
@@ -1539,6 +1575,9 @@
     await pollAgentCommand();
     setInterval(pollAgentCommand, 1500);
     setInterval(refreshPanel, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void pollAgentCommand();
+    });
   }
 
   if (document.readyState === 'loading') {

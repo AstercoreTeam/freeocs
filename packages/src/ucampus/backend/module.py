@@ -38,6 +38,11 @@ from .prompts import build_prompt, parse_answer, parse_error
 # Types whose answer is one value per blank, one per line.
 _BLANK_ANSWER_TYPES = {"blanks", "banked", "paragraph", "matching-letters"}
 
+# How long the module keeps reporting "正在停止…" while waiting for the page
+# agent to confirm the stop.  A closed/navigated tab may never answer, so the
+# UI must not be stuck on "stopping" forever.
+STOP_ACK_TIMEOUT = 12.0
+
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -77,6 +82,9 @@ class UcampusModule(Module):
         # in a cross-origin iframe, so its agent is a separate client.
         self._clients: dict[str, dict[str, Any]] = {}
         self._activated_at = 0.0
+        # True between "stop requested" and the page agent's acknowledgement.
+        self._stop_pending = False
+        self._stopped_at = 0.0
         # Page-agent state (panel position, run counters, submit handoff) lives
         # in package-data so it survives browser-profile changes.
         self._agent_state = AgentStateStore(ctx.data_dir / "agent-state.json", label="U校园")
@@ -117,6 +125,8 @@ class UcampusModule(Module):
             self._lease_client = ""
             self._lease_seen = 0.0
             self._activated_at = time.time()
+            self._stop_pending = False
+            self._stopped_at = 0.0
             self._commands.clear()
             self._commands.append({"action": "start"})
             self._state = "running"
@@ -143,16 +153,26 @@ class UcampusModule(Module):
             was_active = self._active
             self._active = False
             self._running = False
-            self._state = "idle"
-            self._message = "已停止"
+            # Drop the lease *and* the bound tab: a page that reloads (new
+            # client id) must still be able to receive the stop below.
+            self._lease_client = ""
+            self._lease_seen = 0.0
+            self._target_tab_id = ""
             self._commands.clear()
-            if was_active:
-                self._commands.append({"action": "stop"})
+            self._stop_pending = was_active
+            self._stopped_at = time.time()
+            self._state = "stopping" if was_active else "idle"
+            self._message = "正在停止…" if was_active else "已停止"
             self._touch()
         self.ctx.log("info", "已请求停止")
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            if self._state == "stopping" and time.time() - self._stopped_at > STOP_ACK_TIMEOUT:
+                # The page never confirmed (closed tab, killed browser, ...).
+                self._stop_pending = False
+                self._state = "idle"
+                self._message = "已停止"
             return {
                 "running": self._running,
                 "state": self._state,
@@ -170,6 +190,8 @@ class UcampusModule(Module):
                 "updated_at": self._updated_at,
                 "extra": {
                     "active": self._active,
+                    "stopping": self._state == "stopping",
+                    "run_id": self._run_id,
                     "page_url": self._page_url,
                     "page_title": self._page_title,
                     "question_type": self._question_type,
@@ -243,6 +265,7 @@ class UcampusModule(Module):
             "poll": self._poll,
             "start": self._start_from_agent,
             "stop": self._stop_from_agent,
+            "stopped": self._stopped_report,
             "report": self._report,
             "log": self._log,
             "answer": self._answer,
@@ -312,9 +335,27 @@ class UcampusModule(Module):
                         if now - float(info.get("seen", 0) or 0) > 120
                     ]:
                         self._clients.pop(stale, None)
+            if self._stop_pending:
+                # Delivered to *every* polling page (including a freshly
+                # reloaded one), not only to the old lease holder: the tab that
+                # was running the automation may have just navigated.
+                return {
+                    "active": False,
+                    "desired_running": False,
+                    "stopping": True,
+                    "lease": False,
+                    "auto_start": False,
+                    "run_id": self._run_id,
+                    "command": {"action": "stop"},
+                    "status": self._message,
+                    "completed": self._completed,
+                    "settings": self.ctx.settings.all(),
+                }
             if self._active and self._target_tab_id and tab_id != self._target_tab_id:
                 return {
                     "active": True,
+                    "desired_running": False,
+                    "stopping": False,
                     "lease": False,
                     "auto_start": False,
                     "run_id": self._run_id,
@@ -326,6 +367,7 @@ class UcampusModule(Module):
             auto_start = bool(self.ctx.settings.get("auto_start_on_course", False))
             if (
                 not self._active
+                and not self._stop_pending
                 and auto_start
                 and is_course_detail
                 and has_content
@@ -372,11 +414,10 @@ class UcampusModule(Module):
             command = None
             if lease and self._commands:
                 command = self._commands.popleft()
-            # A client that is not the lease holder still needs a stop command.
-            if not lease and client_id == self._lease_client and self._commands:
-                command = self._commands.popleft()
             response = {
                 "active": self._active,
+                "desired_running": bool(self._active and lease),
+                "stopping": False,
                 "lease": lease,
                 "auto_start": bool(self._active and lease),
                 "run_id": self._run_id,
@@ -396,6 +437,21 @@ class UcampusModule(Module):
         self.stop()
         return self.status()
 
+    def _stopped_report(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """The page agent confirms it has really stopped running."""
+        run_id = str(payload.get("run_id", "") or "")
+        with self._lock:
+            if not self._stop_pending:
+                return {"ok": True, "already": True}
+            if run_id and self._run_id and run_id != self._run_id:
+                return {"ok": True, "stale": True}
+            self._stop_pending = False
+            self._state = "idle"
+            self._message = "已停止"
+            self._touch()
+        self.ctx.log("info", "页面已确认停止")
+        return {"ok": True}
+
     def _report(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             if payload.get("url"):
@@ -412,14 +468,18 @@ class UcampusModule(Module):
                 self._completed = max(self._completed, int(payload["completed"]))
                 self._answered = self._completed
             status = str(payload.get("status", "") or "")
-            if status:
-                self._message = status[:500]
-            if "running" in payload:
-                self._running = bool(payload.get("running"))
             if "skipped" in payload:
                 self._skipped = max(self._skipped, int(payload.get("skipped") or 0))
             if "errors" in payload:
                 self._errors = max(self._errors, int(payload.get("errors") or 0))
+            if not self._active:
+                # Late callbacks from a stopped run must not revive it.
+                self._touch()
+                return {"ok": True, "ignored": True}
+            if status:
+                self._message = status[:500]
+            if "running" in payload:
+                self._running = bool(payload.get("running"))
             if "等待手动" in status or "等待手动" in self._message:
                 self._state = "waiting"
                 self._running = False
@@ -444,7 +504,7 @@ class UcampusModule(Module):
         }
         with self._lock:
             self._logs.append(entry)
-            if self._state not in {"waiting", "error"}:
+            if self._active and self._state not in {"waiting", "error"}:
                 self._message = message[:500]
             self._touch()
         self.ctx.log(level, message, page_url=entry["url"])
@@ -495,6 +555,8 @@ class UcampusModule(Module):
         question = str(payload.get("question", "") or "").strip()
         if not question:
             raise ModuleError("题目为空，无法作答")
+        if not self._active:
+            raise ModuleError("模块已停止，未生成答案")
         options = payload.get("options") or []
         if not isinstance(options, list):
             options = []
@@ -596,6 +658,9 @@ class UcampusModule(Module):
                     )
                 raise ModuleError("模型未返回可用答案")
         with self._lock:
+            if not self._active:
+                # The user pressed stop while the model was still thinking.
+                raise ModuleError("模块已停止，答案已丢弃")
             self._last_answer = answer[:2000]
             self._question_type = question_type[:40]
             self._question = question[:12000]
@@ -897,6 +962,8 @@ class UcampusModule(Module):
             return ""
 
     def _transcribe(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._active:
+            raise ModuleError("模块已停止，未转写音频")
         encoded = str(payload.get("audio_base64", "") or "")
         if not encoded:
             raise ModuleError("缺少 audio_base64")
@@ -917,6 +984,8 @@ class UcampusModule(Module):
         }
 
     def _transcribe_url(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._active:
+            raise ModuleError("模块已停止，未转写音频")
         url = str(payload.get("url", "") or "").strip()
         if not url.startswith(("http://", "https://")):
             raise ModuleError("只支持 http(s) 音频 URL")
@@ -990,6 +1059,8 @@ class UcampusModule(Module):
         return completed.stdout
 
     def _tts(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._active:
+            raise ModuleError("模块已停止，未合成语音")
         text = str(payload.get("text", "") or "").strip()
         if not text:
             raise ModuleError("TTS 文本为空")
@@ -1019,6 +1090,9 @@ class UcampusModule(Module):
         }
 
     def _unrecognized(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if not self._active:
+                return {"ok": True, "ignored": True}
         entry = {
             "ts": _now(),
             "url": str(payload.get("url", "") or self._page_url)[:2048],
@@ -1047,6 +1121,10 @@ class UcampusModule(Module):
     def _finish(self, payload: dict[str, Any]) -> dict[str, Any]:
         reason = str(payload.get("reason", "") or "").strip()
         with self._lock:
+            if not self._active:
+                # finish() arrives from the page's finally block; after a stop
+                # it must not overwrite the "已停止" state.
+                return {"ok": True, "ignored": True}
             self._active = False
             self._running = False
             waiting = any(word in reason for word in ("等待手动", "提交", "发布"))

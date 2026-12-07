@@ -80,6 +80,23 @@
           <div class="card ai-call-detail-card" id="ai-call-detail">
             ${UI.empty("选择一条记录查看完整请求和响应", "◈")}
           </div>
+        </div>
+        <div class="card update-card" data-role="update-card">
+          <div class="update-head">
+            <div>
+              <h2 class="card-title">软件更新</h2>
+              <p class="card-subtitle">导入最小 OTA 更新包（前端 / 模块 / 扩展），安装后自动重新加载。</p>
+            </div>
+            <span class="badge" data-role="update-version">—</span>
+          </div>
+          <div class="update-state" data-role="update-state"></div>
+          <div class="update-package" data-role="update-package" hidden></div>
+          <div class="update-actions">
+            <button class="btn btn-sm btn-primary" data-role="update-import">导入 OTA 更新包…</button>
+            <button class="btn btn-sm" data-role="update-rollback" hidden>回滚上次更新</button>
+            <button class="btn btn-sm btn-ghost" data-role="update-open">打开更新目录</button>
+          </div>
+          <p class="form-help" data-role="update-hint"></p>
         </div>`;
 
       const statsEl = target.querySelector("#ai-call-stats");
@@ -147,7 +164,151 @@
         try { await API.must("open_ai_calls"); }
         catch (error) { UI.toast(error.message || "无法打开目录", "error"); }
       });
+
+      // -- software update ------------------------------------------------
+      const updateVersionEl = target.querySelector('[data-role="update-version"]');
+      const updateStateEl = target.querySelector('[data-role="update-state"]');
+      const updatePackageEl = target.querySelector('[data-role="update-package"]');
+      const updateHintEl = target.querySelector('[data-role="update-hint"]');
+      const updateImportEl = target.querySelector('[data-role="update-import"]');
+      const updateRollbackEl = target.querySelector('[data-role="update-rollback"]');
+      const updateOpenEl = target.querySelector('[data-role="update-open"]');
+      const importLabel = updateImportEl.textContent;
+      let updateState = {};
+      let pendingPackage = null;
+      let updateBusy = false;
+
+      function setUpdateBusy(busy, label) {
+        updateBusy = busy;
+        [updateImportEl, updateRollbackEl].forEach((button) => {
+          if (button) button.disabled = busy;
+        });
+        updateImportEl.textContent = busy ? (label || "正在处理…") : importLabel;
+      }
+
+      function renderUpdateState() {
+        const state = updateState || {};
+        updateVersionEl.textContent = `v${state.version || "?"}`;
+        const installed = state.installed || null;
+        const rows = [
+          `<div class="update-row"><span>当前版本</span><strong>v${UI.escapeHtml(state.version || "?")}</strong></div>`,
+          `<div class="update-row"><span>运行方式</span><strong>${state.frozen ? "安装版" : "源码运行"}</strong></div>`,
+        ];
+        rows.push(
+          installed
+            ? `<div class="update-row"><span>上次更新</span><strong>v${UI.escapeHtml(installed.version || "?")} · ${UI.escapeHtml(UI.formatDateTime(installed.at || ""))} · ${Number(installed.files || 0)} 个文件</strong></div>`
+            : `<div class="update-row"><span>上次更新</span><strong class="muted">尚未通过 OTA 更新</strong></div>`
+        );
+        updateStateEl.innerHTML = rows.join("");
+        updateRollbackEl.hidden = !state.can_rollback;
+        updateHintEl.textContent = state.frozen
+          ? "安装版只接受前端 / 模块 / 扩展的更新；Python 核心代码请使用完整安装包。安装前会先停止正在运行的模块。"
+          : "源码运行还可以更新 freeocs/ 与 main.py；核心更新后需要重启应用。";
+      }
+
+      function renderPackage(info) {
+        const pkg = info || {};
+        if (!pkg.path) {
+          updatePackageEl.hidden = true;
+          return;
+        }
+        const badges = [
+          `${Number(pkg.files || 0)} 个文件`,
+          UI.formatBytes(Number(pkg.size || 0)),
+        ];
+        if (pkg.same_version) badges.push("与当前版本相同");
+        if (pkg.core_files) badges.push(`${pkg.core_files} 个核心文件`);
+        updatePackageEl.innerHTML = `
+          <div class="update-pkg-head">
+            <strong>v${UI.escapeHtml(pkg.version || "?")}</strong>
+            ${badges.map((text) => `<span class="badge">${UI.escapeHtml(text)}</span>`).join("")}
+          </div>
+          <p class="form-help">${UI.escapeHtml(pkg.path)}</p>
+          ${pkg.notes ? `<p class="update-notes">${UI.escapeHtml(pkg.notes)}</p>` : ""}
+          <div class="update-pkg-actions">
+            <button class="btn btn-sm btn-primary" data-role="update-install">安装并重新加载</button>
+            <button class="btn btn-sm btn-ghost" data-role="update-cancel">取消</button>
+          </div>`;
+        updatePackageEl.hidden = false;
+      }
+
+      async function loadUpdateState() {
+        try {
+          const result = await API.must("get_update_state");
+          updateState = result || {};
+          renderUpdateState();
+        } catch (error) {
+          updateStateEl.innerHTML = `<p class="form-help">读取更新状态失败：${UI.escapeHtml(error.message || "")}</p>`;
+        }
+      }
+
+      updateImportEl.addEventListener("click", async () => {
+        if (updateBusy) return;
+        try {
+          const picked = await API.must("pick_update_package");
+          if (picked.cancelled) return;
+          setUpdateBusy(true, "正在检查更新包…");
+          const result = await API.must("inspect_update_package", picked.path);
+          pendingPackage = result.package || null;
+          renderPackage(pendingPackage);
+        } catch (error) {
+          UI.toast(error.message || "无法读取更新包", "error", 8000);
+        } finally {
+          setUpdateBusy(false);
+        }
+      });
+
+      updatePackageEl.addEventListener("click", async (event) => {
+        const install = event.target.closest('[data-role="update-install"]');
+        const cancel = event.target.closest('[data-role="update-cancel"]');
+        if (cancel) {
+          pendingPackage = null;
+          updatePackageEl.hidden = true;
+          return;
+        }
+        if (!install || updateBusy || !pendingPackage) return;
+        install.disabled = true;
+        install.textContent = "正在安装…";
+        try {
+          const result = await API.must("install_update_package", pendingPackage.path);
+          updatePackageEl.innerHTML = `<p class="update-done">已应用 v${UI.escapeHtml(result.version || "?")}（${Number(result.files || 0)} 个文件），正在重新加载…</p>`;
+          UI.toast(`已更新到 v${result.version}，正在重新加载…`, "success", 6000);
+          await loadUpdateState();
+        } catch (error) {
+          install.disabled = false;
+          install.textContent = "安装并重新加载";
+          UI.toast(error.message || "安装失败", "error", 9000);
+        }
+      });
+
+      updateRollbackEl.addEventListener("click", async () => {
+        if (updateBusy) return;
+        const confirmed = await UI.modal({
+          title: "回滚更新",
+          message: "将恢复上次更新前的文件，然后重新加载界面。继续吗？",
+          confirmText: "回滚",
+          danger: true,
+        });
+        if (!confirmed) return;
+        setUpdateBusy(true, "正在回滚…");
+        try {
+          const result = await API.must("rollback_update");
+          UI.toast(`已回滚 v${result.version}，正在重新加载…`, "success", 6000);
+          await loadUpdateState();
+        } catch (error) {
+          UI.toast(error.message || "回滚失败", "error", 9000);
+        } finally {
+          setUpdateBusy(false);
+        }
+      });
+
+      updateOpenEl.addEventListener("click", async () => {
+        try { await API.must("open_updates_dir"); }
+        catch (error) { UI.toast(error.message || "无法打开更新目录", "error"); }
+      });
+
       await load();
+      await loadUpdateState();
       timer = window.setInterval(() => {
         if (document.hidden) return;
         // Do not rebuild the list while the user is reading/scrolled down.

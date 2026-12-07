@@ -25,6 +25,8 @@ STORAGE_FORMAT = "freeocs.chaoxing.agent-state"
 STORAGE_VERSION = 1
 STORAGE_LIMIT = 1024 * 1024
 LEASE_TIMEOUT = 10.0
+# How long "正在停止…" is shown while waiting for the page agent's ack.
+STOP_ACK_TIMEOUT = 12.0
 QUESTION_TYPES = {"single", "multiple", "judge", "fill", "short"}
 SITE_SUFFIXES = ("chaoxing.com", "xuexitong.com")
 OCR_OPTION_RE = re.compile(r"^\s*([A-H])\s*[、.．)）:：]\s*(.*)$")
@@ -525,6 +527,7 @@ class ChaoxingModule(Module):
         self._answered = 0
         self._errors = 0
         self._agent_last_seen = 0.0
+        self._stopped_at = 0.0
         self._agent_state = AgentStateStore(
             ctx.data_dir / "agent-state.json",
             label="学习通",
@@ -559,18 +562,24 @@ class ChaoxingModule(Module):
 
     def stop(self) -> None:
         with self._lock:
+            was_active = self._active
             self._active = False
             self._running = False
             self._revision += 1
             self._lease_client = ""
             self._lease_tab_id = ""
-            self._state = "idle"
-            self._message = "已停止"
+            self._lease_seen = 0.0
+            self._stopped_at = time.time()
+            self._state = "stopping" if was_active else "idle"
+            self._message = "正在停止…" if was_active else "已停止"
             self._touch()
         self.ctx.log("info", "学习通自动化已停止")
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            if self._state == "stopping" and time.time() - self._stopped_at > STOP_ACK_TIMEOUT:
+                self._state = "idle"
+                self._message = "已停止"
             connected = time.time() - self._agent_last_seen < 10
             return {
                 "running": self._running,
@@ -589,6 +598,8 @@ class ChaoxingModule(Module):
                 "updated_at": self._updated_at,
                 "extra": {
                     "connected": connected,
+                    "active": self._active,
+                    "stopping": self._state == "stopping",
                     "page_url": self._page_url,
                     "page_title": self._page_title,
                     "page_mode": self._page_mode,
@@ -736,6 +747,7 @@ class ChaoxingModule(Module):
         return {
             "active": self._active,
             "desired_running": self._active and lease,
+            "stopping": self._state == "stopping",
             "revision": self._revision,
             "lease": lease,
             "status": self._message,
@@ -783,8 +795,6 @@ class ChaoxingModule(Module):
                     self._page_title = str(status["title"])[:500]
                 if status.get("mode"):
                     self._page_mode = str(status["mode"])[:40]
-                if "running" in status:
-                    self._running = bool(status.get("running")) and self._active
                 metrics = status.get("metrics") or {}
                 if isinstance(metrics, dict):
                     self._answered = max(self._answered, _count(metrics.get("questionsAnswered")))
@@ -793,6 +803,12 @@ class ChaoxingModule(Module):
                         _count(metrics.get("completedSets")),
                     )
                     self._errors = max(self._errors, _count(metrics.get("errors")))
+                if not self._active:
+                    # Do not let a late status revive a stopped module.
+                    self._touch()
+                    return {"ok": True, "ignored": True}
+                if "running" in status:
+                    self._running = bool(status.get("running"))
                 self._message = str(status.get("status", "") or self._message)[:500]
                 self._state = "running" if self._running else self._state
                 self._touch()
@@ -808,20 +824,22 @@ class ChaoxingModule(Module):
                 }
                 self._touch()
                 self.ctx.emit("click", self._last_click, message=f"点击：{label}")
-            elif event_type == "finished":
-                message = str(payload.get("message", "") or self._message)[:500]
+            elif event_type in {"finished", "stopped"}:
+                message = str(payload.get("message", "") or "")[:500]
+                if not self._active:
+                    # Late ack from a run that was already stopped.
+                    if self._state == "stopping":
+                        self._state = "idle"
+                        self._message = "已停止"
+                        self._touch()
+                    return {"ok": True, "ignored": True}
                 self._active = False
                 self._running = False
                 waiting = any(word in message for word in ("提交", "等待手动", "人工"))
                 self._state = "waiting" if waiting else "idle"
-                self._message = message or "学习通任务已完成"
-                self._revision += 1
-                self._touch()
-            elif event_type == "stopped":
-                self._active = False
-                self._running = False
-                self._state = "idle"
-                self._message = str(payload.get("message", "") or "学习通任务已停止")[:500]
+                self._message = message or (
+                    "学习通任务已完成" if event_type == "finished" else "学习通任务已停止"
+                )
                 self._revision += 1
                 self._touch()
             else:

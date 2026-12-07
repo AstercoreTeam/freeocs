@@ -240,16 +240,39 @@ class LocalServer:
       const opts = options || {{}};
       return new Promise((resolve, reject) => {{
         const id = ++seq;
-        pending.set(id, {{ resolve, reject }});
+        let done = false;
+        let timer = 0;
+        const settle = (fn, value) => {{
+          if (done) return;
+          done = true;
+          pending.delete(id);
+          if (timer) window.clearTimeout(timer);
+          fn(value);
+        }};
+        pending.set(id, {{
+          resolve: (value) => settle(resolve, value),
+          reject: (error) => settle(reject, error),
+        }});
+        if (opts.signal && opts.signal.aborted) {{
+          settle(reject, new Error("已停止"));
+          return;
+        }}
         post("freeocs:request", {{
           id,
           path,
           method: opts.method || "POST",
           body: opts.body || {{}},
         }});
-        window.setTimeout(() => {{
-          if (pending.delete(id)) reject(new Error("本地服务请求超时"));
+        timer = window.setTimeout(() => {{
+          settle(reject, new Error("本地服务请求超时"));
         }}, 600000);
+        if (opts.signal) {{
+          opts.signal.addEventListener(
+            "abort",
+            () => settle(reject, new Error("已停止")),
+            {{ once: true }}
+          );
+        }}
       }});
     }},
     log(level, message, data) {{

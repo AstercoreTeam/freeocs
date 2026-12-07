@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -40,6 +41,60 @@ def test_load_builtin_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert "llm.chat" in registry.capabilities()
     assert "media.tts" in registry.capabilities()
     assert manager.get_package("llm_openai").status == "ready"
+
+
+def test_reload_reexecutes_changed_package_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FREEOCS_PACKAGES", "source")
+    paths = make_paths(tmp_path)
+    source = tmp_path / "src"
+    package_dir = source / "reload_demo"
+    backend = package_dir / "backend"
+    backend.mkdir(parents=True)
+    (backend / "__init__.py").write_text("", encoding="utf-8")
+    (package_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "api_version": 1,
+                "id": "reload_demo",
+                "name": "重载演示",
+                "version": "0.1.0",
+                "type": "module",
+                "entry": "main:setup",
+                "requires": [],
+                "settings": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def write_backend(value: int) -> None:
+        (backend / "main.py").write_text(
+            "from freeocs.sdk import Module\n"
+            f"VALUE = {value}  # {'x' * value}\n"
+            "class Demo(Module):\n"
+            "    id = 'reload_demo'\n"
+            "    name = '重载演示'\n"
+            "    def start(self):\n        pass\n"
+            "    def stop(self):\n        pass\n"
+            "def setup(api):\n    api.register_module(Demo(api))\n",
+            encoding="utf-8",
+        )
+
+    write_backend(1)
+    paths.packages_src_dir = source
+    settings = SettingsStore(paths.settings_file)
+    events = EventBus()
+    registry = CapabilityRegistry()
+    manager = PackageManager(paths, settings, events, registry)
+    manager.reload()
+    assert sys.modules["freeocs_pkg_reload_demo.main"].VALUE == 1
+    write_backend(2)
+    manager.reload()
+    assert sys.modules["freeocs_pkg_reload_demo.main"].VALUE == 2
+    manager.close()
 
 
 def test_install_zip_and_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

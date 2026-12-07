@@ -52,10 +52,24 @@
     lastAnswer: '',
     logs: [],
     startedAt: 0,
+    stopAcked: false,
+    pollFailures: 0,
   };
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const now = () => Date.now();
+  const activeRequests = new Set();
+
+  function abortActiveRequests() {
+    for (const controller of activeRequests) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Already settled.
+      }
+    }
+    activeRequests.clear();
+  }
   const norm = (value) =>
     String(value ?? '')
       .replace(/\u00a0/g, ' ')
@@ -97,9 +111,14 @@
     ));
 
   function moduleRequest(method, body = {}) {
+    const controller = new AbortController();
+    activeRequests.add(controller);
     return __freeocs.request(`/api/module/chaoxing/${method}`, {
       method: 'POST',
       body,
+      signal: controller.signal,
+    }).finally(() => {
+      activeRequests.delete(controller);
     });
   }
 
@@ -1920,6 +1939,8 @@
     S.stopped = true;
     S.running = false;
     S.busy = false;
+    S.stopAcked = true;
+    abortActiveRequests();
     const video = MOUSE_GUARD.video;
     removeMouseGuard();
     removeSpeedGuard();
@@ -1988,6 +2009,7 @@
         has_content: hasContent(),
       });
       S.connected = true;
+      S.pollFailures = 0;
       applySettings(response?.settings);
       applyClick(response?.click);
       CFG.autoSubmit = Boolean(response?.auto_submit);
@@ -1999,11 +2021,26 @@
         }
       }
       if ((!response?.desired_running || !response?.lease) && (S.running || S.busy)) {
-        stop(false);
+        // The backend stopped the module (button / home page).  Report the ack
+        // so the module can leave "正在停止…" immediately.
+        stop(true);
+      }
+      if (response?.desired_running) S.stopAcked = false;
+      if (response?.stopping && !S.running && !S.busy && !S.stopAcked) {
+        // Idle page confirms the stop (the run that had to be stopped may have
+        // lived in another frame or before a navigation).
+        S.stopAcked = true;
+        reportEvent('stopped', { message: '已停止' });
       }
       reportStatus();
     } catch (error) {
       S.connected = false;
+      S.pollFailures += 1;
+      if (S.pollFailures >= 4 && (S.running || S.busy)) {
+        // The local service is gone (app closed/crashed).
+        stop(false);
+        log('本地服务已关闭，自动化已停止', true);
+      }
       if (now() - (S.lastErrorAt || 0) > 30000) {
         S.lastErrorAt = now();
         log(`本机控制台连接失败：${error.message || error}`, true);
@@ -2104,6 +2141,9 @@
     await poll();
     setInterval(() => { void poll(); }, 1500);
     setInterval(() => { refreshPanel(); }, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void poll();
+    });
   }
 
   if (document.readyState === 'loading') {
