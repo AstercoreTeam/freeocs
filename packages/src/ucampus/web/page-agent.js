@@ -4808,54 +4808,12 @@
     if (response?.report_zip) {
       updateRunLog(`AI 报告 zip：${response.report_zip}`, "success");
     }
-    if (options.reportOnly) {
-      if (response?.report || response?.report_zip) {
-        updateRunLog("兼容性报告生成完成，未执行任何页面操作", "success");
-        return true;
-      }
-      updateRunLog("兼容性报告生成失败", "error");
-      return false;
+    if (response?.report || response?.report_zip) {
+      updateRunLog("兼容性报告生成完成，未执行任何页面操作", "success");
+      return true;
     }
-    const actions = Array.isArray(response?.actions) ? response.actions : [];
-    if (!actions.length) {
-      updateRunLog(
-        `AI 网页兜底没有可执行操作${response?.error ? `：${response.error}` : ""}`,
-        "warn"
-      );
-      return Boolean(response?.report || response?.report_zip);
-    }
-    let executed = 0;
-    for (const action of actions) {
-      const element = findFallbackElement(action.index);
-      if (!element) continue;
-      const label = element.innerText || element.getAttribute("aria-label") || "";
-      if (isUnsafeActionLabel(label) || isUnsafeActionLabel(action.reason)) continue;
-      if (action.type === "click") {
-        element.click();
-      } else if (action.type === "set_value") {
-        writeText(element, String(action.value || ""));
-      } else if (action.type === "select") {
-        const value = String(action.value || "");
-        const option = [...element.options || []].find((item) =>
-          item.text.trim() === value || item.value === value
-        );
-        element.value = option ? option.value : value;
-        element.dispatchEvent(new Event("input", { bubbles: true }));
-        element.dispatchEvent(new Event("change", { bubbles: true }));
-      } else {
-        continue;
-      }
-      executed += 1;
-      await wait(350);
-    }
-    if (!executed) {
-      updateRunLog("AI 网页兜底操作均被安全过滤或元素失效", "warn");
-      return false;
-    }
-    updateRunLog(`AI 网页兜底已执行 ${executed} 个操作`, "success");
-    await wait(700);
-    await clickPageAction();
-    return true;
+    updateRunLog("兼容性报告生成失败", "error");
+    return false;
   }
 
   async function answerDragPage() {

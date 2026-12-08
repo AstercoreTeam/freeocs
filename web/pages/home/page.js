@@ -91,7 +91,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">首页</h1>
-          <p class="page-subtitle">选一个网站，点“开始”。程序会打开专用浏览器并自动完成后面的操作。</p>
+          <p class="page-subtitle">挑个想刷的网站点“开始”，剩下的交给专用浏览器自动搞定。</p>
         </div>
         <div class="home-page-actions">
           <button class="btn btn-sm" data-action="guide">操作指南</button>
@@ -105,7 +105,7 @@
           <span class="home-step-num">1</span>
           <div class="home-step-title">
             <h2 class="card-title">选择网站</h2>
-            <p class="card-subtitle">点一个网站选中，再点下面的“开始”；双击可直接打开控制台。</p>
+            <p class="card-subtitle">点一下选中网站，再点下面的“开始”；双击还能直接进控制台。</p>
           </div>
         </div>
         <div class="home-site-grid" id="home-site-grid"></div>
@@ -117,7 +117,7 @@
         <div class="home-step-head">
           <div class="home-step-title">
             <h2 class="card-title">运行情况</h2>
-            <p class="card-subtitle">正在运行的模块和最近日志；完整记录在“日志”页。</p>
+            <p class="card-subtitle">正在跑的模块和最近动态都在这；想看全量记录可以去“日志”页。</p>
           </div>
           <button class="btn btn-sm btn-ghost" data-action="logs">全部日志</button>
         </div>
@@ -137,7 +137,7 @@
         <div class="home-step-head">
           <div class="home-step-title">
             <h2 class="card-title">模型配置</h2>
-            <p class="card-subtitle">云端 API 与本地 Ollama 共用同一套接口；配置一次即可。</p>
+            <p class="card-subtitle">云端 API 和本地 Ollama 走同一套接口，配好一次就能一直用。</p>
           </div>
           <div class="flex gap-8">
             <button class="btn btn-sm" data-action="toggle-model-edit">修改</button>
@@ -604,7 +604,7 @@
               <span class="home-step-num">2</span>
               <div class="home-step-title">
                 <h2 class="card-title">开始</h2>
-                <p class="card-subtitle">先从上面选一个网站，这里就会出现“开始”按钮。</p>
+                <p class="card-subtitle">先在上面挑个网站，这里就会冒出“开始”按钮啦。</p>
               </div>
             </div>
           </section>`;

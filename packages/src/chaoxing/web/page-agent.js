@@ -15,6 +15,8 @@
 
   if (window.top !== window) return;
 
+  const AGENT_VERSION = '0.1.14';
+
   const CFG = {
     playVideo: true,
   skipVideo: false,
@@ -364,6 +366,34 @@
     return docs;
   }
 
+  // 学习通播放器/线路选择器在部分课程里是 custom element（shadow DOM），
+  // 普通 querySelectorAll 看不到；这里同时穿透 iframe 和 shadow root。
+  function allRoots(depth = 3) {
+    const roots = [];
+    const visit = (root, level) => {
+      if (!root || roots.includes(root)) return;
+      roots.push(root);
+      if (level >= depth) return;
+      let frames = [];
+      try { frames = [...root.querySelectorAll('iframe')]; } catch (error) { frames = []; }
+      for (const frame of frames) {
+        try {
+          const child = frame.contentDocument;
+          if (child) visit(child, level + 1);
+        } catch (error) {
+          /* cross-origin */
+        }
+      }
+      let nodes = [];
+      try { nodes = [...root.querySelectorAll('*')]; } catch (error) { nodes = []; }
+      for (const el of nodes) {
+        if (el.shadowRoot) visit(el.shadowRoot, level + 1);
+      }
+    };
+    visit(document, 0);
+    return roots;
+  }
+
   function textOf(el) {
     return decodeSecret(norm(el?.innerText || el?.textContent || ''));
   }
@@ -645,8 +675,8 @@
   /* 视频与弹题                                                         */
   /* ------------------------------------------------------------------ */
   function findVideo(exclude = null) {
-    for (const doc of allDocs()) {
-      const videos = [...doc.querySelectorAll('video')];
+    for (const root of allRoots()) {
+      const videos = [...root.querySelectorAll('video')];
       for (const video of videos) {
         if (exclude && exclude.has(video) && video.ended) continue;
         if (!rendered(video)) continue;
@@ -655,6 +685,90 @@
       }
     }
     return null;
+  }
+
+  const VIDEO_ERROR_RE = /视频(?:因格式不支持|格式不支持|无法加载|加载失败|播放失败)|格式不支持或者服务器|尝试其他线路/;
+  const VIDEO_LINE_RE = /^(?:公网|线路|源)\s*[0-9一二三四五六七八九十]+/;
+
+  function hasVideoLoadError() {
+    for (const root of allRoots()) {
+      let text = String(root.body?.innerText || root.textContent || '');
+      if (!text) continue;
+      const panel = (root.getElementById ? root.getElementById(PANEL_ID) : null);
+      if (panel) {
+        const panelText = String(panel.innerText || '');
+        if (panelText) text = text.split(panelText).join(' ');
+      }
+      if (VIDEO_ERROR_RE.test(text)) return true;
+    }
+    return false;
+  }
+
+  function videoLineCandidates() {
+    const result = [];
+    const seen = new Set();
+    for (const root of allRoots()) {
+      for (const el of root.querySelectorAll('a, button, li, span, div, p, label')) {
+        if (el.closest(`#${PANEL_ID}`)) continue;
+        if (!rendered(el)) continue;
+        const text = textOf(el);
+        if (!text || text.length > 30 || !VIDEO_LINE_RE.test(text)) continue;
+        if (seen.has(text)) continue;
+        seen.add(text);
+        let target = el;
+        if (!['A', 'BUTTON', 'LI'].includes(el.tagName)) {
+          const clickable = el.closest('a, button, li, label, [role="button"], [onclick]');
+          if (clickable) target = clickable;
+        }
+        const cls = [el.className, target.className]
+          .map((value) => (typeof value === 'string' ? value : ''))
+          .join(' ');
+        const active = /(?:^|\s)(?:active|selected|cur|current|on)(?:\s|$)/i.test(cls)
+          || el.getAttribute('aria-selected') === 'true'
+          || target.getAttribute('aria-selected') === 'true';
+        result.push({ el: target, label: text, active });
+      }
+    }
+    return result;
+  }
+
+  function lineTried(label) {
+    try {
+      return sessionStorage.getItem(`freeocsLineTried:${location.pathname}:${label}`) === '1';
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function markLineTried(label) {
+    try {
+      sessionStorage.setItem(`freeocsLineTried:${location.pathname}:${label}`, '1');
+    } catch (error) { /* ignore */ }
+  }
+
+  async function switchVideoLine() {
+    const lines = videoLineCandidates();
+    if (!lines.length) {
+      log('检测到视频加载失败，但没有找到“公网/线路”按钮', true);
+      return null;
+    }
+    const current = lines.find((item) => item.active) || null;
+    const fresh = lines.filter((item) => !lineTried(item.label));
+    const next = fresh.find((item) => !current || item.label !== current.label) || fresh[0];
+    if (!next) return null;
+    markLineTried(next.label);
+    setStatus(`视频加载失败，切换到线路：${next.label}`);
+    log(`视频加载失败，切换到线路：${next.label}`, true);
+    clickEl(next.el);
+    reportEvent('click', { label: next.label, target: '视频线路' });
+    const before = findVideo();
+    for (let index = 0; index < 12; index += 1) {
+      await sleep(1000);
+      if (S.stopped) return null;
+      const video = findVideo();
+      if (video && (video !== before || video.readyState >= 2)) return video;
+    }
+    return findVideo();
   }
 
   function findPopup() {
@@ -926,7 +1040,7 @@
     SPEED_GUARD.current = 1;
   }
 
-  async function playVideoToEnd(video) {
+  async function _playVideoOnce(video) {
     const doc = video.ownerDocument;
     installMouseGuard(video);
     if (CFG.keepPlaybackRate) installSpeedGuard(video);
@@ -936,14 +1050,19 @@
       video.volume = CFG.muteVideo ? 0 : 1;
     } catch (error) { /* ignore */ }
 
+    if (video.error && videoLineCandidates().length) return 'switch';
+
     let blocked = false;
     try {
       await video.play();
     } catch (error) {
-      if (video.error && video.error.code === 4) {
-        log('视频编码不受支持：当前浏览器缺少 H.264/AAC 解码，请改用 Edge/Chrome 或带专有编解码器的 Chromium', true);
-        reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
-        return false;
+      if (video.error) {
+        if (videoLineCandidates().length) return 'switch';
+        if (video.error.code === 4) {
+          log('视频编码不受支持：当前浏览器缺少 H.264/AAC 解码，且未找到“公网/线路”按钮；请改用带专有编解码器的 Thorium/Chrome', true);
+          reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
+          return false;
+        }
       }
       blocked = true;
     }
@@ -973,6 +1092,8 @@
         if (!handled) return false;
         continue;
       }
+      if (video.error) return videoLineCandidates().length ? 'switch' : false;
+      if (hasVideoLoadError() && videoLineCandidates().length) return 'switch';
       if (video.ended) break;
       const duration = Number(video.duration);
       if (Number.isFinite(duration) && duration > 0 && video.currentTime >= duration - 0.6) break;
@@ -993,6 +1114,26 @@
     setStatus('视频播放完成');
     log('视频播放完成');
     return true;
+  }
+
+  async function playVideoToEnd(video) {
+    for (let attempt = 0; attempt < 5 && !S.stopped; attempt += 1) {
+      if (hasVideoLoadError() && videoLineCandidates().length) {
+        const switched = await switchVideoLine();
+        if (!switched) break;
+        video = switched;
+        continue;
+      }
+      const outcome = await _playVideoOnce(video);
+      if (outcome !== 'switch') return outcome;
+      const switched = await switchVideoLine();
+      if (!switched) break;
+      video = switched;
+    }
+    if (S.stopped) return false;
+    log('视频加载失败，已尝试过的线路都无法播放；请检查网络或换用带 H.264/AAC 的浏览器', true);
+    reportEvent('stopped', { message: '视频线路均无法播放' });
+    return false;
   }
 
   function formatTime(seconds) {
@@ -1755,7 +1896,7 @@
         log('等待章节内容加载…');
         for (let wait = 0; wait < 15 && !S.stopped; wait++) {
           await sleep(800);
-          if (findPopup() || questionRoots().length || findVideo(played)) break;
+          if (findPopup() || questionRoots().length || findVideo(played) || hasVideoLoadError()) break;
         }
         if (S.stopped) return false;
       }
@@ -1819,7 +1960,15 @@
         sameNext = 0;
         continue;
       }
-      const video = findVideo(played);
+      let video = findVideo(played);
+      if (!video && hasVideoLoadError()) {
+        video = await switchVideoLine();
+        if (!video) {
+          log('视频加载失败，且没有可切换的线路，已停止本页', true);
+          reportEvent('stopped', { message: '视频线路不可用' });
+          return false;
+        }
+      }
       if (video && CFG.playVideo && CFG.skipVideo) {
         log('已开启“跳过视频”，不播放本视频');
         played.add(video);
@@ -1895,7 +2044,8 @@
         } else if (!CFG.playVideo) {
           log('设置中已关闭自动播放', true);
         } else {
-          const video = findVideo();
+          let video = findVideo();
+          if (!video && hasVideoLoadError()) video = await switchVideoLine();
           if (!video) log('当前视频页未找到 video 元素', true);
           else await playVideoToEnd(video);
         }
@@ -2128,6 +2278,7 @@
     S.agentId = globalThis.crypto?.randomUUID?.() || `${now()}-${Math.random().toString(36).slice(2)}`;
     S.mode = detectMode();
     ensurePanel();
+    log(`llmFWL 学习通 Agent ${AGENT_VERSION} 已加载`);
     try {
       const codecs = codecReport();
       if (!codecs.h264 || !codecs.aac) {

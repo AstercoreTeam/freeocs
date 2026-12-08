@@ -172,13 +172,6 @@
           "label": "面板“直接生成”默认开启",
           "default": false,
           "help": "缺少视频/材料上下文时也让模型给出答案；面板上的开关会直接改这一项。"
-        },
-        {
-          "key": "web_fallback",
-          "type": "boolean",
-          "label": "不支持的题目让 AI 操作网页",
-          "default": true,
-          "help": "自动保存页面到 package-data/ucampus/unsupported_pages，并让模型规划点击/填写操作。"
         }
       ]
     }

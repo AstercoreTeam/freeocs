@@ -36,6 +36,7 @@ NAV = [
     {"id": "settings", "title": "设置"},
     {"id": "logs", "title": "日志"},
     {"id": "ai-calls", "title": "AI 调用"},
+    {"id": "updates", "title": "更新与安装"},
 ]
 
 

@@ -11,6 +11,7 @@ import argparse
 import os
 import sys
 import traceback
+from pathlib import Path
 
 from freeocs import __version__
 
@@ -55,6 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--models-dir", default=None, help="配合 --list-models 指定扫描目录")
     parser.add_argument("--json", action="store_true", help="配合 --list-models 输出 JSON")
+    parser.add_argument(
+        "--check-env",
+        action="store_true",
+        help="检查运行环境（临时目录、WebView2 / GTK 依赖）并退出",
+    )
     return parser
 
 
@@ -92,17 +98,133 @@ def _prepare_console() -> None:
         pass
 
 
+def _ensure_writable_temp() -> str | None:
+    """Ensure TEMP/TMP points to a writable directory, falling back to ./.tmp."""
+    import tempfile
+    from pathlib import Path
+
+    current = tempfile.gettempdir()
+    probe = Path(current) / f".freeocs_probe_{os.getpid()}"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return None
+    except OSError:
+        fallback = Path(__file__).resolve().parent / ".tmp"
+        fallback.mkdir(parents=True, exist_ok=True)
+        os.environ["TEMP"] = str(fallback)
+        os.environ["TMP"] = str(fallback)
+        tempfile.tempdir = str(fallback)
+        return f"系统临时目录不可写 ({current})，已自动回退到 {fallback}"
+
+
+def _check_webview_runtime() -> list[str]:
+    """Check platform-specific WebView runtime dependencies and return warnings."""
+    warnings: list[str] = []
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+            found = False
+            for root, subkey in (
+                (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"),
+                (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+                (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+            ):
+                try:
+                    with winreg.OpenKey(root, subkey) as key:
+                        val, _ = winreg.QueryValueEx(key, "pv")
+                        if val:
+                            found = True
+                            break
+                except OSError:
+                    continue
+            if not found:
+                warnings.append(
+                    "未检测到 Microsoft Edge WebView2 Runtime，"
+                    "若窗口无法打开请安装：https://developer.microsoft.com/microsoft-edge/webview2/"
+                )
+        except Exception:  # noqa: BLE001
+            pass
+    elif sys.platform.startswith("linux"):
+        if os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("GDK_BACKEND"):
+            warnings.append("检测到 Wayland 会话，若窗口渲染异常可尝试设置 GDK_BACKEND=x11")
+        try:
+            import gi  # type: ignore[import-not-found]
+
+            gi.require_version("WebKit2", "4.1")
+        except Exception:  # noqa: BLE001
+            warnings.append("未检测到 PyGObject / WebKit2 (4.1)，请确认已安装 gir1.2-webkit2-4.1 与 gir1.2-gtk-3.0")
+    return warnings
+
+
+def _preflight_check(verbose: bool = False) -> int:
+    """Run startup environment checks; print diagnostics when verbose or on warnings."""
+    notes: list[str] = []
+    temp_note = _ensure_writable_temp()
+    if temp_note:
+        notes.append(temp_note)
+    notes.extend(_check_webview_runtime())
+
+    if verbose:
+        if notes:
+            for item in notes:
+                print(f"[preflight] {item}")
+        else:
+            print("[preflight] 环境检查通过")
+    else:
+        for item in notes:
+            print(f"[preflight] {item}", file=sys.stderr)
+    return 0
+
+
+def _needs_rebuild(src_dir: Path, dist_dir: Path) -> bool:
+    if not src_dir.is_dir():
+        return False
+    if not dist_dir.is_dir():
+        return True
+    dist_files = [p for p in dist_dir.rglob("*") if p.is_file()]
+    if not dist_files:
+        return True
+    oldest_dist = min(p.stat().st_mtime for p in dist_files)
+    for src in src_dir.rglob("*"):
+        if src.is_file() and "__pycache__" not in src.parts and src.stat().st_mtime > oldest_dist:
+            return True
+    return False
+
+
+def _dev_autobuild() -> None:
+    """In --dev mode, rebuild packages/extension if source files are newer than dist."""
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent
+    tasks = [
+        (root / "packages" / "src", root / "packages" / "dist", root / "scripts" / "build_packages.py", "packages"),
+        (root / "extension" / "src", root / "extension" / "dist", root / "scripts" / "build_extension.py", "extension"),
+    ]
+    for src_dir, dist_dir, script, label in tasks:
+        if script.is_file() and _needs_rebuild(src_dir, dist_dir):
+            print(f"[dev] 检测到 {label} 源码变更，正在自动增量构建…")
+            subprocess.run([sys.executable, str(script)], cwd=str(root), check=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     _prepare_console()
     args = build_parser().parse_args(argv)
+    if args.check_env:
+        return _preflight_check(verbose=True)
     if args.list_models:
         return _list_models(args)
     if args.download_chromium:
         return _download_chromium(args)
     if args.download_thorium:
         return _download_thorium(args)
+    _preflight_check(verbose=False)
     if args.dev:
         os.environ.setdefault("FREEOCS_PACKAGES", "source")
+        _dev_autobuild()
     try:
         from freeocs.app import Application
 

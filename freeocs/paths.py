@@ -129,13 +129,28 @@ def ensure_writable(paths: AppPaths) -> bool:
         return False
 
 
+def _resolve_models_dir(default_dir: Path, custom_dir: Path | str | None = None) -> Path:
+    """Resolve models_dir: FREEOCS_MODELS_DIR env > custom_dir > default_dir."""
+    env_val = os.environ.get("FREEOCS_MODELS_DIR", "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    if custom_dir is not None and str(custom_dir).strip():
+        return Path(custom_dir).expanduser().resolve()
+    return default_dir
+
+
 def build_paths(
     *,
     portable: bool = False,
     repo: Path | None = None,
     portable_root: Path | None = None,
+    models_dir: Path | str | None = None,
 ) -> AppPaths:
     root = (repo or repo_root()).resolve()
+    install_root = Path(portable_root).resolve() if portable_root else (
+        root if repo is not None else app_root()
+    )
+    resolved_models_dir = _resolve_models_dir(install_root / "models", models_dir)
     if portable:
         base = portable_root or (repo if repo is not None else app_root())
         data_root = Path(base).resolve() / "data"
@@ -148,7 +163,7 @@ def build_paths(
             packages_dir=data_root / "packages",
             builtin_cache_dir=data_root / "builtin",
             package_data_dir=data_root / "package-data",
-            models_dir=data_root / "models",
+            models_dir=resolved_models_dir,
             audio_dir=data_root / "audio",
             extension_dir=data_root / "extension",
             web_dir=root / "web",
@@ -189,7 +204,7 @@ def build_paths(
         packages_dir=data / "packages",
         builtin_cache_dir=data / "builtin",
         package_data_dir=data / "package-data",
-        models_dir=data / "models",
+        models_dir=resolved_models_dir,
         audio_dir=data / "audio",
         extension_dir=public_extension_dir,
         web_dir=root / "web",

@@ -51,7 +51,7 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">设置</h1>
-              <p class="page-subtitle">按左侧分类选择配置项；数据仅保存在本机，API Key 不会明文显示。</p>
+              <p class="page-subtitle">左边挑分类就能改配置；东西都存在你本机，API Key 也不会明文露出来。</p>
             </div>
             <div class="page-actions">
               <button class="btn btn-sm" id="settings-test-llm">测试大模型</button>

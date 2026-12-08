@@ -43,7 +43,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">操作指南</h1>
-          <p class="page-subtitle">按步骤完成浏览器扩展与环境配置，几分钟即可上手。</p>
+          <p class="page-subtitle">跟着下面几步把扩展和环境配好，几分钟就能开跑。</p>
         </div>
         <div class="page-actions">
           <button class="btn btn-sm" id="guide-refresh">刷新状态</button>
@@ -80,7 +80,7 @@
           <div class="card-head">
             <div>
               <h3 class="card-title">Chrome / Edge / Brave（推荐）</h3>
-              <div class="card-subtitle">首次使用只需 4 步加载扩展，后续启动自动连接。</div>
+              <div class="card-subtitle">第一次用按这 4 步装好扩展，以后启动就会自己连上。</div>
             </div>
             <div class="flex gap-8">
               <button class="btn btn-primary btn-sm" data-open-dir="chromium">打开扩展目录</button>
@@ -113,7 +113,7 @@
 
         <div class="card mt-14">
           <h3 class="card-title">内置 Chromium（开发版）</h3>
-          <div class="card-subtitle">下载后优先用于自动加载扩展；没有时再检测系统 Edge / Chrome。</div>
+          <div class="card-subtitle">下载完会优先用它来自动挂扩展；没下也没关系，会去找系统的 Edge / Chrome。</div>
           <dl class="kv mt-8">
             <dt>状态</dt><dd id="guide-chromium-state">${UI.escapeHtml(chromiumState)}</dd>
             <dt>可执行文件</dt><dd class="mono" id="guide-chromium-path">${UI.escapeHtml(chromiumPath || "未下载")}</dd>
@@ -126,7 +126,7 @@
 
         <div class="card mt-14">
           <h3 class="card-title">首次启动引导</h3>
-          <div class="card-subtitle">重新检测系统，并选择是否下载 Chromium、语音转文字和文字转语音模型。</div>
+          <div class="card-subtitle">重新跑一遍环境检测，顺便看看要不要补下 Chromium 或语音模型。</div>
           <div class="form-actions">
             <button class="btn btn-sm" id="guide-rerun-onboarding">重新运行初始化向导</button>
           </div>

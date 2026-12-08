@@ -200,7 +200,7 @@
             <div class="card-head">
               <div>
                 <h2 class="card-title">已安装模型</h2>
-                <p class="card-subtitle mb-0">包含保存目录、内置模型及本地 Ollama。</p>
+                <p class="card-subtitle mb-0">这里能看到模型保存目录、内置模型和本地 Ollama。</p>
               </div>
               <button class="btn btn-sm" id="model-installed-refresh">重新扫描</button>
             </div>

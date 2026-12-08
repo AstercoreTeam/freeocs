@@ -38,7 +38,21 @@ def collect(package_dir: Path) -> list[Path]:
     return files
 
 
+def _assemble_page_agent_parts(package_dir: Path) -> None:
+    """If web/page-agent.parts/*.js exists, concatenate them into web/page-agent.js."""
+    parts_dir = package_dir / "web" / "page-agent.parts"
+    if not parts_dir.is_dir():
+        return
+    parts = sorted(p for p in parts_dir.glob("*.js") if p.is_file())
+    if not parts:
+        return
+    target = package_dir / "web" / "page-agent.js"
+    chunks = [p.read_text(encoding="utf-8").rstrip() for p in parts]
+    target.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
+
+
 def build_one(package_dir: Path) -> Path:
+    _assemble_page_agent_parts(package_dir)
     manifest_path = package_dir / "manifest.json"
     if not manifest_path.is_file():
         raise PackageError(f"缺少 manifest：{manifest_path}")
