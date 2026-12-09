@@ -100,6 +100,11 @@ def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", version)) or (0,)
 
 
+def version_key(version: str) -> tuple[int, ...]:
+    """Public numeric version key, for callers comparing app/package versions."""
+    return _version_key(version)
+
+
 def _safe_relpath(value: str) -> str:
     """Return a normalised POSIX relative path or raise."""
     raw = str(value or "").strip()
@@ -389,11 +394,15 @@ def state(data_dir: Path) -> dict[str, Any]:
         (item.name for item in root.iterdir() if item.is_dir()),
         reverse=True,
     )
+    installed = data.get("installed")
+    backup_name = str((installed or {}).get("backup", "") or "")
+    # A pruned backup means rollback would fail; do not advertise it then.
+    has_backup = bool(backup_name) and (root / backup_name).is_dir()
     return {
-        "installed": data.get("installed"),
+        "installed": installed,
         "history": list(data.get("history") or [])[-10:],
         "backups": backups,
-        "can_rollback": bool(data.get("installed")),
+        "can_rollback": bool(installed) and has_backup,
         "updates_dir": str(updates_dir(data_dir)),
     }
 

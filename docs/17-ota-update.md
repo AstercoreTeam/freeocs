@@ -75,19 +75,43 @@ python scripts/build_ota.py --diff dist/llmFWL-ota-1.0.0.zip
 
 ## 4. 安装（界面）
 
-入口：**AI 调用 → 软件更新**。
+入口：左侧导航 **更新与安装**（`#/updates`）。
 
-1. 点「导入 OTA 更新包…」，选择 zip；
-2. 程序读取 `ota.json` 并显示版本、文件数、大小、说明、是否包含核心代码；
-3. 点「安装并重新加载」：
+页面分两块：
+
+- **当前版本**：应用版本、运行方式（安装版/源码运行）、更新写入目录、上次更新、可用备份数、更新目录；
+  按钮「回滚上次更新」「打开更新目录」「刷新状态」。备份被清理后「回滚」自动禁用。
+- **导入本地包**：点「选择文件…」，支持 OTA 更新包（`ota.json`）与插件/模块包（`manifest.json`），
+  由后端自动识别，前端不解压任何内容。
+
+1. 选择文件后显示类型、版本、文件数/大小、说明、是否包含核心代码；
+   不兼容（`min_app_version` 过高、安装版带核心代码、与内置包同名）会直接说明原因并禁用安装按钮。
+2. 点「安装」并在确认框里确认：
    - 停止正在运行的模块；
-   - 校验并解压到 `<data>/updates/staging-*`；
-   - 把将被覆盖的文件备份到 `<data>/updates/backups/backup-*`；
-   - 逐个原子替换（`os.replace`）；
-   - 重新加载模块包、重新部署扩展、刷新主窗口与控制台窗口；
-4. 安装后可点「回滚上次更新」恢复备份（保留最近 3 份备份）。
+   - OTA：校验并解压到 `<data>/updates/staging-*`，把将被覆盖的文件备份到
+     `<data>/updates/backups/backup-*`，再逐个原子替换（`os.replace`）；
+   - 插件/模块包：走 `PackageManager.install_zip`（校验、`<data>/packages/<id>/<version>/` 暂存、写 registry）；
+   - 重新加载模块包、重新部署扩展、刷新主窗口与控制台窗口。
+3. 安装后可点「回滚上次更新」恢复备份（保留最近 3 份备份）。
 
-安装失败时会自动回滚已替换的文件，并保留原文件。
+安装失败时会自动回滚已替换的文件，并保留原文件；OTA 的哈希校验在写入前完成，
+被篡改的包不会覆盖任何文件。
+
+插件包与其内置版本同名时会被拒绝：`PackageManager.discover()` 会忽略与内置包重名的外部包，
+安装这样的包只会“成功”但没有效果，所以界面直接提示改用 OTA 更新包。
+
+## 4.1 接口
+
+| 接口 | 作用 |
+| --- | --- |
+| `get_update_state` | 版本、运行方式、上次更新、备份、`can_rollback`、更新目录 |
+| `pick_update_package` | 过滤 `.zip` / `.otapkg` / `.focpkg` 的文件选择框 |
+| `inspect_import_archive` | 识别压缩包类型并返回安装预览（不写入任何文件） |
+| `inspect_update_package` | 同上，但只接受 OTA 包 |
+| `install_import_archive` | 按识别结果走 OTA 或包安装，并重新加载 |
+| `install_update_package` | `install_import_archive` 的 OTA 别名 |
+| `rollback_update` | 恢复上次更新的备份 |
+| `open_updates_dir` | 在文件管理器中打开 `<data>/updates` |
 
 ## 5. 安装版与源码运行的区别
 

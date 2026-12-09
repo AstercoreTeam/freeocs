@@ -9,6 +9,9 @@
 (function () {
   "use strict";
 
+  // Bump when web/js or web/pages change so WebView drops its cached copies.
+  const ASSET_VERSION = "20261208-2";
+
   const state = {
     bootstrap: null,
     currentPage: null,
@@ -280,7 +283,7 @@
     const content = document.getElementById("page-content");
     content.innerHTML = '<div class="page-loading"><span class="spinner"></span> 正在加载…</div>';
     try {
-      const assetVersion = "20261208-1";
+      const assetVersion = ASSET_VERSION;
       await loadScript(`pages/${id}/page.js?v=${assetVersion}`);
       loadCss(`pages/${id}/page.css?v=${assetVersion}`);
       const response = await fetch(`pages/${id}/index.html`, { cache: "no-store" });
@@ -481,7 +484,7 @@
   window.App = {
     navigate,
     loadScript,
-    assetVersion: "20261207-1",
+    assetVersion: ASSET_VERSION,
     toast: UI.toast,
     get params() { return state.params; },
     get bootstrap() { return state.bootstrap; },
