@@ -209,16 +209,60 @@ waiting
 - 执行后只走安全导航
 - 失败则停在当前页并提示；不会因为模块仍在运行而自动重试同一页面
 
+## 10.9 题面为空时回退到 Directions（2026-12-05）
+
+语音练习的选择题（如 Pronunciation → Oral practice 3）把题目写在
+`.layout-direction-container .abs-direction` 里，而 `.ques-title` 是空节点，
+旧逻辑拿不到题干就报“无法从页面提取当前题目文本”并停止。
+
+现在 `.ques-title` 为空时回退到 Directions 文本；同时把
+`.question-common-abs-choice.multipleChoice` 识别为多选（之前只认 checkbox 和多选文案）。
+
+## 10.95 完成后优先切下一个头部任务（2026-12-05）
+
+新视听说教程的头部任务条是 `.pc-header-tasks-row > .pc-task`（Functions |
+Everyday English | Skill and guide | Pronunciation …），当前任务带
+`pc-header-task-activity`。之前做完一个任务（例如 Functions 里的 Unit file
+Self-check）会先命中侧边目录跳转，跳到 “Opening the show” 这种页面。
+
+现在 `nextSectionTab()` 在侧边目录之前先调用 `nextHeaderTask()`：如果当前任务
+不是最后一个，就切到下一个头部任务（例如 Functions → Everyday English）；
+最后一个任务才退回目录/下一单元。
+
+## 10.96 新版角色扮演识别（2026-12-05）
+
+新视听说教程的 Oral practice 角色扮演是 `.question-role-play`：
+「Step 1. Choose a role」列出 `.role-list .role`（Mark / Kate / Janet），
+选完才出现开始按钮。旧检测只认正文里的 `Start role-play`，而这一版写的是
+“start your role-play”，于是整页被当成“无题目”跳过。
+
+现在 `answerControls` 只要看到 `.question-role-play` / `.role-play-wrapper` /
+`.role-list-wrapper` 就返回 `roleplay`；`answerRoleplay` 支持从角色卡片里
+选一个（默认最后一个）并点击 Start/开始按钮，再进入原来的录音流程。
+
+## 10.97 角色扮演录音交互加固（2026-12-05）
+
+新版角色扮演第二步的结构：`.role-reply` → `Step 2. Start role-play` →
+`.control-box` 里有播放示范音轨的 `.audio-control-trumpet`、麦克风
+`.record-seat`，真正录音的 `.ucomp-recorder` 默认带 `disabled`。
+
+- 麦克风与其他页面一样是录音按钮：React 的 click 挂在图标内部的 `svg/path` 上，点外层 `.record-seat` 的 div 不会触发，必须点内部的 svg 节点
+- 点完最多重试 12 次（每次 0.6s），直到 `.ucomp-recorder` 不再是 `disabled`
+- 停止录音后轮询最多 15s 读评分；读不到会打印页面文本片段方便定位
+- 合成语音前先记一条日志，避免首次加载 TTS 模型（约 1 分钟）被误认为卡死
+
 ## 11. 排序题
 
-当前不自动拖拽：
+**不自动拖拽**（用户明确要求）：只把正确顺序和对应关系显示在面板里，由用户手动拖。
 
 ```text
 模型输出顺序
-  → 面板显示顺序
+  → 面板显示顺序（含“N. xxx → A”对照）
   → 等待用户手动拖拽
   → 用户提交后（待实现）自动进入下一模块
 ```
+
+视频页上的匹配题也一样：页面同时有 `<video>` 和 `.sortable-list-wrapper` 时，按匹配题处理（不再当成“纯视频”跳过），但仍然只给答案、不拖拽。
 
 ## 12. 测试
 
@@ -431,6 +475,12 @@ goto 后：
 
 页面级回归测试：`scripts/e2e_ucampus_pages.py`（本地夹具 + 打桩 `__freeocs`，不依赖扩展和真实站点）。
 
+## 16.9 填空页优先于录音控件（2026-12-05）
+
+U校园的部分练习页会在同一页里同时渲染「填空输入框」和录音按钮（`.button-record` / `.record-icon`）。旧逻辑只要看到录音按钮就判成 `dubbing`（朗读），于是把填空题当成朗读题去录音评分。
+
+现在检测到录音按钮时，会先在全页（含 shadow DOM / 同源 iframe）统计 `.comp-abs-input input`、`.question-inputbox-input`、`.fe-scoop input`；只要有填空框，就放弃 `dubbing`，交给后面的填空检测处理，并记录日志「检测到填空输入框，按填空处理（忽略同页的录音控件）」。
+
 ## 17. 听写（字母格）按格数修正（2026-12-03）
 
 听写题每个单词给出若干字母格，音频转写经常比格数长（ASR 把 `high` 听成 `higher`、把 `mare` 听成 `mayor`）。旧逻辑只要“格数不够”就跳过，导致每页总有 1–2 个词需要手动补。
@@ -445,7 +495,8 @@ goto 后：
       （higher - er = high）
    b. 否则请求模型：“录音听起来像 X，只有 N 个字母格，给出最可能的 N 字母单词”
       （mayor → mare）
-4. 仍不匹配才计为失败并提示手动完成
+4. 若修正后仍长于格数：按格数截断，填入前 N 个字母并记一条 warn，
+   不再跳过该词（2026-12-05 移除“字母格不足即放弃”的限制）
 ```
 
 实机验证（Module 8 听写页）：10 个词全部填入，日志 `听写 9 按字母格修正：HIGHER → HIGH`、`听写 5 → Mare`，最终 `听写已完成` 后自动提交并继续下一节。

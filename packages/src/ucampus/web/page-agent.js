@@ -113,8 +113,25 @@
       }
     },
   };
-
+  function gmGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(`freeocs:ucampus:${key}`);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (_) {
+      return fallback;
+    }
+  }
+  function gmSet(key, value) {
+    try {
+      const storageKey = `freeocs:ucampus:${key}`;
+      if (value === null || value === undefined) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, JSON.stringify(value));
+    } catch (_) {
+      // localStorage may be unavailable in private mode.
+    }
+  }
   const SUBMIT_HANDOFF_KEY = "ucampusAssistantSubmitHandoff";
+  const CLIENT_ID_KEY = "ucampusAssistantClientId";
   const CLIENT_ID = (() => {
     return `ucampus-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   })();
@@ -127,7 +144,6 @@
   let pendingNavigation = false;
   let actionAdvanced = false;
   let skippedSummaryKey = "";
-  let matchingDragged = false;
   const DUBBING_PASS_SCORE = 60;
   let coverageSeq = 0;
   let coverageActive = null;
@@ -166,21 +182,7 @@
   let autoSubmitEnabled = autoSubmitParam;
   // "直接生成"：允许模型跳过缺失的视频/材料上下文，直接给出最可能的答案。
   let directAnswerEnabled = false;
-  // Control types that can be answered from a video/audio transcript.  A page
-  // like "watch the video again and correct the false statements" pairs a
-  // <video> with five textareas; leaving "essays" out made the agent play the
-  // video, call the page question-less and skip it without answering.
-  const VIDEO_ANSWERABLE_TYPES = [
-    "choice", "dropdown", "blank", "blanks", "oral",
-    "essays", "banked", "paragraph", "matching-letters",
-  ];
-  // Targets that were clicked but did not navigate.  U校园 "Functions" pages
-  // render sentence chips (`I think I might ...`) that pass the tab heuristics;
-  // clicking them changes nothing, so they must be skipped instead of ending
-  // the whole run.
-  const staleTargetLabels = new Set();
   const moduleSettings = { autoRecordSpeaking: true, videoRate: 1 };
-
   function applyAgentSettings(settings) {
     if (!settings || typeof settings !== "object") return;
     if ("auto_record_speaking" in settings) {
@@ -197,7 +199,6 @@
       directAnswerEnabled = settings.direct_answer === true;
     }
   }
-
   function loadRunState() {
     const saved = store.get("runState", {});
     return {
@@ -205,7 +206,6 @@
       entries: Array.isArray(saved.entries) ? saved.entries.slice(-12) : [],
     };
   }
-
   function updateRunLog(message, type = "info", countAnswer = false) {
     if (countAnswer) runState.completed += 1;
     runState.entries.push({
@@ -223,7 +223,6 @@
       page_title: document.title,
     }).catch((error) => console.warn("[UCampus Assistant] 无法同步执行日志", error));
   }
-
   function renderRunLog() {
     const host = document.getElementById("freeocs-ucampus-panel");
     if (!host) return;
@@ -252,7 +251,6 @@
     }
     list.scrollTop = list.scrollHeight;
   }
-
   function modulePath(path) {
     const map = {
       "/api/answer": "/api/module/ucampus/answer",
@@ -267,7 +265,6 @@
     }
     return path;
   }
-
   function base64ToBlob(base64, mime) {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
@@ -276,7 +273,6 @@
     }
     return new Blob([bytes], { type: mime || "application/octet-stream" });
   }
-
   async function request(path, body, responseType = "json") {
     let lastError = null;
     // "直接生成" tells the module to skip missing video/材料 context instead of
@@ -316,7 +312,6 @@
     }
     throw new Error(lastError && lastError.message ? lastError.message : String(lastError));
   }
-
   /** Abort every in-flight request so the automation loop unblocks at once. */
   function abortActiveRequests() {
     for (const controller of activeRequests) {
@@ -328,7 +323,6 @@
     }
     activeRequests.clear();
   }
-
   function pageWindowRef() {
     try {
       return typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
@@ -336,7 +330,6 @@
       return window;
     }
   }
-
   /** Pause whatever the automation started (videos, dubbing microphone). */
   function pausePageMedia() {
     for (const doc of pageDocuments()) {
@@ -365,16 +358,13 @@
       // Cross-origin window.
     }
   }
-
   function visible(element) {
     return Boolean(element && (element.offsetWidth || element.offsetHeight || element.getClientRects().length));
   }
-
   function controlVisible(element) {
     return visible(element) || [...(element.labels || [])].some(visible) ||
       visible(element.closest("label"));
   }
-
   function visibleDocument(doc) {
     if (!doc || doc === document) return true;
     try {
@@ -385,7 +375,6 @@
       return false;
     }
   }
-
   function pageDocuments() {
     const docs = [document];
     for (let index = 0; index < docs.length; index += 1) {
@@ -406,13 +395,10 @@
     }
     return docs;
   }
-
   const AUDIO_TRANSCRIPT_CACHE = new Map();
   const PAGE_TRANSCRIPT_CACHE = new Map();
   const VIDEO_TRANSCRIPT_CACHE = new Map();
-
   const PLAYER_TEXT_RE = /(?:Video Player is loading\.?|Current Time\s*[\d:]+|Duration\s*[\d:]+(?:\/[\d:]+)?|Loaded:\s*[\d.]+%|Stream Type\s*LIVE|Remaining Time\s*-?[\d:]+|\d+(?:\.\d+)?x\s*Chapters|descriptions (?:off|on), selected|subtitles (?:off|on), selected|This is a modal window\.?|倍速)/gi;
-
   function cleanQuestionText(value) {
     return String(value || "")
       .replace(PLAYER_TEXT_RE, " ")
@@ -420,7 +406,6 @@
       .replace(/\n{3,}/g, "\n\n")
       .trim();
   }
-
   function isUnderlined(element) {
     if (!element || element.nodeType !== 1) return false;
     if (element.tagName === "U") return true;
@@ -428,7 +413,6 @@
     if (/underline/i.test(style)) return true;
     return /underline/i.test(String(element.className || ""));
   }
-
   function textWithUnderline(root) {
     let output = "";
     const blockTags = new Set(["P", "DIV", "LI", "BR", "TR", "H1", "H2", "H3", "H4", "H5", "H6"]);
@@ -450,7 +434,6 @@
     walk(root);
     return output;
   }
-
   function isAuthPage() {
     if (location.hostname === "ucloud.unipus.cn") return true;
     const url = location.href.toLowerCase();
@@ -467,7 +450,6 @@
     }
     return false;
   }
-
   function hasVideoPlayerContainer() {
     for (const doc of pageDocuments()) {
       const node = doc.querySelector(
@@ -478,7 +460,6 @@
     }
     return false;
   }
-
   function normalizeOptionText(value) {
     return String(value || "")
       .replace(/^\s*[（(]?[A-Za-z][）)]?\s*[.、,:：)）]\s*/, "")
@@ -487,7 +468,6 @@
       .trim()
       .toLocaleLowerCase();
   }
-
   function extractChoiceLetters(answer, optionCount) {
     const text = String(answer || "").toUpperCase();
     const letters = (text.match(/(?<![A-Z])[A-Z](?![A-Z])/g) || [])
@@ -499,7 +479,6 @@
     }
     return [...new Set(letters)];
   }
-
   function normalizeBlankValues(answer, count) {
     const raw = String(answer || "").trim();
     if (!raw) return [];
@@ -541,7 +520,6 @@
     if (count > 0 && values.length > count) values = values.slice(0, count);
     return values;
   }
-
   function audioEntries() {
     const found = new Map();
     for (const doc of pageDocuments()) {
@@ -586,11 +564,9 @@
     }
     return found;
   }
-
   function audioSources() {
     return [...audioEntries().keys()];
   }
-
   function arrayBufferToBase64(buffer) {
     const bytes = new Uint8Array(buffer);
     const chunk = 0x8000;
@@ -600,7 +576,6 @@
     }
     return btoa(binary);
   }
-
   async function primePageAudio() {
     const text = (document.body?.innerText || "").slice(0, 8000);
     if (!/听录音|听单词|listen|audio|朗读所听到/i.test(text)) return;
@@ -630,7 +605,6 @@
       await wait(1200);
     }
   }
-
   async function transcribeAudioUrl(url) {
     if (AUDIO_TRANSCRIPT_CACHE.has(url)) return AUDIO_TRANSCRIPT_CACHE.get(url);
     let response;
@@ -657,7 +631,6 @@
     else AUDIO_TRANSCRIPT_CACHE.delete(url);
     return text;
   }
-
   function pageAudioTranscripts(maxSources = 3, maxCount = 2) {
     const entries = [...audioEntries().entries()];
     if (!entries.length || entries.length > maxSources) return Promise.resolve([]);
@@ -684,13 +657,11 @@
       return parts;
     })();
   }
-
   function pageAudioTranscript() {
     return pageAudioTranscripts().then((parts) =>
       parts.filter((text) => text).join("\n").trim()
     );
   }
-
   async function transcribeVideoAudio(video) {
     if (!video) return "";
     const source = video.currentSrc || video.src || "";
@@ -779,7 +750,6 @@
       return "";
     }
   }
-
   async function recordPageAudioTranscript(seconds = 15) {
     for (const doc of pageDocuments()) {
       for (const audio of doc.querySelectorAll("audio")) {
@@ -805,7 +775,6 @@
     });
     return (response?.text || "").trim();
   }
-
   function questionForDocument(doc) {
     const selectors = [
       "[data-question]",
@@ -833,7 +802,6 @@
     const text = cleanQuestionText(textWithUnderline(clone));
     return text.length >= 12 ? text.slice(0, 12000) : "";
   }
-
   function pageContextForModel() {
     for (const doc of pageDocuments()) {
       const root = doc.querySelector(
@@ -853,13 +821,10 @@
     }
     return "";
   }
-
   const answeredChoiceKeys = new Set();
-
   function choiceGroupKey(group) {
     return `${location.href}|${group.stem}|${group.options.map((option) => option.text).join("|")}`;
   }
-
   // Some courseware renders the stem outside .ques-title: Pronunciation pages
   // put it in .abs-direction and leave .ques-title empty, which made
   // currentQuestion() return "" and the agent stop with "无法提取题目文本".
@@ -884,7 +849,6 @@
     ).forEach((element) => element.remove());
     return textWithUnderline(clone).replace(/\s+/g, " ").trim().slice(0, 2000);
   }
-
   function optionChoiceGroups(doc) {
     return [...doc.querySelectorAll(".question-common-abs-choice")]
       .filter((group) => visible(group) && !group.closest("#uca-panel, #freeocs-ucampus-panel"))
@@ -916,19 +880,15 @@
       })
       .filter((group) => group.options.length >= 2);
   }
-
   const answeredDropdownKeys = new Set();
-
   function dropdownKey(item) {
     return `${location.href}|${item.stem}|${item.options.join("|")}`;
   }
-
   function dropdownHasAnswer(_item) {
     // Treat pre-filled values as unanswered: re-answer every page once.
     // In-run progress is tracked by answeredDropdownKeys instead.
     return false;
   }
-
   function optionDropdowns(doc) {
     return [...doc.querySelectorAll(".scoop-select-wrapper")]
       .filter((wrapper) => visible(wrapper) && !wrapper.closest("#uca-panel, #freeocs-ucampus-panel"))
@@ -991,7 +951,6 @@
       // moment later; dropping empty wrappers made those pages look unsupported.
       .filter((item) => item.trigger);
   }
-
   function dropdownOptionTexts(item) {
     const host = item?.element?.querySelector(
       "div[style*='visibility: hidden'], div[style*='visibility:hidden']"
@@ -1001,7 +960,6 @@
       .map((node) => (node.textContent || node.innerText || "").trim().replace(/\s+/g, " "))
       .filter(Boolean);
   }
-
   function visibleDropdownMenuTexts() {
     const texts = pageDocuments().flatMap((doc) => [
       ...doc.querySelectorAll(
@@ -1012,7 +970,6 @@
     ).filter((text) => text && !/点击选择|请选择/.test(text));
     return [...new Set(texts)];
   }
-
   async function hydrateDropdown(item, timeout = 6000) {
     if (!item) return [];
     if ((item.options || []).length >= 2) return item.options;
@@ -1056,7 +1013,6 @@
     }
     return [];
   }
-
   async function hydrateDropdowns(controls) {
     const items = (controls?.dropdowns?.length
       ? controls.dropdowns
@@ -1077,7 +1033,6 @@
     }
     return ready;
   }
-
   function wordFromMediaUrl(src) {
     if (!src) return "";
     try {
@@ -1093,7 +1048,6 @@
       return "";
     }
   }
-
   function dictationItems(doc) {
     return [...doc.querySelectorAll(".word-dictation-input")]
       .filter((element) =>
@@ -1114,7 +1068,6 @@
       })
       .filter((item) => item.slots.length);
   }
-
   function trimDictationWord(word, count) {
     const letters = word.replace(/[^A-Za-z]/g, "");
     if (letters.length === count) return letters;
@@ -1127,7 +1080,6 @@
     }
     return "";
   }
-
   async function fitDictationWord(word, count) {
     const trimmed = trimDictationWord(word, count);
     if (trimmed) return trimmed;
@@ -1146,7 +1098,6 @@
       return "";
     }
   }
-
   async function answerDictation(controls) {
     const items = controls.items || [];
     if (!items.length) return false;
@@ -1192,15 +1143,17 @@
         failed += 1;
         continue;
       }
-      const letters = word.replace(/[^A-Za-z]/g, "");
+      let letters = word.replace(/[^A-Za-z]/g, "");
       if (!letters) continue;
-      if (item.slots.length < letters.length) {
+      if (letters.length > item.slots.length) {
+        // The grid is the hard limit: keep filling the leading letters the
+        // grid can hold instead of skipping the whole word.
+        const fittedLetters = letters.slice(0, item.slots.length);
         updateRunLog(
-          `听写 ${index + 1} 字母格不足（${item.slots.length}/${letters.length}），先跳过该词`,
+          `听写 ${index + 1} 超出字母格（${letters.length}/${item.slots.length}），按格填充：${letters} → ${fittedLetters}`,
           "warn"
         );
-        failed += 1;
-        continue;
+        letters = fittedLetters;
       }
       item.slots[0].click();
       for (const [offset, letter] of [...letters].entries()) {
@@ -1239,8 +1192,8 @@
           data: letters,
         }));
       }
-      answers.push(word);
-      updateRunLog(`听写 ${index + 1} 已填入：${word}`, "info");
+      answers.push(letters);
+      updateRunLog(`听写 ${index + 1} 已填入：${letters}`, "info");
     }
     if (!answers.length && !failed) return false;
     setPanelAnswer(answers.join("\n"), "听写答案");
@@ -1257,14 +1210,11 @@
     await waitingForManual("听写答案已填入，等待手动提交");
     return false;
   }
-
   const answeredRadioKeys = new Set();
-
   function radioGroupKey(group) {
     return [location.href, group.name, group.stem,
       group.options.map((option) => option.text).join("|")].join("|");
   }
-
   function checkboxGroups(doc) {
     const boxes = [...doc.querySelectorAll("input[type='checkbox'], [role='checkbox']")]
       .filter((element) => controlVisible(element) &&
@@ -1308,7 +1258,6 @@
     }
     return groups;
   }
-
   function radioGroups(doc) {
     const radios = [...doc.querySelectorAll("input[type='radio'], [role='radio']")]
       .filter((element) => controlVisible(element) &&
@@ -1352,7 +1301,6 @@
     }
     return groups;
   }
-
   function currentQuestion() {
     const selected = window.getSelection()?.toString().trim();
     if (selected) return selected.slice(0, 12000);
@@ -1394,7 +1342,6 @@
     return "";
   }
   const CJK_PATTERN = /[\u4e00-\u9fff]/;
-
   function vocabularyQuestion(group) {
     const title = String(group.stem || "")
       .replace(/^\s*\d+\s*[.、)\]]\s*/, "")
@@ -1407,7 +1354,6 @@
     if (CJK_PATTERN.test(title) && /[A-Za-z]{3,}/.test(optionText)) return true;
     return false;
   }
-
   function wordBankItems(doc) {
     const values = [];
     const selectors = [
@@ -1424,14 +1370,32 @@
         .replace(/\s+/g, " ");
       if (text && text.length <= 200 && !values.includes(text)) values.push(text);
     }
+    if (!values.length) {
+      // 有的选词/句子库是普通表格（<table> 里一行多个 <p>），没有专用 class。
+      const material = doc.querySelector(
+        ".text-material-wrapper, .layout-material-container, .question-common-abs-material"
+      );
+      if (material) {
+        for (const node of material.querySelectorAll("td p, td li, li p, .component-htmlview p")) {
+          if (node.closest("#uca-panel, #freeocs-ucampus-panel")) continue;
+          const text = (node.innerText || node.textContent || "")
+            .trim()
+            .replace(/\s+/g, " ");
+          if (!text || text.length > 120) continue;
+          if (/^(Directions|Complete the|Listen|Choose the|Match the)/i.test(text)) continue;
+          if (!values.includes(text)) values.push(text);
+        }
+      }
+    }
     return values;
   }
-
   function scoopFields(doc) {
-    return [...doc.querySelectorAll(".fe-scoop input")]
-      .filter((element) => !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+    return [...doc.querySelectorAll(
+      ".fe-scoop input, .comp-abs-input input, .scoop-input input"
+    )].filter((element) =>
+      !element.closest("#uca-panel, #freeocs-ucampus-panel")
+    );
   }
-
   function paragraphMatchControls(doc) {
     const wrappers = [...doc.querySelectorAll(".question-common-abs-textmatch .input-wrapper")]
       .filter((element) => visible(element));
@@ -1455,7 +1419,6 @@
       : (material.innerText || "")).slice(0, 9000);
     return { type: "paragraph", fields, letters, statements, material: text, doc };
   }
-
   function letterMatchingControls(doc) {
     const fields = scoopFields(doc);
     if (fields.length < 2) return null;
@@ -1479,7 +1442,6 @@
     });
     return { type: "matching-letters", fields, letters, statements, doc };
   }
-
   function bankedClozeControls(doc) {
     const fields = scoopFields(doc);
     if (fields.length < 2) return null;
@@ -1488,16 +1450,13 @@
     const material = (doc.body?.innerText || "").trim().slice(0, 9000);
     return { type: "banked", fields, bank, material, doc };
   }
-
   const SELF_CHECK_ROW = "tbody tr.ant-table-row:not(.category-name)";
-
   function selfCheckRows(doc) {
     return [...doc.querySelectorAll(SELF_CHECK_ROW)].filter((row) =>
       (row.querySelector(".content-text")?.innerText || "").trim() &&
       row.querySelector("td:nth-child(2) .anticon")
     );
   }
-
   function selfCheckControls(doc) {
     const rows = selfCheckRows(doc);
     if (!rows.length) return null;
@@ -1515,7 +1474,6 @@
     });
     return { type: "selfcheck", items, doc };
   }
-
   async function applySelfCheck(controls) {
     let clicked = 0;
     const total = selfCheckRows(controls.doc).length;
@@ -1542,20 +1500,17 @@
     }
     return clicked;
   }
-
   // “Talking about China / Share with the class / Give your talk / Create your
   // radio show” sections end with a Self-evaluation table: every criterion is
   // scored on a 0-4 slider (0 = Improvement required, 4 = Excellent).  The
   // slider is plain spans, not radio inputs, so it never matched any of the
   // choice detectors and the page was reported as “没有可作答内容”.
   const EVALUATION_ROW = ".evaluation-slider-reply-component-wrapper_option";
-
   function evaluationRows(doc) {
     return [...doc.querySelectorAll(EVALUATION_ROW)].filter((row) =>
       visible(row) && !row.closest("#uca-panel, #freeocs-ucampus-panel")
     );
   }
-
   function evaluationOptions(row) {
     if (!row) return [];
     const host = row.querySelector("[class*='option_content_wrapper']") || row;
@@ -1570,7 +1525,6 @@
       .filter((option) => /^\d{1,2}$/.test(option.value))
       .map((option) => ({ ...option, value: Number(option.value) }));
   }
-
   function evaluationControls(doc) {
     const rows = evaluationRows(doc);
     if (!rows.length) return null;
@@ -1589,7 +1543,6 @@
     });
     return { type: "evaluation", items, done, doc };
   }
-
   async function applyEvaluation(controls) {
     let clicked = 0;
     const total = controls.items.length;
@@ -1620,16 +1573,13 @@
     }
     return clicked;
   }
-
   const FLASHCARD_HOSTS = ".vocContainer, .vocabulary-flashcard, .flashcard-container, .vocActions, .vocabulary-actions";
-
   function flashcardControls(doc) {
     const host = doc.querySelector(FLASHCARD_HOSTS);
     if (!host || !visible(host)) return null;
     if (doc.querySelector(".option-wrap, .question-common-abs-choice")) return null;
     return { type: "flashcard", host, doc };
   }
-
   function flashcardNextButton(doc) {
     const selectors = [
       ".vocActions .next",
@@ -1648,7 +1598,6 @@
     }
     return null;
   }
-
   async function applyFlashcards(controls) {
     let clicks = 0;
     for (let index = 0; index < 100 && automationRunning; index += 1) {
@@ -1667,7 +1616,6 @@
     }
     return clicks;
   }
-
   function vocabCardState(doc) {
     const wrapper = doc.querySelector(".vocabulary-wrapper");
     if (!wrapper || !visible(wrapper)) return null;
@@ -1685,14 +1633,12 @@
       button,
     };
   }
-
   function vocabCardsControls(doc) {
     if (!doc.querySelector(".vocabulary-wrapper, .vocContainer .vocWord")) return null;
     const state = vocabCardState(doc);
     if (!state || !state.word) return null;
     return { type: "vocab-cards", doc };
   }
-
   async function advanceVocabCard(doc) {
     const wrapper = doc.querySelector(".vocabulary-wrapper");
     if (!wrapper) return false;
@@ -1705,7 +1651,6 @@
     await wait(700);
     return true;
   }
-
   async function answerVocabCards(controls) {
     const doc = controls.doc;
     const first = vocabCardState(doc);
@@ -1754,15 +1699,30 @@
     await clickPageAction();
     return true;
   }
-
+  function strongBlankFields(doc) {
+    // Fill-in-the-blank exercises often sit next to a "record/playback"
+    // control that shares the class U校园 uses for oral practice.  Only treat
+    // a page as dubbing when no blank input exists anywhere on it.
+    // 只有“空着的”输入框才算待填空：选词填空做完后这些输入框还在页面上，
+    // 若把已填好的也算进去，混合题型（填空 + 逐句朗读）会永远判成填空题，
+    // 朗读控件被忽略、流程反复循环。
+    const pending = (element) =>
+      element &&
+      visible(element) &&
+      !element.disabled &&
+      // 只读输入框是题面展示用的空缺（无法填写），不是待作答的填空题；
+      // 这类页面只需要把句子录出来（混合题型）。
+      !element.readOnly &&
+      !String(element.value || "").trim() &&
+      !element.closest("#uca-panel, #freeocs-ucampus-panel");
+    const scoop = [...doc.querySelectorAll(".comp-abs-input input")].filter(pending);
+    const inputboxes = [...doc.querySelectorAll(".question-inputbox-input, .fe-scoop input")]
+      .filter(pending);
+    return [...scoop, ...inputboxes];
+  }
   function answerControls() {
     const docs = pageDocuments();
     for (const doc of docs) {
-      // Role-play must win over the generic detectors: its only controls are
-      // div/span role cards and a mic, so every later branch reports
-      // "unsupported" and the page gets skipped as content.
-      const rolePlay = rolePlayState(doc);
-      if (rolePlay) return rolePlay;
       const selfCheck = selfCheckControls(doc);
       if (selfCheck) return selfCheck;
       const evaluation = evaluationControls(doc);
@@ -1801,8 +1761,9 @@
           }
         }
       }
-      const pageText = (doc.body?.innerText || "").slice(0, 1200);
-      if (/Start role-play/i.test(pageText)) {
+      const pageText = (doc.body?.innerText || "").slice(0, 2000);
+      if (/Start role-play|role-play part of the conversation/i.test(pageText) ||
+        doc.querySelector(".question-role-play, .role-play-wrapper, .role-list-wrapper")) {
         return { type: "roleplay", doc };
       }
       const checkboxGroupsInDoc = checkboxGroups(doc);
@@ -1883,25 +1844,12 @@
             otherIndex !== index && other.contains(button)
           )
         );
-      // "Complete the conversation, then record the lines" pages have both
-      // blanks and record buttons.  Fill the blanks first: recording a line
-      // that still has a gap produces garbage text and a failing score.
-      const pendingBlanks = [...doc.querySelectorAll(
-        ".comp-abs-input input, .question-inputbox-input, .fe-scoop input"
-      )].filter((element) =>
-        !element.closest("#uca-panel, #freeocs-ucampus-panel") &&
-        !String(element.value || "").trim() &&
-        visible(element.closest(".comp-abs-input") || element)
-      );
-      if (recordButtons.length && !pendingBlanks.length) {
+      if (recordButtons.length) {
         const items = recordButtons.map((button, index) => {
-          // Prefer the smallest container that holds this one line: taking the
-          // whole conversation mixes the partner's lines into the sentence.
           let item = button.closest(
-            ".oral-study-sentence, .sentence-container, .role-wrapper, " +
-            ".question-reply-content, .item"
-          ) || button.closest(
-            ".question-common-abs-reply, .dialog-follow-question-wrapper"
+            ".oral-study-sentence, .sentence-container, .item, " +
+            ".question-common-abs-reply, .question-reply-content, " +
+            ".dialog-follow-question-wrapper"
           );
           if (!item) {
             let parent = button.parentElement;
@@ -1914,16 +1862,44 @@
               parent = parent.parentElement;
             }
           }
-          const hasGaps = Boolean(item && item.querySelector("input, textarea"));
-          let text = hasGaps ? dubbingFilledLineText(item) : dubbingItemText(item);
-          if (!text) text = dubbingItemText(item) || cleanDubbingText(item?.innerText);
+          let text = dubbingItemText(item);
+          if (!text) text = cleanDubbingText(item?.innerText);
           if (text.length > 1500) text = text.slice(0, 1500);
           return { button, item, text, index };
         });
         if (items.every((item) => !item.text || /^第 \d+ 句$/.test(item.text))) {
+          const passage = passageTextForReadAloud(doc);
+          if (passage) {
+            const now = Date.now();
+            if (now - (answerControls.__readAloudNoteAt || 0) > 15000) {
+              answerControls.__readAloudNoteAt = now;
+              updateRunLog(
+                `整段朗读题：取到 ${passage.length} 字符正文，按一段录制`,
+                "info"
+              );
+            }
+            return {
+              type: "dubbing",
+              items: [{ button: recordButtons[0], item: null, text: passage, index: 0 }],
+              doc,
+            };
+          }
           return { type: "unsupported", reason: "无法提取朗读句子文本。", doc };
         }
-        return { type: "dubbing", items, doc };
+        const blankCount = pageDocuments().reduce(
+          (count, each) => count + strongBlankFields(each).length,
+          0
+        );
+        // Same page renders fill-in inputs: the record control is for
+        // listening/pronunciation, the task itself is blanks.
+        if (!blankCount) {
+          return { type: "dubbing", items, doc };
+        }
+        const now = Date.now();
+        if (now - (answerControls.__blankNoteAt || 0) > 15000) {
+          answerControls.__blankNoteAt = now;
+          updateRunLog("检测到填空输入框，先按填空处理", "info");
+        }
       }
 
       const sortable = doc.querySelector(".sortable-list-wrapper");
@@ -2004,7 +1980,6 @@
     }
     return { type: "unsupported", reason: "未检测到支持的选择题、单个填空框或音频上传控件。" };
   }
-
   function videoForAutomation() {
     const videos = pageDocuments().flatMap((doc) =>
       [...doc.querySelectorAll("video")].filter((video) =>
@@ -2019,7 +1994,6 @@
     }
     return { video: videos[0] || null };
   }
-
   function audioForAutomation() {
     const audios = pageDocuments().flatMap((doc) =>
       [...doc.querySelectorAll("audio")]
@@ -2038,7 +2012,6 @@
       )
     ) || null;
   }
-
   async function playAudioToEnd(audio) {
     if (audio.ended || (Number.isFinite(audio.duration) &&
       audio.duration > 0 && audio.currentTime >= audio.duration - 0.5)) {
@@ -2079,7 +2052,6 @@
       }, 500);
     });
   }
-
   async function waitForVisibleVideo(timeoutMs = 10000) {
     // U校园 mounts the video player a few seconds after the SPA route change.
     // Keep polling for the whole window instead of giving up as soon as the
@@ -2093,7 +2065,6 @@
     }
     return null;
   }
-
   function looksLikeVideoPage() {
     if (hasVideoPlayerContainer()) return true;
     if (document.querySelector(".video-js, .video-box, video")) return true;
@@ -2103,14 +2074,12 @@
     const active = contentTabs().find((tab) => tab.active);
     return Boolean(active && /Mini-lecture|Viewing|Video|视频/i.test(active.label));
   }
-
   function setStatus(text, error = false) {
     currentStatus = error ? `失败：${text}` : text;
     const host = document.getElementById("freeocs-ucampus-panel");
     const statusEl = host?.querySelector('[data-foc="status"]');
     if (statusEl) statusEl.textContent = currentStatus;
   }
-
   async function reportUnknown(question, reason) {
     const payload = {
       question: question || "(未能提取题目文本)",
@@ -2133,7 +2102,6 @@
     runHalted = true;
     return true;
   }
-
   function virtualClick(element) {
     if (!element) return false;
     try {
@@ -2200,7 +2168,6 @@
     }
     return true;
   }
-
   function writeText(element, value) {
     if (visible(element)) virtualClick(element);
     if (element.isContentEditable) element.textContent = value;
@@ -2215,63 +2182,13 @@
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
-
-  async function dragSortable(source, target, after = false) {
-    const sourceRect = source.getBoundingClientRect();
-    const targetRect = target.getBoundingClientRect();
-    const startX = sourceRect.left + sourceRect.width / 2;
-    const startY = sourceRect.top + sourceRect.height / 2;
-    const endX = targetRect.left + targetRect.width / 2;
-    // react-sortable-hoc (U校园 sequence questions) uses vertical mouse
-    // dragging.  Drop above the target when moving up, below it when moving
-    // down, so the insertion index matches the requested order.
-    const endY = after
-      ? targetRect.bottom - Math.min(6, targetRect.height / 4)
-      : targetRect.top + Math.min(8, targetRect.height / 4);
-    const fire = (element, type, x, y, buttons = 1) => element.dispatchEvent(
-      new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        buttons,
-        clientX: x,
-        clientY: y,
-      })
-    );
-    fire(source, "mousedown", startX, startY);
-    await wait(120);
-    for (let step = 1; step <= 12; step += 1) {
-      const x = startX + ((endX - startX) * step) / 12;
-      const y = startY + ((endY - startY) * step) / 12;
-      fire(document, "mousemove", x, y);
-      await wait(60);
+  function sortableWrapper() {
+    for (const doc of pageDocuments()) {
+      const wrapper = doc.querySelector(".sortable-list-wrapper");
+      if (wrapper) return wrapper;
     }
-    fire(target, "mouseup", endX, endY, 0);
-    fire(document, "mouseup", endX, endY, 0);
-    await wait(500);
+    return null;
   }
-
-  async function dragMatchingOptions(desiredLabels) {
-    const wrapper = document.querySelector(".sortable-list-wrapper");
-    if (!wrapper) return false;
-    const items = () => [...wrapper.querySelectorAll(
-      ".sequence-reply-view-item-text, .sortable-item"
-    )].filter(visible);
-    const labelOf = (element) => {
-      const text = (element.innerText || "").trim();
-      return (/^([A-Z])[.、]/.exec(text) || [])[1] || "";
-    };
-    for (let target = 0; target < desiredLabels.length; target += 1) {
-      const list = items();
-      const from = list.findIndex((element) => labelOf(element) === desiredLabels[target]);
-      if (from < 0) return false;
-      if (from === target) continue;
-      await dragSortable(list[from], list[target], from < target);
-      await wait(350);
-    }
-    return true;
-  }
-
   async function applyAnswer(answer, controls) {
     if (controls.type === "matching") {
       let letters = [];
@@ -2285,7 +2202,16 @@
         .map((letter) => controls.meanings.find((item) => item.label === letter))
         .filter(Boolean);
       if (desired.length !== controls.meanings.length) {
-        throw new Error(`模型返回 ${desired.length} 个答案，页面有 ${controls.meanings.length} 项。`);
+        // 模型偶尔少给/多给一项；匹配题只做展示、由用户手动拖拽，
+        // 没必要因为数量不一致就中止整轮自动化。
+        updateRunLog(
+          `模型返回 ${desired.length} 个答案，页面有 ${controls.meanings.length} 项，` +
+          "按已有答案显示（请手动核对拖拽）",
+          "warn"
+        );
+        if (!desired.length) {
+          throw new Error("模型没有返回可用的匹配答案。");
+        }
       }
       const sequence = desired.map((item) => item.label).join(" → ");
       const pairs = desired.map((item, index) => {
@@ -2295,14 +2221,7 @@
       updateRunLog(`排序/匹配正确答案：${sequence}`, "info");
       updateRunLog(`对应关系：${pairs}`, "info");
       setPanelAnswer(`${sequence}\n${pairs}`, "排序/匹配正确答案");
-      const dragged = await dragMatchingOptions(desired.map((item) => item.label));
-      if (dragged) {
-        matchingDragged = true;
-        updateRunLog("已用虚拟鼠标完成匹配拖拽", "success", true);
-        setStatus("匹配拖拽已完成，继续提交…");
-        await wait(800);
-        return;
-      }
+      // 用户要求匹配题不自动拖动，只把正确顺序显示在面板里。
       setStatus("请按面板答案手动拖拽，然后提交");
       await waitingForManual("排序/匹配答案已显示在面板；请手动拖拽后提交");
       return;
@@ -2452,11 +2371,9 @@
     }
     throw new Error("此题型不能直接回填答案。");
   }
-
   async function attachReferenceAudio(audioInput) {
     throw new Error("参考录音模式未启用，请使用语音合成");
   }
-
   async function attachGeneratedAudio(audioInput, text) {
     const blob = await request("/api/speech", {
       text,
@@ -2485,7 +2402,6 @@
       throw new Error("上传框没有接收到音频文件。");
     }
   }
-
   async function playVideoToEnd(video) {
     const sourceKey = `${location.hash || location.href}|${video.currentSrc || video.src}`;
     const playedAt = playedVideos.get(sourceKey) || 0;
@@ -2574,7 +2490,6 @@
       }, 500);
     });
   }
-
   function unsupportedVideoSignal() {
     const matcher = /(?:视频|video|播放器)[^\n]{0,40}(?:不支持|无法播放|播放失败|加载失败|格式不支持)|(?:不支持|无法播放|播放失败)[^\n]{0,40}(?:视频|video|播放器)/i;
     for (const doc of pageDocuments()) {
@@ -2583,7 +2498,6 @@
     }
     return false;
   }
-
   async function handleUnsupportedVideo(reason) {
     setStatus("视频无法播放，按内容页继续…");
     updateRunLog(`视频不可用（${reason}），继续下一项`, "warn");
@@ -2591,14 +2505,36 @@
     dismissBlockingDialog();
     await wait(500);
   }
-
+  function passageTextForReadAloud(doc) {
+    // “Now read the passage aloud”这种整段朗读题：取页面里最长的那段正文。
+    const directions = [
+      doc.querySelector(".abs-direction")?.innerText || "",
+      doc.querySelector(".layout-direction-container")?.innerText || "",
+    ].join(" ");
+    if (!/read\s+(?:the\s+)?passage\s+aloud|read\s+aloud|朗读(?:整段|课文|文章)/i.test(directions)) {
+      return "";
+    }
+    let best = "";
+    for (const node of doc.querySelectorAll(".component-htmlview, .question-reply-content, .text-material-wrapper")) {
+      if (node.closest("#uca-panel, #freeocs-ucampus-panel")) continue;
+      const text = (node.innerText || "").replace(/\s+/g, " ").trim();
+      if (text.length > best.length && text.length >= 80) best = text;
+    }
+    return best.slice(0, 4000);
+  }
   function nextQuestionButton() {
     const matcher = /^(下一题|下一步|下一页|下一节|下一课|下一章|继续学习|继续|完成并继续|next(?:\s+(?:question|step|lesson|chapter))?|continue)\s*[>›→]?$/i;
     for (const doc of pageDocuments()) {
       const buttons = [...doc.querySelectorAll(
         "button, a, [role='button'], [class*='next'], [class*='Next']"
       )]
-        .filter((element) => visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel"));
+        .filter((element) => visible(element) &&
+          // 评论区/讨论区的“下一页”是翻页，不是下一题；分页器同理。
+          !element.closest(
+            "#uca-panel, #freeocs-ucampus-panel, .ant-pagination, " +
+            "[class*='pagination'], [class*='pager'], [class*='comment'], " +
+            "[class*='discuss'], [class*='review-list'], [class*='reply-list']"
+          ));
       const button = buttons.find((element) => {
         const text = (element.innerText || element.getAttribute("aria-label") ||
           element.getAttribute("title") || "").trim();
@@ -2610,7 +2546,6 @@
     }
     return null;
   }
-
   // "查看答题小结" replaces the normal 下一题 button on the last question of a
   // Practice set.  It is a navigation action, not a question: skip the
   // question itself and let the summary page continue the flow.
@@ -2627,7 +2562,6 @@
     }
     return null;
   }
-
   function practiceTabs(doc) {
     return [...doc.querySelectorAll(
         "[role='tab'], button, [role='button'], [class*='tab'], [class*='Tab'], [class*='radio-button-wrapper'], [class*='sub-tab'], [class*='subTab'], .pc-task"
@@ -2637,7 +2571,6 @@
         !element.closest(".ant-collapse-header, [class*='collapse-header']")
       );
   }
-
   function practiceTab() {
     for (const doc of pageDocuments()) {
       const tabs = practiceTabs(doc);
@@ -2681,7 +2614,6 @@
     }
     return null;
   }
-
   function tabElementActive(element) {
     let node = element;
     for (let depth = 0; node && depth < 5; depth += 1, node = node.parentElement) {
@@ -2696,7 +2628,6 @@
     }
     return false;
   }
-
   function contentTabs() {
     if (isCourseDetailPage()) return [];
     for (const doc of pageDocuments()) {
@@ -2743,7 +2674,6 @@
     }
     return [];
   }
-
   function nextReadingTab() {
     const labels = ["Pre-reading", "Reading in detail", "Reading comprehension"];
     const onReadingSection = pageDocuments().some((doc) =>
@@ -2779,7 +2709,6 @@
     }
     return null;
   }
-
   function nextPracticeTask() {
     // U校园 Practice 1..4 are .pc-task nodes inside the Practice header, not
     // standard tabs.  Advancing the catalog micro before Practice 4 would
@@ -2810,7 +2739,6 @@
     }
     return null;
   }
-
   function nextNestedTab() {
     for (const doc of pageDocuments()) {
       const tabs = [...doc.querySelectorAll(".ant-tabs-tab")]
@@ -2839,7 +2767,6 @@
     }
     return null;
   }
-
   function nextSpeakingTask() {
     for (const doc of pageDocuments()) {
       const text = doc.body?.innerText || "";
@@ -2858,7 +2785,6 @@
     }
     return null;
   }
-
   function menuLevels() {
     const viewportWidth = window.innerWidth || 1200;
     const levels = { 1: [], 2: [], 3: [], 4: [] };
@@ -2918,7 +2844,6 @@
     }
     return levels;
   }
-
   function nextMenuTarget() {
     const levels = menuLevels();
     const activeLevel = [4, 3, 2, 1].find((level) =>
@@ -2935,7 +2860,29 @@
     }
     return null;
   }
-
+  function nextHeaderTask() {
+    // 新视听说教程的头部任务条：Functions | Everyday English | Skill and guide
+    // | Pronunciation …；当前任务带 pc-header-task-activity。做完一个任务后
+    // 应该先切到下一个任务，而不是跳到侧边目录里的某个页面。
+    for (const doc of pageDocuments()) {
+      const row = doc.querySelector(".pc-header-tasks-row");
+      if (!row) continue;
+      const tasks = [...row.querySelectorAll(".pc-task")]
+        .filter((element) => visible(element) && (element.innerText || "").trim());
+      if (tasks.length < 2) continue;
+      const active = tasks.findIndex((element) =>
+        /pc-header-task-activity/.test(String(element.className || ""))
+      );
+      if (active < 0 || active + 1 >= tasks.length) return null;
+      const next = tasks[active + 1];
+      return {
+        element: next,
+        label: (next.innerText || "").trim().replace(/\s+/g, " "),
+        sectionTab: true,
+      };
+    }
+    return null;
+  }
   function nextSectionTab() {
     const speaking = nextSpeakingTask();
     if (speaking) return speaking;
@@ -2945,6 +2892,8 @@
     if (practiceTask) return practiceTask;
     const nested = nextNestedTab();
     if (nested) return nested;
+    const headerTask = nextHeaderTask();
+    if (headerTask) return headerTask;
     const menu = nextMenuTarget();
     if (menu) return menu;
     const tabs = contentTabs();
@@ -2998,7 +2947,6 @@
     }
     return null;
   }
-
   function practiceTabState() {
     const exists = pageDocuments().some((doc) =>
       practiceTabs(doc).some((element) =>
@@ -3009,7 +2957,6 @@
     if (!exists) return "";
     return practiceTab() ? "mini-lecture" : "practice";
   }
-
   function courseTasks() {
     return pageDocuments().flatMap((doc) =>
       [...doc.querySelectorAll("[class*='taskItemContainer']")]
@@ -3028,11 +2975,9 @@
         .filter((task) => task.label)
     );
   }
-
   function isCourseDetailPage() {
     return /\/app\/cmgt\/resource-detail\/?/i.test(location.pathname);
   }
-
   function moduleTabs() {
     return pageDocuments().flatMap((doc) =>
       [...doc.querySelectorAll("[class*='tabItemContainer'], [role='tab']")]
@@ -3042,20 +2987,17 @@
         )
     );
   }
-
   function isActiveModuleTab(tab) {
     const className = typeof tab.className === "string" ? tab.className : "";
     return tab.getAttribute("aria-selected") === "true" ||
       /\b(?:active|selected|current)\b|tabActive/i.test(className);
   }
-
   function unfinishedTasks(tasks) {
     return tasks.filter((task) =>
       !/已完成|已通过|已掌握/.test(task.status) &&
       /未开始|未完成|进行中|学习中|待开始|待学习|继续学习/.test(task.status)
     );
   }
-
   async function activateModuleTab(tab) {
     if (isActiveModuleTab(tab)) return;
     const label = (tab.innerText || "").trim();
@@ -3072,7 +3014,6 @@
     }
     throw new Error(`切换到${label}失败，未能确认模块内容已更新。`);
   }
-
   async function findUnfinishedCourseTask() {
     const labels = moduleTabs().map((tab) => (tab.innerText || "").trim());
     if (!labels.length) {
@@ -3111,7 +3052,6 @@
     }
     return firstUnstarted;
   }
-
   async function waitForCourseTasks(timeoutMs = 5000) {
     const signature = () => courseTasks()
       .map((task) => `${task.label}|${task.status}`)
@@ -3132,7 +3072,6 @@
     }
     return courseTasks();
   }
-
   function consumePendingCourseStart() {
     const pending = store.get("courseStart", null);
     if (!pending) return false;
@@ -3148,7 +3087,6 @@
       Date.now() - pending.createdAt > 120000) return false;
     return true;
   }
-
   async function startFromCourseDetail() {
     if (!isCourseDetailPage() || courseStartAttempted) return;
     courseStartAttempted = true;
@@ -3196,7 +3134,6 @@
       console.error("[UCampus Assistant] 无法定位未完成课程", error);
     }
   }
-
   function activeCourseTask(tasks) {
     const activeNode = pageDocuments().flatMap((doc) =>
       [...doc.querySelectorAll("[class*='ipublishNode_1'], [aria-current='step'], [aria-current='page']")]
@@ -3218,19 +3155,16 @@
       ? tasks.findIndex((task) => task === highlighted[0])
       : -1;
   }
-
   function nextCourseTask() {
     const tasks = courseTasks();
     const currentIndex = activeCourseTask(tasks);
     if (currentIndex < 0 || currentIndex + 1 >= tasks.length) return null;
     return tasks[currentIndex + 1];
   }
-
   function looksLikeQuestion(text) {
     return /[?？]\s*(?:$|\n)|_{2,}|（\s*\）|\(\s*\)|选择(?:正确|最佳|最合适)|填入(?:正确|合适)|which of the following|choose the (?:correct|best)|select the (?:correct|best)|complete the sentence/i
       .test(text);
   }
-
   function currentStepKey() {
     const video = videoForAutomation().video;
     const tasks = courseTasks();
@@ -3242,7 +3176,6 @@
       : "";
     return [location.href, task, practiceTabState(), media, content].join("|").slice(0, 16000);
   }
-
   // "下一题" inside one activity (Pronunciation "Oral practice 1" is a pager:
   // listen & repeat → choose the words …).  Advancing the item must win over
   // switching to the next sub-tab, otherwise every item but the first is
@@ -3264,39 +3197,31 @@
     }
     return null;
   }
-
   function nextLearningTarget(preferCatalog = false) {
-    const usable = (target) => Boolean(target && !staleTargetLabels.has(target.label));
-    const item = nextActivityItemButton();
-    if (item) {
-      const label = (item.innerText || "").trim() || "下一题";
-      if (!staleTargetLabels.has(label)) return { element: item, label };
+    // 题目页里“下一题”才是正确的下一步；先切子板块会把模块内的题目跳过。
+    const inPageNext = nextQuestionButton();
+    if (inPageNext) {
+      const label = (inPageNext.innerText || inPageNext.getAttribute("aria-label") ||
+        inPageNext.getAttribute("title") || "下一题").trim();
+      return { element: inPageNext, label };
     }
     const sectionTab = nextSectionTab();
-    if (usable(sectionTab)) return sectionTab;
+    if (sectionTab) return sectionTab;
     // Always finish the current Practice tabs before jumping to the next
     // catalog section; otherwise unsupported content pages skip Practice 1-6.
     const practice = practiceTab();
     if (practice) return { element: practice, label: "Practice" };
     if (preferCatalog) {
       const catalog = nextCatalogSection();
-      if (usable(catalog)) return { element: catalog.element, label: catalog.label, catalog: true };
-    }
-    const nextButton = nextQuestionButton();
-    if (nextButton) {
-      const label = (nextButton.innerText || nextButton.getAttribute("aria-label") ||
-        nextButton.getAttribute("title") || "下一题").trim();
-      return { element: nextButton, label };
+      if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
     }
     const catalog = nextCatalogSection();
-    if (usable(catalog)) return { element: catalog.element, label: catalog.label, catalog: true };
+    if (catalog) return { element: catalog.element, label: catalog.label, catalog: true };
     const task = isCourseDetailPage() ? nextCourseTask() : null;
     if (task) return { element: task.element, label: task.label, task: true };
     return null;
   }
-
   const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
   function dismissBlockingDialog() {
     for (const doc of pageDocuments()) {
       const labels = new Set(["我知道了", "知道了", "我知道了。"]);
@@ -3323,7 +3248,6 @@
     }
     return false;
   }
-
   function catalogSections() {
     for (const doc of pageDocuments()) {
       const nodes = [...doc.querySelectorAll(".pc-slider-menu-micro")].filter(visible);
@@ -3353,7 +3277,6 @@
     }
     return [];
   }
-
   function nextCatalogSection() {
     const sections = catalogSections();
     const index = sections.findIndex((item) => item.active);
@@ -3364,7 +3287,6 @@
       element: next.element.querySelector(".pc-menu-node-name") || next.element,
     };
   }
-
   // Course-v2 discussion activity ("Warming up"): the board is
   // <div class="ds-discussion-recordList">, the editor sits in
   // .ds-discussion-bottom and the submit is a <button>发 布</button> inside
@@ -3380,7 +3302,6 @@
     );
     return editor && visible(editor) ? editor : null;
   }
-
   function discussionEditor() {
     for (const doc of pageDocuments()) {
       const editor = discussionEditorIn(doc);
@@ -3388,7 +3309,6 @@
     }
     return null;
   }
-
   function isDiscussionPage() {
     for (const doc of pageDocuments()) {
       const crumbs = [...doc.querySelectorAll(".ant-breadcrumb li")];
@@ -3410,7 +3330,6 @@
     }
     return false;
   }
-
   function isPublishPage() {
     // course-v3 ipublish shell: ucontent.unipus.cn/_ipublishpc_default/pc.html
     if (/ucontent\.unipus\.cn$/.test(location.hostname) &&
@@ -3430,7 +3349,6 @@
     }
     return false;
   }
-
   function looksLikeFillPage() {
     for (const doc of pageDocuments()) {
       const text = (doc.body?.innerText || "").slice(0, 4000);
@@ -3445,7 +3363,6 @@
     }
     return false;
   }
-
   async function waitForFillFields(timeoutMs = 10000) {
     if (!looksLikeFillPage()) return false;
     const deadline = Date.now() + timeoutMs;
@@ -3461,7 +3378,6 @@
     updateRunLog("等待填空控件超时，继续检测页面", "warn");
     return false;
   }
-
   async function waitForQuestionReady(attempts = 3, delay = 2000) {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (dismissBlockingDialog()) await wait(500);
@@ -3494,7 +3410,6 @@
     }
     return false;
   }
-
   async function discussionAnswerExists(text, timeoutMs = 5000) {
     const normalized = String(text || "").replace(/\s+/g, "").trim();
     if (!normalized) return false;
@@ -3512,7 +3427,6 @@
     }
     return false;
   }
-
   function discussionListItems() {
     return pageDocuments().flatMap((doc) => [
       ...doc.querySelectorAll(
@@ -3523,7 +3437,6 @@
       visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
     );
   }
-
   function discussionAuthor(item) {
     const node = item.querySelector(
       "[class*='userName'], [class*='user-name'], [class*='nickname'], [class*='nickName'], " +
@@ -3531,7 +3444,6 @@
     );
     return (node?.innerText || node?.getAttribute("title") || "").trim().slice(0, 40);
   }
-
   function currentUserName() {
     for (const doc of pageDocuments()) {
       for (const selector of [
@@ -3552,7 +3464,6 @@
     }
     return "";
   }
-
   // The requirement is page-level, not answer-level: if this account has
   // already posted anything in the current discussion board, do not post a
   // second comment even when the generated text differs.
@@ -3582,7 +3493,6 @@
     }
     return false;
   }
-
   async function answerDiscussion() {
     const editor = discussionEditor();
     if (!editor) {
@@ -3619,7 +3529,70 @@
     setStatus("讨论答案已填入，等待手动发布");
     return true;
   }
-
+  function nativeClick(element) {
+    // 实测：录音环的暂停按钮只有点它内部真实命中的 <path>（坐标 + 完整
+    // 鼠标事件）才生效，直接调 React onClick 或点 svg 外层都无效。
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    const x = Math.round(rect.left + rect.width / 2);
+    const y = Math.round(rect.top + rect.height / 2);
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    const doc = element.ownerDocument || document;
+    const hit = doc.elementFromPoint(x, y) || element;
+    const fire = (target, type, Ctor, buttons) => {
+      try {
+        target.dispatchEvent(new Ctor(type, {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view: window,
+          clientX: x,
+          clientY: y,
+          screenX: x,
+          screenY: y,
+          button: 0,
+          buttons,
+          pointerId: 1,
+          isPrimary: true,
+          pointerType: "mouse",
+        }));
+      } catch (error) {
+        // Ignore.
+      }
+    };
+    fire(hit, "pointerdown", PointerEvent, 1);
+    fire(hit, "mousedown", MouseEvent, 1);
+    setTimeout(() => {
+      fire(hit, "pointerup", PointerEvent, 0);
+      fire(hit, "mouseup", MouseEvent, 0);
+      fire(hit, "click", MouseEvent, 0);
+    }, 120);
+    return true;
+  }
+  function reactClick(element, type = "onClick") {
+    // 部分组件（角色扮演）只认真实用户手势，合成的 DOM 事件会被忽略；
+    // 直接调用 React 挂在节点上的 onClick 可以绕过该检查。
+    if (!element) return false;
+    try {
+      const key = Object.keys(element).find((name) => name.startsWith("__reactProps$"));
+      const props = key ? element[key] : null;
+      if (!props || typeof props[type] !== "function") return false;
+      props[type]({
+        isTrusted: true,
+        preventDefault() {},
+        stopPropagation() {},
+        persist() {},
+        target: element,
+        currentTarget: element,
+        nativeEvent: { isTrusted: true },
+        button: 0,
+        buttons: 1,
+      });
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
   function pageActionButton() {
     const labels = ["下一题", "下一步", "继续", "继续学习", "完成并继续"];
     let best = null;
@@ -3636,7 +3609,6 @@
     }
     return best ? { element: best.element, label: best.label } : null;
   }
-
   function findSubmitButton() {
     const labels = ["提交", "交卷", "保存并提交", "提交答案", "确定提交", "提交作业", "发布"];
     for (const doc of pageDocuments()) {
@@ -3650,7 +3622,6 @@
     }
     return null;
   }
-
   function findSubmitConfirmButton() {
     const labels = new Set(["确定", "确 定", "确认", "确定提交", "确认提交", "继续", "提交"]);
     for (const doc of pageDocuments()) {
@@ -3674,7 +3645,6 @@
     }
     return null;
   }
-
   function findDiscussionPublishButton(editor) {
     let root = editor;
     for (let depth = 0; depth < 7 && root; depth += 1, root = root.parentElement) {
@@ -3692,7 +3662,6 @@
     }
     return null;
   }
-
   function isManualDragPage() {
     for (const doc of pageDocuments()) {
       if (!visibleDocument(doc)) continue;
@@ -3722,14 +3691,13 @@
     }
     return false;
   }
-
   async function autoSubmitPage(reason = "自动提交") {
     if (isManualDragPage()) {
       updateRunLog("检测到拖动/排序题，需要用户手动拖动，已跳过自动提交", "warn");
       setStatus("拖动/排序题需要手动完成，未自动提交。");
       return false;
     }
-    if (answerControls().type === "matching" && !matchingDragged) {
+    if (answerControls().type === "matching") {
       updateRunLog("检测到匹配/排序下拉题，需要用户手动确认，已跳过自动提交", "warn");
       setStatus("匹配题需要手动选择，未自动提交。");
       return false;
@@ -3792,7 +3760,6 @@
     updateRunLog(`自动提交未找到提交按钮：${reason}`, "warn");
     return false;
   }
-
   function submitDialogVisible() {
     for (const doc of pageDocuments()) {
       const text = doc.body?.innerText || "";
@@ -3800,12 +3767,10 @@
     }
     return false;
   }
-
   function hasSubmitAction() {
     if (nextQuestionButton()) return false;
     return Boolean(findSubmitButton()) || submitDialogVisible();
   }
-
   async function waitingForManual(reason, allowAutoSubmit = true) {
     if (allowAutoSubmit && autoSubmitEnabled && /提交|交卷|发布/.test(reason)) {
       if (await autoSubmitPage(reason)) return;
@@ -3832,7 +3797,6 @@
       // Ignore; the page agent is stopping anyway.
     }
   }
-
   function controlsAnswered(controls) {
     if (!controls) return false;
     if (controls.type === "multi-choice" && controls.group &&
@@ -3866,11 +3830,9 @@
     }
     return false;
   }
-
   async function confirmSubmitDialog() {
     return submitDialogVisible();
   }
-
   async function clickPageAction() {
     const action = pageActionButton();
     if (!action) {
@@ -3905,20 +3867,93 @@
     // yet.  The main loop will inspect that page and answer it.
     return true;
   }
-
   function installDubbingMic() {
     const pageWindow = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     const media = pageWindow.navigator?.mediaDevices;
     if (!media) return null;
+    try {
+      // 主世界垫片（document_start 注入）会在页面取走 getUserMedia 之前
+      // 就完成包装，这里只需把它切成“使用注入流”模式。
+      pageWindow.__freeocsSetVirtualMic?.(true);
+    } catch (error) {
+      // Ignore.
+    }
     if (!pageWindow.__ucaMicPatched) {
       const original = media.getUserMedia?.bind(media);
-      media.getUserMedia = async (constraints) =>
-        pageWindow.__ucaDubbingStream || original(constraints);
+      media.getUserMedia = async (constraints) => {
+        pageWindow.__ucaMicCalls = (pageWindow.__ucaMicCalls || 0) + 1;
+        return pageWindow.__ucaDubbingStream || original(constraints);
+      };
       pageWindow.__ucaMicPatched = true;
+    }
+    // 页面可能在注入之前就缓存了 getUserMedia，因此再接管 MediaRecorder：
+    // 录音时直接把输入流换成我们注入的音频流。
+    if (!pageWindow.__ucaRecorderPatched && typeof pageWindow.MediaRecorder === "function") {
+      const OriginalRecorder = pageWindow.MediaRecorder;
+      class PatchedRecorder extends OriginalRecorder {
+        constructor(stream, options) {
+          let input = stream;
+          try {
+            if (pageWindow.__ucaDubbingStream) input = pageWindow.__ucaDubbingStream;
+          } catch (error) {
+            // Ignore.
+          }
+          super(input, options);
+          pageWindow.__ucaRecorderCalls = (pageWindow.__ucaRecorderCalls || 0) + 1;
+          try {
+            document.documentElement.dataset.ucaRecorderCalls =
+              String(pageWindow.__ucaRecorderCalls);
+          } catch (error) {
+            // Ignore.
+          }
+        }
+      }
+      try {
+        pageWindow.MediaRecorder = PatchedRecorder;
+        pageWindow.__ucaRecorderPatched = true;
+      } catch (error) {
+        // Ignore.
+      }
+    }
+    if (pageWindow.navigator.getUserMedia && !pageWindow.__ucaLegacyMicPatched) {
+      const legacy = pageWindow.navigator.getUserMedia.bind(pageWindow.navigator);
+      pageWindow.navigator.getUserMedia = (constraints, success, failure) => {
+        if (pageWindow.__ucaDubbingStream) {
+          try {
+            success?.(pageWindow.__ucaDubbingStream);
+          } catch (error) {
+            // Ignore.
+          }
+          return;
+        }
+        legacy(constraints, success, failure);
+      };
+      pageWindow.__ucaLegacyMicPatched = true;
+    }
+    // 角色扮演组件会先查麦克风权限；权限状态不是 granted 时录音按钮会一直
+    // disabled。这里把 microphone 的查询结果伪装成已授权。
+    const permissions = pageWindow.navigator?.permissions;
+    if (!pageWindow.__ucaPermPatched && permissions?.query) {
+      const originalQuery = permissions.query.bind(permissions);
+      permissions.query = (descriptor) => {
+        try {
+          if (descriptor && /microphone/i.test(String(descriptor.name || ""))) {
+            return Promise.resolve({
+              state: "granted",
+              onchange: null,
+              addEventListener() {},
+              removeEventListener() {},
+            });
+          }
+        } catch (error) {
+          /* ignore */
+        }
+        return originalQuery(descriptor);
+      };
+      pageWindow.__ucaPermPatched = true;
     }
     return pageWindow;
   }
-
   async function resumeAudioContext(context) {
     if (!context || context.state !== "suspended") return;
     try {
@@ -3928,10 +3963,9 @@
       // Keep going; decode/playback may still work.
     }
   }
-
   function dubbingScore(item) {
-    const root = item.item;
-    if (!root) return null;
+    // 整段朗读没有逐条容器，分数直接渲染在页面上（.score_layout / 详情）。
+    const root = item.item || document;
     // Word-reading pages put the real score in .sentence-result-score-detail;
     // .score-wrapper itself may stay empty even after successful scoring.
     const detail = root.querySelector(".sentence-result-score-detail");
@@ -3953,7 +3987,6 @@
     }
     return null;
   }
-
   function cleanDubbingText(value) {
     return String(value || "")
       .replace(/Your browser does not support the (?:<code>)?audio(?:<\/code>)? element\.?/gi, " ")
@@ -3966,7 +3999,6 @@
       .replace(/\s+/g, " ")
       .trim();
   }
-
   // Dubbing pages mix directions, the audio element fallback text and the real
   // sentence/passage in one wrapper.  Picking the longest meaningful paragraph
   // avoids speaking "Your browser does not support the audio element.".
@@ -3985,25 +4017,6 @@
     }
     return cleanDubbingText(item?.innerText).slice(0, 1500);
   }
-
-  // Lines that were just completed from a word bank keep the chosen word in an
-  // <input>, which innerText never shows.  Rebuild the sentence with those
-  // values substituted in DOM order, otherwise the recording reads a gap.
-  function dubbingFilledLineText(item) {
-    if (!item) return "";
-    const clone = item.cloneNode(true);
-    clone.querySelectorAll(
-      ".reply-buttons, audio, .audio-origin, .score-wrapper, .record-seat, " +
-      ".button-record, .record-icon, .sample-audio, script, style"
-    ).forEach((element) => element.remove());
-    const inputs = [...item.querySelectorAll("input, textarea")];
-    [...clone.querySelectorAll("input, textarea")].forEach((element, index) => {
-      const value = String(inputs[index]?.value || "").trim();
-      element.replaceWith(clone.ownerDocument.createTextNode(value ? ` ${value} ` : " "));
-    });
-    return cleanDubbingText(clone.textContent || "").slice(0, 1500);
-  }
-
   function dubbingScoreDetail(item) {
     const text = (item.item?.querySelector(".sentence-result-score-detail")?.innerText || "")
       .trim().replace(/\s+/g, " ");
@@ -4018,13 +4031,14 @@
       completeness: pick(/完整度\s*[：:]\s*(\d+)/),
     };
   }
-
   // The recorder renders a progress ring only after the page's recorder has
   // actually started.  Playing synthetic audio before that point produces a
   // silent recording (score 0 / completeness 0), which is what short sentences
   // such as "Who am I?" used to hit.
   function dubbingRecordState(item) {
-    const root = item.item || item.button?.closest(".item");
+    // 整段朗读等页面没有逐条容器（item.item 为空），录音环在页面上，
+    // 此时必须回退到 document，否则永远读不到“已经在录”的状态。
+    const root = item.item || item.button?.closest(".item") || document;
     const circle = root?.querySelector(".record-icon circle[stroke-dasharray]");
     if (!circle) return { started: false, progress: null };
     const total = Number.parseFloat(circle.getAttribute("stroke-dasharray") || "0") || 0;
@@ -4035,7 +4049,6 @@
       progress: Math.max(0, Math.min(1, 1 - offset / total)),
     };
   }
-
   async function waitDubbingRecordingStarted(item, timeoutMs = 9000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -4049,7 +4062,6 @@
     }
     return false;
   }
-
   async function waitDubbingScores(items, timeoutMs = 15000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -4060,7 +4072,6 @@
     }
     return items.map(dubbingScore);
   }
-
   function dismissRecordingError() {
     let clicked = false;
     for (const doc of pageDocuments()) {
@@ -4086,26 +4097,104 @@
     }
     return clicked;
   }
-
-  async function recordDubbingItem(item) {
-    let blob = null;
-    for (let attempt = 0; attempt < 3 && !blob; attempt += 1) {
-      try {
-        blob = await request("/api/speech", { text: item.text }, "blob");
-      } catch (error) {
-        if (attempt >= 2) throw error;
-        updateRunLog(`第 ${item.index + 1} 句语音合成失败，重试：${error.message}`, "warn");
-        await wait(1500);
+  function dialogFollowReference(item) {
+    // 口语对话补全（dialog-follow）：题目数据挂在 React fiber 的 props 上，
+    // rule.text 给出该角色的完整整句（已含要填的部分）。只念可见文字会缺词，
+    // 语音评分里的准确度/完整度就上不去。
+    try {
+      const root = item.root ||
+        item.item?.closest?.(".dialog-follow-question-wrapper") ||
+        item.button?.closest?.(".role-wrapper")?.closest?.(".dialog-follow-question-wrapper");
+      if (!root) return "";
+      const input = root.querySelector(".comp-abs-input input");
+      if (!input) return "";
+      const key = Object.keys(input).find((name) => name.startsWith("__reactFiber$"));
+      let fiber = key ? input[key] : null;
+      for (let depth = 0; fiber && depth < 24; depth += 1, fiber = fiber.return) {
+        const props = fiber.memoizedProps;
+        if (!props || props.type !== "dialog-follow" || !props.rule) continue;
+        const lines = (props.rule.text || [])
+          .flat()
+          .map((line) => String(line || "").replace(/<[^>]+>/g, "").trim())
+          .filter(Boolean);
+        if (lines.length) return lines.sort((left, right) => right.length - left.length)[0];
+      }
+    } catch (error) {
+      // Fall back to the visible text.
+    }
+    return "";
+  }
+  function splitSpeechChunks(text, limit = 280) {
+    const sentences = String(text || "")
+      .split(/(?<=[.!?;:])\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const chunks = [];
+    let current = "";
+    for (const sentence of sentences) {
+      if (!current) {
+        current = sentence;
+      } else if ((current + " " + sentence).length <= limit) {
+        current += " " + sentence;
+      } else {
+        chunks.push(current);
+        current = sentence;
+      }
+      while (current.length > limit) {
+        chunks.push(current.slice(0, limit));
+        current = current.slice(limit);
       }
     }
-    if (!blob) throw new Error("语音合成未返回音频。");
+    if (current) chunks.push(current);
+    return chunks.length ? chunks : [String(text || "")];
+  }
+  async function recordDubbingItem(item) {
+    const speech = item.speechText || item.text;
+    let blob = null;
+    // 整段朗读会远超 TTS 单次上限，长文本改成按句切块合成。
+    if (speech.length <= 300) {
+      for (let attempt = 0; attempt < 3 && !blob; attempt += 1) {
+        try {
+          blob = await request("/api/speech", { text: speech }, "blob");
+        } catch (error) {
+          if (attempt >= 2) throw error;
+          updateRunLog(`第 ${item.index + 1} 句语音合成失败，重试：${error.message}`, "warn");
+          await wait(1500);
+        }
+      }
+      if (!blob) throw new Error("语音合成未返回音频。");
+    }
     const pageWindow = installDubbingMic();
     if (!pageWindow) throw new Error("页面没有可用的麦克风接口。");
     const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
     if (!AudioContextClass) throw new Error("页面不支持 Web Audio。");
     const context = new AudioContextClass();
     await resumeAudioContext(context);
-    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    let buffer = null;
+    if (speech.length > 300) {
+      const chunks = splitSpeechChunks(speech);
+      updateRunLog(`整段朗读：分 ${chunks.length} 段合成`, "info");
+      const pieces = [];
+      for (const chunk of chunks) {
+        const chunkBlob = await request("/api/speech", { text: chunk }, "blob");
+        pieces.push(await context.decodeAudioData(await chunkBlob.arrayBuffer()));
+      }
+      const rate = context.sampleRate;
+      const total = pieces.reduce((sum, piece) => sum + piece.duration, 0) +
+        0.15 * Math.max(0, pieces.length - 1);
+      const combined = context.createBuffer(1, Math.ceil(total * rate), rate);
+      let offset = 0;
+      for (const piece of pieces) {
+        combined.getChannelData(0).set(
+          piece.getChannelData(0),
+          Math.floor(offset * rate)
+        );
+        offset += piece.duration + 0.15;
+      }
+      buffer = combined;
+    } else {
+      buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    }
     const destination = context.createMediaStreamDestination();
     const source = context.createBufferSource();
     source.buffer = buffer;
@@ -4117,8 +4206,20 @@
     // recording and leaves the first item permanently at 0; only click when
     // the item is genuinely idle.
     const before = dubbingRecordState(item);
-    if (!(before.started && before.progress !== null && before.progress > 0.02)) {
-      virtualClick(item.button);
+    const autoStarted = before.started && before.progress !== null &&
+      before.progress > 0.02;
+    if (autoStarted && before.progress > 0.4) {
+      // 页面挂载时自动开录，等我们合成完已经跑掉大半时长；先停再重开，
+      // 否则长段朗读会被录音时长上限截断。
+      updateRunLog(
+        `录音已自动进行 ${Math.round(before.progress * 100)}%，先停止并重新开始`,
+        "info"
+      );
+      if (!reactClick(item.button)) virtualClick(item.button);
+      await wait(700);
+      if (!reactClick(item.button)) virtualClick(item.button);
+    } else if (!autoStarted) {
+      if (!reactClick(item.button)) virtualClick(item.button);
     }
     // Wait until the page's recorder ring is actually running; a fixed delay
     // is not reliable because the first start of a page is much slower than
@@ -4128,7 +4229,7 @@
       // state; click once to stop it, then give the page's 15s start-timeout
       // time to release the lock before the caller retries.
       if (dubbingRecordState(item).started) {
-        virtualClick(item.button);
+        if (!reactClick(item.button)) virtualClick(item.button);
         await wait(900);
       }
       updateRunLog(`第 ${item.index + 1} 句录音未启动，本次跳过`, "warn");
@@ -4140,7 +4241,7 @@
       return 0;
     }
     await wait(250);
-    updateRunLog(`开始录制第 ${item.index + 1} 句：${item.text.slice(0, 60)}`, "info");
+    updateRunLog(`开始录制第 ${item.index + 1} 句：${speech.slice(0, 60)}`, "info");
     source.start();
     // The page recorder stops itself at recordTime; only click stop while the
     // ring is still running, otherwise the click would start a new recording.
@@ -4151,7 +4252,7 @@
     }
     const state = dubbingRecordState(item);
     if (state.started && (state.progress === null || state.progress < 0.98)) {
-      virtualClick(item.button);
+      if (!reactClick(item.button)) virtualClick(item.button);
     }
     await wait(2500);
     try { source.stop(); } catch (_) {}
@@ -4182,7 +4283,6 @@
     }
     return score;
   }
-
   async function answerDubbing(controls) {
     const pending = (controls.items || []).filter((item) => {
       if (!item.text) return false;
@@ -4194,6 +4294,13 @@
       return true;
     }
     updateRunLog(`准备朗读 ${pending.length} 句（语音合成 → 模拟麦克风）`, "info");
+    for (const item of pending) {
+      const reference = dialogFollowReference(item);
+      if (reference && reference !== item.text) {
+        item.speechText = reference;
+        updateRunLog(`第 ${item.index + 1} 句按题目原文朗读：${reference.slice(0, 60)}`, "info");
+      }
+    }
     const scores = [];
     for (const item of pending) {
       if (!automationRunning) return false;
@@ -4263,383 +4370,541 @@
     await clickPageAction();
     return true;
   }
-
-  // -----------------------------------------------------------------------
-  // Role-play (U校园 "Oral practice")
-  //
-  // The page is a two-slide swiper: step 1 chooses a role, step 2 records.
-  // Recording is *per line*: partner lines play their own audio, a learner
-  // line mounts a fresh recorder and the line currently being recorded gets
-  // `.list-item-review.active`.  Replaying one concatenated take therefore
-  // lands in the wrong segments and scores 0.  Instead each learner line is
-  // synthesized and played into the patched microphone stream exactly while
-  // that line is active, then the segment is stopped by clicking its ring.
-  // -----------------------------------------------------------------------
-
-  function rolePlayState(doc) {
-    const root = rolePlayRoot(doc);
-    if (!root) return null;
-    if (root.querySelector(".role-reply")) {
-      return { type: "roleplay", root, doc };
-    }
-    const roles = rolePlayChoices(root);
-    if (!roles.length) return null;
-    return { type: "roleplay-setup", root, roles, doc };
-  }
-
-  function rolePlayRoot(doc) {
-    if (!doc || typeof doc.querySelectorAll !== "function") return null;
-    const roots = [...doc.querySelectorAll(".question-role-play")].filter((element) =>
-      visible(element) && !element.closest("#uca-panel, #freeocs-ucampus-panel")
-    );
-    if (!roots.length) return null;
-    // Several role-plays can live on one page (swiper slides stay in the DOM
-    // after they scroll away).  Prefer the one actually on screen, otherwise
-    // an already finished group would be picked again.
-    const win = doc.defaultView || window;
-    const width = win.innerWidth || 0;
-    const height = win.innerHeight || 0;
-    const onScreen = roots.find((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && rect.right > 0 &&
-        rect.bottom > 0 && rect.left < width && rect.top < height;
-    });
-    return onScreen || roots[0];
-  }
-
-  function rolePlayChoices(root) {
-    if (!root) return [];
-    return [...root.querySelectorAll(".role-list .role")]
-      .filter((element) => visible(element) &&
-        !element.closest("#uca-panel, #freeocs-ucampus-panel"))
-      .map((element) => ({
-        element,
-        name: (element.innerText || "").trim().split(/\n+/)[0].trim(),
-      }))
-      .filter((choice) => choice.name);
-  }
-
-  function rolePlaySelectedRole(root) {
-    const selected = root?.querySelector(".role-list .role label .radio-selected")
-      ?.closest(".role");
-    const fromCard = (selected?.innerText || "").trim().split(/\n+/)[0].trim();
-    if (fromCard) return fromCard;
-    const text = (root?.querySelector(".role-reply .top-tit")?.innerText || "");
-    const match = /Choose a role\s*[：:][ \t]*([^\n]+)/i.exec(text);
-    return match ? match[1].trim() : "";
-  }
-
-  // Dialogue lines in page order; the index matches `.list-item-review` and
-  // therefore the `_curInd` the page uses while recording.
-  function rolePlayLines(root) {
-    const items = [...(root || document).querySelectorAll(
-      ".role-play-quiz .list-item-review"
-    )];
-    const lines = items.map((item, index) => ({
-      index,
-      role: (item.querySelector(".role-text-wrapper .role")?.innerText || "").trim(),
-      text: cleanQuestionText(
-        item.querySelector(".role-text-wrapper .text")?.innerText || ""
-      ),
-      item,
-    })).filter((line) => line.role && line.text);
-    if (lines.length) return lines;
-    // Older layouts have no `.role-play-quiz`; fall back to body text.
-    const parts = ((root || document.body)?.innerText || "")
-      .split(/\n+/).map((item) => item.trim()).filter(Boolean);
-    const start = parts.lastIndexOf("Score");
-    const parsed = [];
-    for (let index = start + 1; index < parts.length - 1; index += 1) {
-      if (!/^[A-Z][A-Za-z'-]{1,20}$/.test(parts[index])) continue;
-      const next = parts[index + 1];
-      if (!next || /^[A-Z][A-Za-z'-]{1,20}$/.test(next)) continue;
-      parsed.push({ index: parsed.length, role: parts[index], text: next, item: null });
-    }
-    return parsed;
-  }
-
-  function rolePlayActiveIndex(root) {
-    const items = [...(root || document).querySelectorAll(
-      ".role-play-quiz .list-item-review"
-    )];
-    const active = items.find((item) => item.classList.contains("active"));
-    return active ? items.indexOf(active) : -1;
-  }
-
-  function rolePlayScores(root, role) {
-    return rolePlayLines(root)
-      .filter((line) => line.item && line.role.toLowerCase() === role.toLowerCase())
-      .map((line) => {
-        const text = (line.item.querySelector(".score")?.innerText || "").trim();
-        const match = text.match(/\d{1,3}/);
-        return match ? Number(match[0]) : null;
-      });
-  }
-
-  // `roleListRecordEnd` un-disables the replay control; that is the page's own
-  // "all lines have been recorded" signal.
-  function rolePlayRecordFinished(root) {
-    const replay = (root || document).querySelector(
-      ".role-reply .audio-replay-wrapper .audio-control-wave"
-    );
-    return Boolean(replay) && !replay.classList.contains("disabled");
-  }
-
-  function rolePlayRecorderState(root) {
-    const circle = (root || document).querySelector(
-      ".record-wrapper .record-icon circle[stroke-dasharray]"
-    );
-    if (!circle) return { started: false, progress: null };
-    const total = Number.parseFloat(circle.getAttribute("stroke-dasharray") || "0") || 0;
-    const offset = Number.parseFloat(circle.getAttribute("stroke-dashoffset") || "0") || 0;
-    if (!total) return { started: false, progress: null };
-    return {
-      started: offset > 1 && offset <= total + 1,
-      progress: Math.max(0, Math.min(1, 1 - offset / total)),
-    };
-  }
-
-  // The page may start with a partner line, so "recording has begun" means the
-  // dialogue started walking, not that a recorder is already running.
-  async function waitRolePlayStarted(root, timeoutMs = 6000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (rolePlayActiveIndex(root) >= 0 || rolePlayRecorderState(root).started) {
-        return true;
+  const RECORD_TIMEOUT_TEXT = /启动录音超时|录音启动超时|录音超时|未检测到麦克风|请检查麦克风|麦克风/i;
+  function dismissRecordTimeout() {
+    for (const doc of pageDocuments()) {
+      // 先处理 antd 的对话框：按钮文字常被排成“确 定”，需要去掉空白再匹配。
+      const modals = [...doc.querySelectorAll(".ant-modal-wrap, .ant-modal, [class*='dialog'], [class*='modal']")]
+        .filter((node) => visible(node) && RECORD_TIMEOUT_TEXT.test(node.innerText || ""));
+      for (const modal of modals) {
+        // 优先按钮元素本身；文字常被排成“确 定”，需要去掉空白。
+        const candidates = [
+          ...modal.querySelectorAll(".ant-btn-primary, button, .ant-btn"),
+        ].filter((element) => visible(element));
+        for (const button of candidates) {
+          const label = (button.innerText || "").replace(/\s+/g, "");
+          if (label && !/^(确定|知道了|好的|关闭|重试|OK)$/i.test(label)) continue;
+          if (!reactClick(button)) nativeClick(button);
+          try { button.click(); } catch (error) { /* ignore */ }
+          return true;
+        }
       }
-      if (rolePlayRecordFinished(root)) return true;
-      await wait(200);
-    }
-    return false;
-  }
-
-  async function waitRolePlayRecording(root, timeoutMs = 12000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const state = rolePlayRecorderState(root);
-      if (state.started && state.progress !== null && state.progress > 0.02) {
-        return true;
+      // 兜底：任何可见短文本带“录音超时/麦克风”的容器。
+      for (const node of doc.querySelectorAll("body *")) {
+        if (!visible(node)) continue;
+        const text = (node.innerText || "").trim();
+        if (!text || text.length > 120) continue;
+        if (!RECORD_TIMEOUT_TEXT.test(text)) continue;
+        const container = node.closest(
+          ".ant-modal-wrap, .ant-modal, .layui-layer, [class*='dialog'], " +
+          "[class*='modal'], [class*='popup'], [class*='confirm']"
+        ) || node;
+        const buttons = [...container.querySelectorAll("button, .ant-btn, a, span, div")]
+          .filter((element) => visible(element) &&
+            /^(确定|知道了|好的|关闭|重试|OK)$/i.test(
+              (element.innerText || "").replace(/\s+/g, "")
+            ));
+        const button = buttons[buttons.length - 1];
+        if (button) {
+          if (!reactClick(button)) nativeClick(button);
+          return true;
+        }
       }
-      if (rolePlayRecordFinished(root)) return false;
-      dismissRecordingError();
-      await wait(150);
     }
     return false;
   }
-
-  async function waitRolePlayAdvance(root, index, timeoutMs = 30000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (rolePlayRecordFinished(root)) return true;
-      if (rolePlayActiveIndex(root) !== index) return true;
-      dismissRecordingError();
-      await wait(300);
-    }
-    return false;
-  }
-
-  // Returns true when the page advanced to the recorder slide.  Every role is
-  // tried once: U校园 occasionally ships a role-play whose dialogue data for
-  // one role is missing, so the swiper moves on but the slide stays empty.
-  async function chooseRolePlayRole(controls) {
-    const root = controls.root || rolePlayRoot(controls.doc) || document;
-    const choices = (controls.roles && controls.roles.length
-      ? controls.roles
-      : rolePlayChoices(root)).filter((choice) => choice && choice.element);
-    if (!choices.length) throw new Error("角色扮演没有可选角色。");
-    for (const choice of choices) {
-      updateRunLog(`角色扮演：选择角色 ${choice.name}`, "info");
-      virtualClick(choice.element);
-      const deadline = Date.now() + 9000;
-      while (Date.now() < deadline) {
-        if (root.querySelector(".role-reply")) return true;
-        await wait(300);
+  function forceClearTimeoutModal() {
+    // antd 的确定按钮调用后弹窗仍会复现（页面处于超时状态），直接移除遮罩，
+    // 否则它会挡住所有后续点击。
+    let removed = false;
+    for (const doc of pageDocuments()) {
+      for (const node of [...doc.querySelectorAll(".ant-modal-root, .ant-modal-wrap")]) {
+        const text = node.innerText || "";
+        if (!RECORD_TIMEOUT_TEXT.test(text)) continue;
+        const target = node.closest(".ant-modal-root") || node;
+        try {
+          target.remove();
+          removed = true;
+        } catch (error) {
+          // Ignore.
+        }
       }
-      updateRunLog(`角色 ${choice.name} 没有加载出对话，尝试下一个角色`, "warn");
     }
-    return false;
+    return removed;
   }
-
   async function answerRoleplay(controls) {
-    const doc = controls.doc || document;
-    const root = controls.root || rolePlayRoot(doc) || doc;
-    const bodyText = (root.body || root).innerText || "";
-    if (/本次练习已完成/.test(bodyText)) {
-      updateRunLog("角色扮演本题已完成过，跳过录音", "info");
-      await clickPageAction();
-      return "done";
-    }
-    if (!root.querySelector(".role-reply")) {
-      if (!await chooseRolePlayRole({ ...controls, root })) {
-        // The swiper can move to step 2 while the page renders nothing (the
-        // question's dialogue data is missing).  That is a page problem, so
-        // skip the item instead of stopping the whole run.
-        updateRunLog("角色已选中，但页面没有渲染角色对话，跳过该题", "warn");
-        return "empty";
+    let doc = controls.doc;
+    // pageDocuments() 可能先命中同内容的隐藏副本（iframe），点它不会改变可见 UI。
+    // 顶层文档的题目是异步渲染的，这里最多等 10 秒让顶层就绪后再切换。
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        if (document.querySelector(".question-role-play")) {
+          doc = document;
+          break;
+        }
+      } catch (error) {
+        break;
       }
-      await wait(1200);
+      await wait(500);
     }
-    const role = rolePlaySelectedRole(root);
-    if (!role) throw new Error("无法确定角色扮演角色。");
-    const lines = rolePlayLines(root);
-    if (!lines.length) {
-      updateRunLog("角色扮演页没有解析到对话台词，跳过该题", "warn");
-      return "empty";
-    }
-    const learnerLines = lines.filter((line) =>
-      line.role.toLowerCase() === role.toLowerCase()
-    );
-    if (!learnerLines.length) throw new Error(`没有找到 ${role} 的台词。`);
     updateRunLog(
-      `角色扮演：${role}，共 ${lines.length} 句，其中 ${learnerLines.length} 句需要录制`,
+      `角色扮演：使用${doc === document ? "顶层文档" : "子文档"}，角色卡片 ` +
+      `${doc.querySelectorAll(".role-list .role").length} 个`,
       "info"
     );
-
-    const micSeat = [...root.querySelectorAll(".record-seat")].find(visible) ||
-      [...root.querySelectorAll("[class*='record-seat']")].find(visible);
-    // The click handler sits on the mic icon inside `.record-seat`; clicking
-    // the wrapper div does nothing and the page never starts recording.
-    const mic = micSeat ? (micSeat.querySelector("svg") || micSeat) : null;
-    if (!mic) throw new Error("未找到角色扮演麦克风按钮。");
-
-    const pageWindow = installDubbingMic();
-    if (!pageWindow) throw new Error("页面没有可用的麦克风接口。");
-    const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
-    if (!AudioContextClass) throw new Error("页面不支持 Web Audio。");
-    const context = new AudioContextClass();
-    await resumeAudioContext(context);
-    // Chromium keeps a fresh AudioContext suspended until the document has a
-    // trusted user gesture; a suspended context renders silence, which the
-    // page then scores as 0.  Surface it instead of failing silently.
-    updateRunLog(
-      `角色扮演音频上下文：${context.state}`,
-      context.state === "running" ? "info" : "warn"
-    );
-    const recorded = new Set();
-    try {
-      // Synthesize every learner line first: a TTS failure must not leave a
-      // half-recorded answer behind.
-      const buffers = new Map();
-      for (const line of learnerLines) {
-        const blob = await request("/api/speech", {
-          text: line.text,
-          output_format: "mp3",
-        }, "blob");
-        buffers.set(line.index, await context.decodeAudioData(await blob.arrayBuffer()));
-      }
-      const totalSeconds = [...buffers.values()]
-        .reduce((sum, item) => sum + item.duration, 0);
-
-      // The page's recorder stops the tracks of the stream it consumed once a
-      // take ends (`_releaseMedia`), so a single shared fake microphone only
-      // works for the first line and every later recorder start times out.
-      // Every learner line therefore gets its own live MediaStream.
-      const freshStream = () => {
-        const destination = context.createMediaStreamDestination();
-        pageWindow.__ucaDubbingStream = destination.stream;
-        return destination;
-      };
-      freshStream();
-
-      virtualClick(mic);
-      // Confirm the page actually started walking the dialogue.  Do not wait
-      // for a recorder here: the first line can belong to the partner role and
-      // clicking the mic again would stop the whole take.
-      if (!await waitRolePlayStarted(root, 6000) && micSeat && micSeat !== mic) {
-        virtualClick(micSeat);
-        await waitRolePlayStarted(root, 6000);
-      }
-      updateRunLog("开始录制角色扮演；按台词顺序配音", "info");
-      const startedAt = Date.now();
-      const budget = 120000 + learnerLines.length * 20000 + totalSeconds * 1000 * 2;
-      while (Date.now() - startedAt < budget && automationRunning) {
-        const activeIndex = rolePlayActiveIndex(root);
-        const activeLine = lines[activeIndex];
-        const isLearnerLine = Boolean(activeLine) &&
-          activeLine.role.toLowerCase() === role.toLowerCase();
-        if (isLearnerLine && !recorded.has(activeIndex) && buffers.has(activeIndex)) {
-          const buffer = buffers.get(activeIndex);
-          recorded.add(activeIndex);
-          // Hand the next recorder its own live stream before the page starts
-          // it (the page waits ~1s after the line becomes active).
-          const lineDestination = freshStream();
-          // Play only after its ring is actually running: speaking into a
-          // recorder that has not started yet produces a silent 0-score
-          // segment.
-          if (!await waitRolePlayRecording(root, 15000)) {
-            updateRunLog(`第 ${activeIndex + 1} 句录音未启动，跳过这一句`, "warn");
-            continue;
-          }
-          const source = context.createBufferSource();
-          source.buffer = buffer;
-          source.connect(lineDestination);
-          source.start();
-          updateRunLog(
-            `录制台词 ${activeIndex + 1}/${lines.length}：${activeLine.text.slice(0, 60)}`,
-            "info"
+    const text = doc.body?.innerText || "";
+    const cardElements = [...doc.querySelectorAll(".role-list .role")]
+      .filter((element) => visible(element) && (element.innerText || "").trim());
+    const roleCards = cardElements.map((element) =>
+      (element.innerText || "").trim().split(/\s+/)[0]
+    ).filter(Boolean);
+    const chosenMatch = /Choose a role\s*[：:]\s*([A-Za-z]+)/i.exec(text);
+    let role = chosenMatch ? chosenMatch[1] : "";
+    const roleReplyShown = () => Boolean(doc.querySelector(".role-reply"));
+    // 页面正文里可能残留上次选择的角色名（"Choose a role：Mark"），但 UI 仍停在
+    // 选角页；所以只要第二步没出现，就一定要重新点一次角色卡片。
+    if (!role || !roleReplyShown()) {
+      const pickCard = () => {
+        if (role) {
+          const match = cardElements.find((element) =>
+            (element.innerText || "").trim().split(/\s+/)[0]
+              .toLowerCase() === role.toLowerCase()
           );
-          await wait(buffer.duration * 1000 + 700);
-          // Prefer the page's own end-of-segment handling (it auto-stops on
-          // silence/recordTime).  Clicking the ring races with that auto-stop
-          // and can leave the next recorder locked in its "starting" state,
-          // which is what made every line after the first time out.
-          if (!await waitRolePlayAdvance(root, activeIndex, 9000)) {
-            const state = rolePlayRecorderState(root);
-            if (rolePlayActiveIndex(root) === activeIndex && state.started &&
-              (state.progress === null || state.progress < 0.98)) {
-              const ring = root.querySelector(".list-item-review.active .pause-circle-player");
-              if (ring) virtualClick(ring);
+          if (match) return match;
+        }
+        return cardElements.length ? cardElements[cardElements.length - 1] : null;
+      };
+      const freshCard = () => {
+        // React 重渲染会替换节点，每次点击前重新查询，避免点到已脱离文档的旧节点。
+        const list = [...doc.querySelectorAll(".role-list .role")].filter(visible);
+        if (role) {
+          const match = list.find((element) =>
+            (element.innerText || "").trim().split(/\s+/)[0]
+              .toLowerCase() === role.toLowerCase()
+          );
+          if (match) return match;
+        }
+        return list.length ? list[list.length - 1] : null;
+      };
+      const firstCard = freshCard() || pickCard();
+      if (firstCard) {
+        if (!role) {
+          role = (firstCard.innerText || "").trim().split(/\s+/)[0];
+        }
+        let step2 = false;
+        // 每次点击后给页面最多 4 秒反应；不要连续点击，二元切换可能把选中取消。
+        for (let round = 0; round < 4 && !step2; round += 1) {
+          const card = freshCard() || firstCard;
+          if (card) {
+            const target = card.querySelector("label") || card;
+            // 选中角色的是 .role 卡片本身的 onClick；label 只切换 radio 外观。
+            if (!reactClick(card) && !reactClick(target)) {
+              virtualClick(card);
             }
-            await waitRolePlayAdvance(root, activeIndex, 15000);
           }
+          for (let tick = 0; tick < 10; tick += 1) {
+            await wait(400);
+            if (doc.querySelector(".role-reply") ||
+              doc.querySelector(".role-reply .record-seat")) {
+              step2 = true;
+              break;
+            }
+          }
+        }
+        if (!step2) {
+          const replyNow = Boolean(doc.querySelector(".role-reply"));
+          throw new Error(
+            `角色选择后没有进入录音步骤（卡片 ${cardElements.length} 个，` +
+            `role-reply=${replyNow}，页面=${doc.querySelectorAll(".record-seat").length} 个录音控件）`
+          );
+        }
+        updateRunLog(`角色扮演：已选择 ${role}，进入录音步骤`, "info");
+        await wait(500);
+      }
+    }
+    if (!role) throw new Error("无法确定角色扮演角色。");
+    // 选完角色后页面会给出开始按钮（Start role-play / 开始）。
+    const startButton = [...doc.querySelectorAll("button, [role='button'], .ant-btn, div, span")]
+      .find((element) => {
+        if (!visible(element)) return false;
+        const label = (element.innerText || "").trim();
+        if (!/^(Start role-play|Start|开始|开始角色扮演)$/i.test(label)) return false;
+        return !element.querySelector("button, [role='button']");
+      });
+    if (startButton) {
+      startButton.click();
+      updateRunLog(`角色扮演：已选择 ${role} 并开始`, "info");
+      await wait(1800);
+    }
+
+    // 真实结构：.role-play-quiz > .list-item-review > .role-text-wrapper
+    //   .role（角色名） + .text（台词） + .score（该句评分）
+    // 直接按 DOM 解析，避免用 innerText 时把目录/面包屑也算进来。
+    const rows = [...doc.querySelectorAll(".role-play-quiz .list-item-review")]
+      .map((row) => {
+        const roleEl = row.querySelector(".role-text-wrapper .role");
+        const textEl = row.querySelector(".role-text-wrapper .text");
+        return {
+          row,
+          role: (roleEl?.innerText || "").trim().split(/\s+/)[0] || "",
+          text: (textEl?.innerText || "").trim().replace(/\s+/g, " ") || "",
+          score: row.querySelector(".score"),
+        };
+      })
+      .filter((item) => item.role && item.text);
+    let learnerLines = rows.filter(
+      (item) => item.role.toLowerCase() === role.toLowerCase()
+    );
+    if (!learnerLines.length) {
+      // 兼容旧版纯文本布局：按 "角色名 台词" 逐行解析。
+      const lines = text.split(/\n+/)
+        .map((item) => item.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      const scoreIndex = Math.max(0, lines.lastIndexOf("Score"));
+      let currentRole = "";
+      const dialogue = [];
+      for (let index = scoreIndex; index < lines.length; index += 1) {
+        const line = lines[index];
+        if (/^Score$/i.test(line)) continue;
+        const matched = roleNames.find((name) =>
+          line === name || line.toLowerCase().startsWith(name.toLowerCase() + " ")
+        );
+        if (matched) {
+          currentRole = matched;
+          const rest = line.slice(matched.length).trim();
+          if (rest) dialogue.push({ role: matched, text: rest });
           continue;
         }
-        if (recorded.size >= learnerLines.length && rolePlayRecordFinished(root)) break;
-        await wait(400);
+        if (currentRole && line) dialogue.push({ role: currentRole, text: line });
       }
-      if (!recorded.size) {
-        throw new Error("角色扮演录音没有开始。");
-      }
-    } finally {
-      try { await context.close(); } catch (_) {}
-      pageWindow.__ucaDubbingStream = null;
-    }
-    dismissRecordingError();
-    await wait(1200);
-
-    let scores = [];
-    const scoreDeadline = Date.now() + 30000;
-    while (Date.now() < scoreDeadline) {
-      scores = rolePlayScores(root, role);
-      if (scores.length && scores.every((value) => value !== null)) break;
-      await wait(800);
-    }
-    const measured = scores.filter((value) => value !== null);
-    const average = measured.length
-      ? measured.reduce((sum, value) => sum + value, 0) / measured.length
-      : 0;
-    updateRunLog(
-      `角色扮演得分：${scores.map((value) => value ?? "-").join(", ")}，` +
-      `平均 ${average.toFixed(1)}`,
-      average >= DUBBING_PASS_SCORE ? "success" : "warn",
-      true
-    );
-    if (!measured.length) {
-      updateRunLog("角色扮演没有返回评分，请手动检查录音后再提交", "warn");
-    }
-    if (recorded.size < learnerLines.length) {
-      // Do not walk the page to its "completed" state with missing lines; the
-      // student can still finish the item manually.
-      updateRunLog(
-        `角色扮演只录入 ${recorded.size}/${learnerLines.length} 句，未自动完成`,
-        "warn"
+      learnerLines = dialogue.filter((item) =>
+        item.role.toLowerCase() === role.toLowerCase()
       );
-      return "partial";
+    }
+    const findMic = () => [...doc.querySelectorAll(
+      ".role-reply .record-seat, .role-reply .button-record, " +
+      "img[alt='录音'], img[help='录音'], [class*='record']"
+    )].find((element) => {
+      if (!visible(element) || element.closest("#uca-panel, #freeocs-ucampus-panel")) {
+        return false;
+      }
+      const rect = element.getBoundingClientRect();
+      // 隐藏的 swiper 页里也有同样的按钮，只认真正显示在视口里的那个。
+      return rect.width > 5 && rect.height > 5 &&
+        rect.left >= 0 && rect.top >= 0 &&
+        rect.left < (window.innerWidth || 1200);
+    });
+    const micHost = findMic();
+    if (!micHost) throw new Error("未找到角色扮演麦克风按钮。");
+    // React 的点击处理挂在麦克风图标内部的 svg/path 上，点外层 div 不会触发录音。
+    const micTarget = () => {
+      const host = findMic() || micHost;
+      return host.querySelector("svg path, svg use, svg *") ||
+        host.querySelector("svg") || host;
+    };
+    updateRunLog(`角色扮演：${role}，共 ${learnerLines.length} 句`, "info");
+
+    const pageWindow = installDubbingMic();
+    const AudioContextClass = pageWindow.AudioContext || pageWindow.webkitAudioContext;
+    const context = new AudioContextClass();
+    await resumeAudioContext(context);
+    const speechText = learnerLines.map((line) => line.text).join(" ").trim();
+    // 页面在「选角色」阶段还没有真正的台词，解析很容易抓到面包屑/教程标题。
+    if (!speechText || /新标准大学英语|视听说教程|Directions:|Step\s*\d/i.test(speechText) ||
+      speechText.length < 3) {
+      throw new Error(
+        `没有解析到角色台词（拿到的是“${speechText.slice(0, 60)}”）；` +
+        "这个角色扮演页可能要先播放示范对话才显示你要读的句子"
+      );
+    }
+    updateRunLog(
+      `角色扮演：合成文本 ${speechText.length} 字符：${speechText.slice(0, 80)}`,
+      "info"
+    );
+    updateRunLog("角色扮演：正在合成语音（首次加载 TTS 模型可能较慢）…", "info");
+    const buffers = [];
+    for (const line of learnerLines) {
+      const blob = await request("/api/speech", {
+        text: line.text,
+        output_format: "mp3",
+      }, "blob");
+      buffers.push(await context.decodeAudioData(await blob.arrayBuffer()));
+    }
+    const destination = context.createMediaStreamDestination();
+    pageWindow.__ucaDubbingStream = destination.stream;
+
+    const findMicSvg = () => {
+      const seats = [...doc.querySelectorAll(".role-reply .record-seat")]
+        .filter((element) => visible(element));
+      const seat = seats[0];
+      return seat ? (seat.querySelector("svg") || seat) : null;
+    };
+    const clickMic = () => {
+      const target = findMicSvg();
+      if (!target) return false;
+      if (reactClick(target)) return true;
+      virtualClick(target);
+      return true;
+    };
+    if (!clickMic()) {
+      try { await context.close(); } catch (error) { /* ignore */ }
+      pageWindow.__ucaDubbingStream = null;
+      throw new Error("未找到角色扮演麦克风按钮。");
+    }
+    updateRunLog(`角色扮演：已点麦克风，共 ${buffers.length} 句待朗读`, "info");
+
+    const recorderRunning = () => {
+      const node = doc.querySelector(".ucomp-recorder");
+      if (!node) return false;
+      return !/\bdisabled\b/.test(String(node.className || ""));
+    };
+    const activeRow = () => {
+      for (const row of doc.querySelectorAll(".list-item-review")) {
+        if (/\bactive\b/i.test(String(row.className || ""))) return row;
+      }
+      return null;
+    };
+    const rowRole = (row) =>
+      (row?.querySelector(".role-text-wrapper .role")?.innerText || "").trim();
+
+    const classOf = (element) => element.getAttribute("class") || "";
+    // 录音真正开始的标志：页面插入 svg.pause-circle-player.active，
+    // 圆环用 stroke-dashoffset 倒数计时。
+    const recordingIndicator = () =>
+      doc.querySelector("svg.pause-circle-player.active, .pause-circle-player.active");
+    const findPauseControl = (row) => {
+      const indicator = recordingIndicator();
+      if (indicator) {
+        for (const element of [indicator, ...indicator.querySelectorAll("*")]) {
+          if (!visible(element)) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width < 3 && rect.height < 3) continue;
+          return element;
+        }
+        return indicator;
+      }
+      const scopes = [];
+      if (row) scopes.push(row);
+      const box = doc.querySelector(".role-reply .control-box");
+      if (box) scopes.push(box);
+      for (const scope of scopes) {
+        for (const element of scope.querySelectorAll("*")) {
+          if (!visible(element)) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width < 4 || rect.height < 4) continue;
+          const label = [
+            element.getAttribute("title") || "",
+            element.getAttribute("aria-label") || "",
+            element.getAttribute("alt") || "",
+            classOf(element),
+          ].join(" ");
+          if (/pause|暂停/i.test(label)) return element;
+        }
+      }
+      return null;
+    };
+
+    // 每句一条音轨，预先在已运行的上下文里建好；垫片按顺序分配。
+    const lineDests = learnerLines.map(() => {
+      try {
+        return context.createMediaStreamDestination();
+      } catch (error) {
+        return null;
+      }
+    });
+    try { pageWindow.__ucaVirtualPool = [...lineDests]; } catch (error) { /* ignore */ }
+
+    const playLine = (buffer, index) => {
+      try {
+        const sink = lineDests[index] || lineDests[lineDests.length - 1] || destination;
+        const node = context.createBufferSource();
+        node.buffer = buffer;
+        try { node.connect(sink); } catch (error) { /* ignore */ }
+        // 同时从扬声器放出来：如果页面没使用注入的流（而是真实麦克风），
+        // 声音也能被麦克风采到。
+        try { node.connect(context.destination); } catch (error) { /* ignore */ }
+        node.start();
+        return true;
+      } catch (error) {
+        return false;
+      }
+    };
+
+    // 实测协议：点麦克风 → 页面顺序播放对话；播到你的角色时 .ucomp-recorder
+    // 变成启用、当前行带 active，此时立刻播该句预合成音频，再点一次麦克风结束本句。
+    let nextIndex = 0;
+    let stopping = false;
+    let timeoutRetries = 0;
+    let lastPlayedRowIndex = -1;
+    const deadline = Date.now() + 300000;
+    while (nextIndex < buffers.length && Date.now() < deadline && automationRunning) {
+      if (dismissRecordTimeout()) {
+        updateRunLog("角色扮演：出现“启动录音超时”提示，已关闭并重试", "warn");
+        await wait(600);
+        clickMic();
+        await wait(1500);
+        continue;
+      }
+      if (forceClearTimeoutModal()) {
+        updateRunLog("角色扮演：超时弹窗关不掉，已强制移除遮罩", "warn");
+        await wait(600);
+        clickMic();
+        await wait(1500);
+        continue;
+      }
+      const dialogTexts = [String(globalThis.__freeocs_ucampus_last_dialog || "")];
+      for (const doc of pageDocuments()) {
+        try {
+          const value = doc.defaultView?.__freeocsLastDialog;
+          if (value) dialogTexts.push(String(value));
+        } catch (error) {
+          // 跨域 iframe 读不到就跳过。
+        }
+      }
+      if (dialogTexts.some((item) => /启动录音超时|录音超时|请检查麦克风/.test(item))) {
+        globalThis.__freeocs_ucampus_last_dialog = "";
+        for (const doc of pageDocuments()) {
+          try {
+            if (doc.defaultView) doc.defaultView.__freeocsLastDialog = "";
+          } catch (error) {
+            // Ignore.
+          }
+        }
+        timeoutRetries += 1;
+        if (timeoutRetries > 2) {
+          throw new Error("角色扮演连续出现“启动录音超时”，已停止以免反复点击");
+        }
+        updateRunLog(
+          `角色扮演：弹出“启动录音超时”，关闭后重试（第 ${timeoutRetries} 次）`,
+          "warn"
+        );
+        await wait(800);
+        clickMic();
+        await wait(1500);
+        continue;
+      }
+      const row = activeRow();
+      const isMine = row && rowRole(row).toLowerCase() === role.toLowerCase();
+      const indicator = recordingIndicator();
+      // 录音真正开始的标志：录音环 circle-progress 的 stroke-dashoffset
+      // 开始递减（计时在走）。麦克风请求可能发生在会话初始化阶段，不可靠。
+      const ringProgress = (() => {
+        const circle = indicator?.querySelector("circle.circle-progress");
+        if (!circle) return null;
+        const dash = Number.parseFloat(String(circle.style.strokeDasharray || "0"));
+        const offset = Number.parseFloat(String(circle.style.strokeDashoffset || "0"));
+        if (!(dash > 0) || !Number.isFinite(offset)) return null;
+        return (dash - offset) / dash;
+      })();
+      const recordingStarted = ringProgress !== null && ringProgress > 0.01;
+      const rowIndex = row
+        ? [...doc.querySelectorAll(".list-item-review")].indexOf(row)
+        : -1;
+      if (isMine && recordingStarted && !stopping && rowIndex !== lastPlayedRowIndex) {
+        // 录音刚建立时先稳一下，确认确实在录这一句再出声，避免抢在录音之前。
+        // 录音计时已在走；再等提示音放完再出声。
+        updateRunLog(
+          `角色扮演：录音计时已开始（进度 ${Math.round((ringProgress || 0) * 100)}%）`,
+          "info"
+        );
+        await wait(1500);
+        const stillMine = activeRow() &&
+          rowRole(activeRow()).toLowerCase() === role.toLowerCase();
+        if (!stillMine || !recordingIndicator()) {
+          await wait(300);
+          continue;
+        }
+        playLine(buffers[nextIndex], nextIndex);
+        updateRunLog(
+          `角色扮演：播放第 ${nextIndex + 1}/${buffers.length} 句`,
+          "info"
+        );
+        stopping = true;
+        await wait(buffers[nextIndex].duration * 1000 + 250);
+        // 录完不会自动结束：点句子旁边出现的暂停标志（svg.pause-circle-player）。
+        const indicator = recordingIndicator();
+        const ended = indicator ? nativeClick(indicator) : false;
+        // 实测暂停点击有时不生效（录音环还在转），多点几次直到录音环消失。
+        let pauseRetries = 0;
+        for (let retry = 0; retry < 5 && automationRunning; retry += 1) {
+          await wait(1500);
+          const still = recordingIndicator();
+          if (!still) break;
+          const rowNow = activeRow();
+          if (rowNow && rowRole(rowNow).toLowerCase() !== role.toLowerCase()) break;
+          pauseRetries += 1;
+          nativeClick(still);
+        }
+        if (pauseRetries) {
+          updateRunLog(`角色扮演：暂停按钮重试 ${pauseRetries} 次`, "warn");
+        }
+        updateRunLog(
+          ended ? "角色扮演：点击暂停结束本句" : "角色扮演：没找到暂停按钮",
+          ended ? "info" : "warn"
+        );
+        // 等这一句的录音环消失，页面进入下一句。
+        const waitUntil = Date.now() + 12000;
+        while (Date.now() < waitUntil && automationRunning) {
+          const current = activeRow();
+          const stillMine = current &&
+            rowRole(current).toLowerCase() === role.toLowerCase();
+          if (!stillMine && !recordingIndicator()) break;
+          await wait(400);
+        }
+        lastPlayedRowIndex = rowIndex;
+        nextIndex += 1;
+        stopping = false;
+        await wait(500);
+        continue;
+      }
+      await wait(200);
+    }
+    await wait(3000);
+    updateRunLog(
+      `角色扮演：音频上下文 ${context.state}，页面请求麦克风 ` +
+      `${pageWindow.__ucaMicCalls || 0} 次，MediaRecorder ` +
+      `${pageWindow.__ucaRecorderCalls || 0} 次`,
+      "info"
+    );
+    try { await context.close(); } catch (error) { /* ignore */ }
+    pageWindow.__ucaDubbingStream = null;
+    pageWindow.__ucaMicCalls = 0;
+
+    const readScores = () => {
+      const rowScores = [...doc.querySelectorAll(".role-play-quiz .list-item-review .score")]
+        .filter((element) => !/\bhide\b/.test(String(element.className || "")))
+        .map((element) => Number((element.innerText || "").trim()))
+        .filter((value) => Number.isFinite(value) && value > 0 && value <= 100);
+      if (rowScores.length) return rowScores;
+      return readLooseScores();
+    };
+    const readLooseScores = () => [...doc.querySelectorAll("*")]
+      .filter((element) => {
+        const value = (element.innerText || "").trim();
+        return /^\d{1,3}$/.test(value) && !element.querySelector("*") &&
+          element.getBoundingClientRect().left < 110 &&
+          element.getBoundingClientRect().width > 0;
+      })
+      .map((element) => Number(element.innerText.trim()))
+      .filter((value) => value <= 100);
+    let scores = readScores();
+    for (let attempt = 0; attempt < 8 && !scores.length; attempt += 1) {
+      await wait(1000);
+      scores = readScores();
+    }
+    if (!scores.length) {
+      updateRunLog(`角色扮演：8 秒内没有读到评分（页面文本：${(doc.body?.innerText || "").replace(/\s+/g, " ").slice(0, 120)}）`, "warn");
+    }
+    const average = scores.length
+      ? scores.reduce((sum, value) => sum + value, 0) / scores.length
+      : 0;
+    updateRunLog(`角色扮演得分：${scores.join(", ")}，平均 ${average.toFixed(1)}`,
+      average >= 75 ? "success" : "error", true);
+    if (average < 75) {
+      throw new Error(`角色扮演平均分 ${average.toFixed(1)}，低于 75，未提交。`);
     }
     await clickPageAction();
-    return "done";
   }
-
   async function waitForUploadResult(doc, timeoutMs = 30000) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
@@ -4658,7 +4923,6 @@
     }
     return !/上传失败|文件上传失败|上传出错/.test(doc.body?.innerText || "");
   }
-
   function collectFallbackElements() {
     const result = [];
     let index = 0;
@@ -4713,7 +4977,6 @@
     }
     return result;
   }
-
   function findFallbackElement(index) {
     const value = String(index);
     for (const doc of pageDocuments()) {
@@ -4722,11 +4985,9 @@
     }
     return null;
   }
-
   function isUnsafeActionLabel(text) {
     return /提交|交卷|发布|评分提交|确定提交|保存并提交/.test(String(text || ""));
   }
-
   async function runWebFallback(question, reason, options = {}) {
     const elements = collectFallbackElements();
     const interactive = elements.some((item) =>
@@ -4815,7 +5076,6 @@
     updateRunLog("兼容性报告生成失败", "error");
     return false;
   }
-
   async function answerDragPage() {
     const question = currentQuestion() || (document.body?.innerText || "").slice(0, 1800).trim();
     const context = pageContextForModel().slice(0, 10000);
@@ -4882,7 +5142,6 @@
       return false;
     }
   }
-
   async function answerChoiceBatch(controls, audioTranscript = "") {
     const groups = controls.groups || (controls.group ? [controls.group] : []);
     if (groups.length <= 1) return false;
@@ -4921,7 +5180,6 @@
     await clickPageAction();
     return true;
   }
-
   async function answerDropdownBatch(controls, audioTranscript = "") {
     const dropdowns = controls.dropdowns || [];
     if (dropdowns.length <= 1) return false;
@@ -4974,16 +5232,13 @@
     await clickPageAction();
     return true;
   }
-
   function isPublishFrame() {
     if (/ipub\.unipus\.cn$/i.test(location.hostname)) return true;
     return Boolean(document.querySelector(
       "[data-ipublish-question-group-type], [data-ipublish-event-type='question-submit']"
     ));
   }
-
   const publishFilledGroups = new Set();
-
   function dismissPublishRules() {
     for (const dialog of document.querySelectorAll(
       ".ipublish-modal, [role='dialog'], [class*='modal'], [class*='dialog']"
@@ -5001,7 +5256,6 @@
     }
     return false;
   }
-
   function publishGroupKey(group, kind) {
     const ids = [...group.querySelectorAll("[data-question-id]")]
       .map((node) => node.getAttribute("data-question-id") || "")
@@ -5009,7 +5263,6 @@
       .join(",");
     return `${kind}|${ids}|${(group.innerText || "").replace(/\s+/g, " ").slice(0, 80)}`;
   }
-
   function publishGroupText(group) {
     const clone = group.cloneNode(true);
     let index = 0;
@@ -5021,7 +5274,6 @@
     }
     return (clone.innerText || "").trim().slice(0, 6000);
   }
-
   function publishOptionRows(node, trueFalse) {
     if (trueFalse) {
       const rows = [...node.querySelectorAll("div[class*='answer_option'], [class*='answer_option']")]
@@ -5031,7 +5283,6 @@
     return [...node.querySelectorAll("[class*='strongItem']")]
       .filter((element) => visible(element));
   }
-
   async function answerPublishChoices(group, { multi = false, trueFalse = false } = {}) {
     const nodes = [...group.querySelectorAll("[data-question-id]")];
     const targets = nodes.length ? nodes : [group];
@@ -5070,7 +5321,6 @@
     }
     return all;
   }
-
   async function answerPublishFill(group) {
     const inputs = [...group.querySelectorAll(
       "span[data-dig-empty-id] input, input[class*='answer_answerInput']"
@@ -5099,7 +5349,6 @@
     await wait(400);
     return true;
   }
-
   function publishLinkNodes(group) {
     return [...group.querySelectorAll(".react-flow__node")].map((node, index) => {
       const handle = node.querySelector(".react-flow__handle");
@@ -5111,13 +5360,11 @@
       };
     });
   }
-
   function publishLinkLabel(text) {
     return String(text || "")
       .replace(/^\s*(?:\d+|[A-Z])\s*[.、:：)]\s*/i, "")
       .trim();
   }
-
   function dragPublishLink(group, sourceId, targetId) {
     const nodeOf = (id) => group.querySelector(`.react-flow__node[data-id="${id}"]`);
     const sourceNode = nodeOf(sourceId);
@@ -5153,7 +5400,6 @@
     fire(targetHandle, "mouseup", to, 0);
     return true;
   }
-
   async function answerPublishLink(group) {
     if (!window.__freeocsLinkStub) {
       window.__freeocsLinkStub = true;
@@ -5209,11 +5455,9 @@
     const after = group.querySelectorAll(".react-flow__edge").length;
     return after > before && after >= prompts.length;
   }
-
   function publishSortRows(group) {
     return [...group.querySelectorAll("[data-optionid][data-index]")];
   }
-
   function publishSortDrag(row, targetRow) {
     return new Promise((resolve) => {
       const handle = row.querySelector("[class*='q-drag_dragBox']") || row;
@@ -5244,7 +5488,6 @@
       }, 150);
     });
   }
-
   async function answerPublishSort(group) {
     const rows = publishSortRows(group);
     if (rows.length < 2) return false;
@@ -5279,7 +5522,6 @@
     const finalOrder = publishSortRows(group).map((row) => row.getAttribute("data-optionid"));
     return finalOrder.join("|") === expected.join("|");
   }
-
   function publishRecordText(node) {
     const explicit = node.querySelector(
       "[class*='word-text'], [class*='sentence'] .component-htmlview, " +
@@ -5296,14 +5538,12 @@
     }
     return text.slice(0, 300);
   }
-
   function publishRecordButton(node) {
     return [...node.querySelectorAll(
       "[class*='i-record_record-wave-wrapper'], [class*='record-wave'], " +
       "[class*='result_re-record-wrapper'], [class*='re-record-wrapper']"
     )].find(visible) || null;
   }
-
   async function recordPublishItem(node, text) {
     const blob = await request("/api/speech", { text }, "blob");
     const pageWindow = installDubbingMic();
@@ -5342,7 +5582,6 @@
     await context.close();
     pageWindow.__ucaDubbingStream = null;
   }
-
   async function answerPublishRecords(group) {
     const nodes = [...group.querySelectorAll("[data-question-id]")];
     const targets = nodes.length ? nodes : [group];
@@ -5377,7 +5616,6 @@
     }
     return all;
   }
-
   async function answerPublishText(group) {
     const nodes = [...group.querySelectorAll("[data-question-id]")];
     const targets = nodes.length ? nodes : [group];
@@ -5406,13 +5644,11 @@
     }
     return all;
   }
-
   function publishDropdownTriggers(node) {
     return [...node.querySelectorAll(
       "[class*='selectTrigger'], [class*='digEmptySelectView'], [role='combobox']"
     )].filter((element) => visible(element));
   }
-
   async function publishDropdownOptions(trigger) {
     trigger.scrollIntoView({ block: "center" });
     trigger.click();
@@ -5423,7 +5659,6 @@
       "[class*='optionItem'], [role='option']"
     )].filter((element) => visible(element));
   }
-
   async function answerPublishDropdown(group) {
     const nodes = [...group.querySelectorAll("[data-question-id]")];
     const targets = nodes.length ? nodes : [group];
@@ -5477,7 +5712,6 @@
     }
     return all;
   }
-
   async function processPublishGroups() {
     if (dismissPublishRules()) await wait(400);
     const groups = [...document.querySelectorAll("[data-ipublish-question-group-type]")];
@@ -5545,7 +5779,6 @@
     await waitingForManual("发布页题组已回填，请人工核对并提交", false);
     return false;
   }
-
   function coverageSnapshot() {
     let controls = { type: "unsupported", reason: "" };
     let question = "";
@@ -5589,7 +5822,6 @@
       client_id: CLIENT_ID,
     };
   }
-
   function sendCoverage(event, base) {
     try {
       const payload = { ...(base || coverageSnapshot()), ...event };
@@ -5615,7 +5847,6 @@
       // Coverage must never break the automation loop.
     }
   }
-
   function coverageKey() {
     try {
       return currentStepKey();
@@ -5623,7 +5854,6 @@
       return location.href;
     }
   }
-
   function beginCoveragePage(key) {
     const seq = ++coverageSeq;
     const visit = (coverageVisits.get(key) || 0) + 1;
@@ -5648,7 +5878,6 @@
     }, snapshot);
     return coverageActive;
   }
-
   function finishCoveragePage(record, outcome, error) {
     if (!record) return;
     if (coverageActive === record) coverageActive = null;
@@ -5678,7 +5907,6 @@
       error: error ? String(error.message || error) : "",
     }, record.snapshot);
   }
-
   function coverageObserve() {
     const key = coverageKey();
     const now = Date.now();
@@ -5694,7 +5922,6 @@
       step_key: key,
     });
   }
-
   function alreadySubmittedPage() {
     // The submitted review bar lives in the page footer.  Query it directly:
     // innerText aggregation can lag behind the SPA render.
@@ -5705,9 +5932,7 @@
     return /提交时间\s*[:：]/.test(text) &&
       /提交平均分|作答详情|已提交|重新作答/.test(text);
   }
-
   async function processQuestionInner() {
-    matchingDragged = false;
     // Consume the navigation flag up front.  The early returns below (already
     // submitted / publish / auth) used to leave it set, so runAutomation kept
     // hitting "continue" without ever choosing the next target and looked
@@ -5781,7 +6006,7 @@
     const initialVideo = videoForAutomation().video;
     const initialVideoWithQuestions = Boolean(
       initialVideo && initialQuestion &&
-      VIDEO_ANSWERABLE_TYPES.includes(initialControls.type)
+      ["choice", "dropdown", "blank", "blanks", "oral"].includes(initialControls.type)
     );
     const initialAnswerable =
       Boolean(initialQuestion && looksLikeQuestion(initialQuestion)) ||
@@ -5823,8 +6048,7 @@
     const earlyControls = answerControls();
     // Role-play pages have no question text, but clicking a page action would
     // skip the role selection and leave the task unanswered.
-    const earlyRolePlay = earlyControls.type === "roleplay" ||
-      earlyControls.type === "roleplay-setup";
+    const earlyRolePlay = earlyControls.type === "roleplay";
     if (!currentQuestion() && !looksLikeFillPage() && !earlyRolePlay &&
       earlyControls.type !== "dubbing" && pageActionButton()) {
       await clickPageAction();
@@ -5851,23 +6075,13 @@
     }
     const previewControls = answerControls();
     updateRunLog(`当前题型：${previewControls.type}`, "info");
-    if (previewControls.type === "roleplay" || previewControls.type === "roleplay-setup") {
+    if (previewControls.type === "roleplay") {
       if (!moduleSettings.autoRecordSpeaking) {
         await waitingForManual("角色扮演需要录音/评分，已在提交前停止；请手动完成");
         return false;
       }
       try {
-        const result = await answerRoleplay(previewControls);
-        if (result === "empty") {
-          // Page-side data problem: leave it for the student instead of
-          // stopping the whole run or hammering the same broken slide.
-          setStatus("角色扮演页没有对话内容，已跳过");
-          return { type: "content" };
-        }
-        if (result === "partial") {
-          await waitingForManual("角色扮演录音不完整，请手动补录后提交");
-          return false;
-        }
+        await answerRoleplay(previewControls);
         updateRunLog("角色扮演已完成，停在提交前", "success", true);
         return { type: "question" };
       } catch (error) {
@@ -5892,9 +6106,20 @@
     }
     const detectedVideo = videoForAutomation();
     const previewQuestion = currentQuestion();
+    // A video page may carry any question type below the player.  Only the
+    // content-based types need the video transcript; matching/sorting and the
+    // self-check style pages can be answered from the page itself.
+    // 排序/匹配题经常要求"根据视频内容把句子配给说话人"，同样需要转写；
+    // 之前只给选择/填空类转写，匹配题只能凭页面零散信息作答。
+    const videoNeedsTranscript = ["choice", "multi-choice", "vocabulary", "dropdown",
+      "blank", "blanks", "essays", "oral", "matching", "matching-letters",
+      "paragraph", "banked"].includes(previewControls.type);
+    const videoAnswerable = !["unsupported", "video", "content"].includes(
+      previewControls.type
+    );
     const videoWithQuestions = Boolean(
-      detectedVideo.video && previewQuestion &&
-      VIDEO_ANSWERABLE_TYPES.includes(previewControls.type)
+      detectedVideo.video && videoAnswerable &&
+      (videoNeedsTranscript ? Boolean(previewQuestion) : true)
     );
     if (detectedVideo.error && !videoWithQuestions) {
       if (unsupportedVideoSignal()) {
@@ -5946,7 +6171,7 @@
     }
 
     let videoTranscript = "";
-    if (videoWithQuestions) {      const videoKey = detectedVideo.video.currentSrc ||
+    if (videoWithQuestions && videoNeedsTranscript) {      const videoKey = detectedVideo.video.currentSrc ||
         detectedVideo.video.src || location.href;
       videoTranscript = VIDEO_TRANSCRIPT_CACHE.get(videoKey) || "";
       if (videoTranscript) {
@@ -5972,7 +6197,7 @@
         }
       }
     }
-    if (videoWithQuestions && !videoTranscript) {
+    if (videoWithQuestions && videoNeedsTranscript && !videoTranscript) {
       await waitingForManual(
         "视频音轨未能转写，无法依据视频内容作答；请配置 ASR 或手动完成"
       );
@@ -6032,8 +6257,15 @@
       return { type: "content" };
     }
     const blankAudio = controls.type === "blanks" && audioList.length > 1;
-    const listeningPage = /Directions\s*[:：]?\s*听|听录音|听单词|听句子|选出你所听到|listen\s+(?:to|and)|what\s+(?:did|do)\s+you\s+hear/i.test(
-      document.body?.innerText || ""
+    // 题目内容常渲染在 micro-app 的 shadow DOM 里，document.body.innerText
+    // 读不到 Directions；按页遍历所有文档再判断听力/录音填空页。
+    const audioQuestion = ["dropdown", "choice", "multi-choice", "blank", "blanks"]
+      .includes(controls.type);
+    const audioPageText = audioQuestion
+      ? pageDocuments().map((doc) => doc.body?.innerText || "").join("\n").slice(0, 20000)
+      : "";
+    const listeningPage = /Directions\s*[:：]?\s*听|听录音|听单词|听句子|选出你所听到|根据(?:录音|听力)|listen\s+(?:to|and)|what\s+(?:did|do)\s+you\s+hear/i.test(
+      audioPageText
     );
     const audioLimit = (blankAudio || listeningPage) ? 30 : 3;
     if (!videoTranscript && audioList.length >= 1 && audioList.length <= audioLimit) {
@@ -6210,9 +6442,17 @@
               await handleUnsupportedVideo(error.message);
             }
           } else {
-            // Reading/content pages: give the SPA a moment to mount a "next"
-            // action before the caller looks for the next target.
-            await wait(3000);
+            // 空白/无题目页：SPA 常常要过很久才把题目挂出来，给足 20 秒；
+            // 一旦出现题目控件就提前结束等待。
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline && automationRunning) {
+              await wait(1000);
+              const detected = answerControls();
+              if (detected && !["unsupported", "content"].includes(detected.type)) {
+                break;
+              }
+              if (nextQuestionButton()) break;
+            }
           }
           return { type: "content" };
         }
@@ -6315,13 +6555,6 @@
       : controls.type === "matching" ? "匹配题" : "选择题";
     updateRunLog(`${questionType}已完成`, "success", true);
     const remaining = answerControls();
-    if (remaining.type === "dubbing") {
-      // "Complete the conversation, then record the lines": the blanks are
-      // filled now, but the item still needs its recordings before submitting.
-      updateRunLog("本页还有朗读题，先完成录音", "info");
-      const recorded = await answerDubbing(remaining);
-      return recorded ? { type: "question" } : false;
-    }
     const allDone = remaining.type === "unsupported" &&
       /已全部作答/.test(remaining.reason || "");
     if (allDone || currentQuestion() === question) {
@@ -6329,7 +6562,6 @@
     }
     return { type: "question" };
   }
-
   async function processQuestion() {
     const key = coverageKey();
     const record = beginCoveragePage(key);
@@ -6342,7 +6574,6 @@
       throw error;
     }
   }
-
   function isSubmitControl(element) {
     if (!element || element.closest("#uca-panel, #freeocs-ucampus-panel")) return false;
     if (element.matches?.(".submit-btn, [class*='submit-btn']") ||
@@ -6355,7 +6586,6 @@
     return ["提交", "交卷", "提交答案", "保存并提交", "确定提交", "发布", "评分提交"]
       .some((word) => label === word || label === `${word}答案`);
   }
-
   function discussionEditorText() {
     for (const doc of pageDocuments()) {
       const editor = doc.querySelector(
@@ -6368,12 +6598,10 @@
     }
     return "";
   }
-
   function discussionItemCount() {
     return pageDocuments().reduce((count, doc) =>
       count + doc.querySelectorAll("[class*='discussion-cloud-recordList-item']").length, 0);
   }
-
   function pageSignature() {
     const tabs = contentTabs().filter((tab) => tab.active)
       .map((tab) => tab.label).join("|");
@@ -6387,13 +6615,11 @@
       answerControls().type, hasSubmitAction(), discussionEditorText(),
       discussionItemCount()].join("|");
   }
-
   function clearSubmitHandoff(reason = "") {
     submitHandoff = null;
     store.set("submitHandoff", null);
     if (reason) updateRunLog(reason, "warn");
   }
-
   function armSubmitHandoff(label) {
     if (submitHandoff) return;
     submitHandoff = {
@@ -6409,7 +6635,6 @@
     setStatus("已检测到提交，等待页面切换…");
     void watchSubmitHandoff();
   }
-
   async function watchSubmitHandoff() {
     if (submitWatcherRunning) return;
     submitWatcherRunning = true;
@@ -6507,14 +6732,10 @@
       submitWatcherRunning = false;
     }
   }
-
   async function runAutomation() {
     if (automationRunning) return;
-    if (!store.loaded) await store.load();
     runState = loadRunState();
     automationRunning = true;
-    const myEpoch = runEpoch;
-    staleTargetLabels.clear();
     clearPanelAnswer();
     const visited = new Set();
     const visitCounts = new Map();
@@ -6525,7 +6746,7 @@
       automationIntro = "";
     }
     try {
-      while (automationRunning && runEpoch === myEpoch) {
+      while (automationRunning) {
         const stepKey = currentStepKey();
         const question = currentQuestion();
         const visits = (visitCounts.get(stepKey) || 0) + 1;
@@ -6540,12 +6761,10 @@
         visited.add(stepKey);
         const outcome = await processQuestion();
         if (!outcome) {
-          if (automationRunning && runEpoch === myEpoch) {
-            updateRunLog("遇到无法处理的题目，自动流程已停止", "error");
-          }
+          if (automationRunning) updateRunLog("遇到无法处理的题目，自动流程已停止", "error");
           break;
         }
-        if (!automationRunning || runEpoch !== myEpoch) break;
+        if (!automationRunning) break;
         if (pendingNavigation) {
           continue;
         }
@@ -6602,7 +6821,9 @@
         updateRunLog(
           `跳转到：${next.label} 坐标 (${Math.round(targetRect.left)},${Math.round(targetRect.top)})`
         );
-        next.element.click();
+        if (!reactClick(next.element)) {
+          if (!nativeClick(next.element)) next.element.click();
+        }
         let changed = false;
         if (next.sectionTab) {
           // Wait for the SPA to finish rendering before deciding the click did
@@ -6651,54 +6872,31 @@
               continue;
             }
           }
-          if (!staleTargetLabels.has(next.label) && staleTargetLabels.size < 6) {
-            // Content that merely looks like a tab (sentence chips on the
-            // Functions pages).  Skip it and keep looking for a real target.
-            staleTargetLabels.add(next.label);
-            updateRunLog(`“${next.label}”点击后没有跳转，跳过这个目标`, "warn");
-            setStatus(`“${next.label}”没有跳转，已跳过`);
-            continue;
-          }
           const message = `点击“${next.label}”后页面没有变化，自动流程已停止。`;
           await reportUnknown(currentQuestion(), message);
           updateRunLog(message, "error");
           break;
         }
       }
-      if (!automationRunning && !manualStop && runEpoch === myEpoch) {
-        updateRunLog("已手动停止自动学习");
-      }
+      if (!automationRunning && !manualStop) updateRunLog("已手动停止自动学习");
     } catch (error) {
-      if (runEpoch !== myEpoch) {
-        // A newer run already owns the state; this loop was superseded.
-      } else if (manualStop) {
-        setStatus("已停止");
-        updateRunLog("自动流程已停止", "info");
-      } else {
-        setStatus(`自动答题已停止：${error.message}`, true);
-        updateRunLog(`发生错误：${error.message}`, "error");
-      }
+      setStatus(`自动答题已停止：${error.message}`, true);
+      updateRunLog(`发生错误：${error.message}`, "error");
     } finally {
-      if (runEpoch === myEpoch) {
-        automationRunning = false;
-        if (!manualStop && !currentStatus.includes("失败") && !currentStatus.includes("发生错误")) {
-          setStatus(`自动学习结束，本次完成 ${runState.completed} 道题。`);
-        }
-        if (!manualStop) {
-          try {
-            await request("/api/module/ucampus/finish", {
-              reason: currentStatus,
-              run_id: currentRunId,
-            });
-          } catch (_) {
-            // The page may be navigating; the Python module will time out the lease.
-          }
-        }
-        manualStop = false;
+      automationRunning = false;
+      if (!manualStop && !currentStatus.includes("失败") && !currentStatus.includes("发生错误")) {
+        setStatus(`自动学习结束，本次完成 ${runState.completed} 道题。`);
       }
+      if (!manualStop) {
+        try {
+          await request("/api/module/ucampus/finish", { reason: currentStatus });
+        } catch (_) {
+          // The page may be navigating; the Python module will time out the lease.
+        }
+      }
+      manualStop = false;
     }
   }
-
   function attachAudio() {
     const input = pageDocuments().flatMap((doc) =>
       [...doc.querySelectorAll("input[type='file']")]
@@ -6718,7 +6916,6 @@
     input.dispatchEvent(new Event("change", { bubbles: true }));
     setStatus("音频已放入上传控件；请检查页面预览并自行提交。");
   }
-
   async function clickReAnswerIfPresent() {
     for (const doc of pageDocuments()) {
       const target = [...doc.querySelectorAll("button, a, [role='button'], span, div")]
@@ -6733,7 +6930,6 @@
     }
     return false;
   }
-
   async function manualAnswerPage(button) {
     if (manualAnswerRunning) return;
     if (automationRunning) {
@@ -6812,7 +7008,6 @@
       if (button) button.disabled = false;
     }
   }
-
   /**
    * Stop every automation loop in this document right now: flag the loops,
    * abort in-flight model/ASR/TTS requests, pause the media the run started
@@ -6839,25 +7034,35 @@
       });
     }
   }
-
   async function handleControllerCommand(command) {
     if (command.action === "start") {
       if (automationRunning) return;
+      // 用户手动停止后，页面跳转/轮询触发的自动启动必须被忽略，否则一换页
+      // 就会自己跑起来；只有面板里的“开始”会写入 explicitStartAt。
+      const stopAt = Number(gmGet("manualStopAt", 0) || 0);
+      const explicitAt = Number(gmGet("explicitStartAt", 0) || 0);
+      if (stopAt && Date.now() - stopAt < 300000 &&
+        Date.now() - explicitAt > 15000) {
+        updateRunLog("已手动停止，忽略本页的自动启动", "info");
+        setStatus("已手动停止（点“开始”可重新启动）");
+        return;
+      }
       clearSubmitHandoff();
       manualStop = false;
       runHalted = false;
-      stopAckSent = false;
-      runEpoch += 1;
-      if (command.run_id) currentRunId = String(command.run_id);
       showAiButton(true);
       runState = { completed: 0, entries: [] };
-      store.set("runState", runState);
+      gmSet(RUN_STATE_KEY, runState);
       if (isCourseDetailPage()) await startFromCourseDetail();
       else await runAutomation();
       return;
     }
     if (command.action === "stop") {
-      stopAutomation("控制台已请求停止");
+      clearSubmitHandoff();
+      automationRunning = false;
+      gmSet("manualStopAt", Date.now());
+      setStatus("控制台已请求停止。");
+      updateRunLog("收到控制台停止指令");
       return;
     }
     if (command.action === "read") {
@@ -6883,11 +7088,9 @@
       attachAudio();
     }
   }
-
   let controlPanelCollapsed = false;
   let controlPanelDrag = null;
   let controlPanelResizeBound = false;
-
   function renderPanelAnswer() {
     if (window.top !== window.self) return;
     const host = document.getElementById("freeocs-ucampus-panel");
@@ -6900,10 +7103,8 @@
     label.textContent = panelAnswerLabel || "排序答案";
     body.textContent = panelAnswer || "";
   }
-
   let lastUnsupported = null;
   let aiReportRunning = false;
-
   function showAiButton(show, question = "", reason = "") {
     const host = document.getElementById("freeocs-ucampus-panel");
     if (!host) return;
@@ -6917,7 +7118,6 @@
     button.disabled = aiReportRunning;
     button.textContent = aiReportRunning ? "正在生成报告…" : "生成兼容性报告";
   }
-
   function setPanelAnswer(text, label = "排序答案") {
     panelAnswer = String(text || "").trim();
     panelAnswerLabel = label;
@@ -6932,14 +7132,12 @@
       }
     }
   }
-
   function clearPanelAnswer() {
     panelAnswer = "";
     panelAnswerLabel = "";
     panelAnswerUrl = "";
     renderPanelAnswer();
   }
-
   async function runAiDirect(button) {
     if (aiReportRunning) return;
     const info = (lastUnsupported && lastUnsupported.url === location.href)
@@ -6969,7 +7167,6 @@
       showAiButton(true, info.question, info.reason);
     }
   }
-
   function clampControlPanelPosition(host, left, top) {
     const width = host.offsetWidth || 292;
     const height = host.offsetHeight || 220;
@@ -6980,7 +7177,6 @@
       top: Math.min(Math.max(8, top), maxTop),
     };
   }
-
   function positionControlPanel(host, left, top) {
     const next = clampControlPanelPosition(host, left, top);
     host.style.left = `${Math.round(next.left)}px`;
@@ -6989,7 +7185,6 @@
     host.style.bottom = "auto";
     return next;
   }
-
   function saveControlPanelPosition(host) {
     const rect = host.getBoundingClientRect();
     store.set("panelPosition", {
@@ -6997,7 +7192,6 @@
       top: Math.round(rect.top),
     });
   }
-
   function resetControlPanelPosition(host) {
     store.set("panelPosition", null);
     host.style.left = "";
@@ -7005,7 +7199,6 @@
     host.style.right = "";
     host.style.bottom = "";
   }
-
   function createControlPanel() {
     try {
       if (window.top !== window.self) return null;
@@ -7209,14 +7402,14 @@
       return null;
     }
   }
-
   async function panelCommand(action, button) {
+    if (action === "start") gmSet("explicitStartAt", Date.now());
+    if (action === "stop") gmSet("manualStopAt", Date.now());
     button.disabled = true;
     const original = button.textContent;
     button.textContent = action === "start" ? "启动中…" : "停止中…";
     try {
       const status = await request(`/api/module/ucampus/${action}`, {});
-      if (action === "stop") stopAutomation("已停止");
       updateControlPanel({
         active: Boolean(status?.extra?.active ?? status?.active),
         lease: true,
@@ -7230,7 +7423,6 @@
       button.textContent = original;
     }
   }
-
   function updateControlPanel(response) {
     if (window.top !== window.self) return;
     const host = document.getElementById("freeocs-ucampus-panel");
@@ -7268,7 +7460,6 @@
     }
     if (stop) stop.disabled = !active;
   }
-
   function isVoicePracticePage() {
     for (const doc of pageDocuments()) {
       const text = (doc.body?.innerText || "").slice(0, 5000);
@@ -7283,7 +7474,6 @@
     }
     return false;
   }
-
   function hasQuizShell() {
     const selectors = [
       ".scoop-select-wrapper",
@@ -7301,7 +7491,6 @@
     }
     return false;
   }
-
   function hasQuestionInteractives() {
     for (const doc of pageDocuments()) {
       const nodes = [...doc.querySelectorAll(
@@ -7317,7 +7506,6 @@
     }
     return false;
   }
-
   function isQuizSummaryPage() {
     for (const doc of pageDocuments()) {
       const text = (doc.body?.innerText || "").slice(0, 8000);
@@ -7331,7 +7519,6 @@
     }
     return false;
   }
-
   function isContentOnlyPage() {
     if (isCourseDetailPage()) return false;
     const controls = answerControls();
@@ -7361,7 +7548,6 @@
       hasVideoPlayerContainer()
     );
   }
-
   function hasContentForAutomation() {
     if (isAuthPage()) return false;
     if (isCourseDetailPage()) return courseTasks().length > 0;
@@ -7375,9 +7561,7 @@
     if (contentTabs().length > 0) return true;
     return false;
   }
-
   let resumeScheduled = false;
-
   async function pollController() {
     if (controllerPolling) return;
     controllerPolling = true;
@@ -7458,7 +7642,6 @@
       controllerPolling = false;
     }
   }
-
   function installSubmitWatcher() {
     if (window.top !== window.self) return;
     const onPress = (event) => {
@@ -7472,7 +7655,6 @@
     document.addEventListener("pointerdown", onPress, true);
     document.addEventListener("click", onPress, true);
   }
-
   function restoreSubmitHandoff() {
     if (window.top !== window.self) return;
     const saved = store.get("submitHandoff", null);

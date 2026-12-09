@@ -16,28 +16,28 @@
   if (window.top !== window) return;
 
   const AGENT_VERSION = '0.1.14';
-
   const CFG = {
     playVideo: true,
-  skipVideo: false,
-  skipAnswer: false,
+    skipVideo: false,
+    skipAnswer: false,
     muteVideo: true,
     keepMouseActive: true,
     playbackRate: 1,
+    videoOnly: false,
+    autoViewDocument: true,
     keepPlaybackRate: true,
     autoNextChapter: true,
     autoSubmit: false,
     ocrQuestions: true,
-  questionLog: false,
+    questionLog: false,
     allowShortAnswer: true,
     maxQuestions: 100,
-  maxQuestionsPerBatch: 6,
+    maxQuestionsPerBatch: 6,
     answerTimeoutMs: 180000,
     clickIntervalMs: 1200,
     clickJitterMs: 400,
     maxTasksPerRun: 80,
   };
-
   const S = {
     running: false,
     busy: false,
@@ -57,11 +57,9 @@
     stopAcked: false,
     pollFailures: 0,
   };
-
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const now = () => Date.now();
   const activeRequests = new Set();
-
   function abortActiveRequests() {
     for (const controller of activeRequests) {
       try {
@@ -78,7 +76,6 @@
       .replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
-
   // 学习通用 font-cxsecret 字体做文字反爬：DOM 里是生僻替换字，字体渲染后
   // 才是真实汉字。这里内置常见字形的反解表；遇到未知替换字会原样保留。
   const SECRET_MAP = {
@@ -102,16 +99,13 @@
     '\u8FE1': '多',
   };
   const SECRET_RE = new RegExp(`[${Object.keys(SECRET_MAP).join('')}]`, 'g');
-
   function decodeSecret(value) {
     return String(value ?? '').replace(SECRET_RE, (character) => SECRET_MAP[character] || character);
   }
-
   const escapeHtml = (value) =>
     String(value ?? '').replace(/[&<>]/g, (character) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[character]
     ));
-
   function moduleRequest(method, body = {}) {
     const controller = new AbortController();
     activeRequests.add(controller);
@@ -123,12 +117,10 @@
       activeRequests.delete(controller);
     });
   }
-
   /* ------------------------------------------------------------------ */
   /* 悬浮状态窗                                                         */
   /* ------------------------------------------------------------------ */
   const PANEL_ID = 'cx-auto-panel-host';
-
   const PANEL_CSS = `
     .panel{width:250px;background:rgba(13,23,38,.95);color:#e3edf8;border:1px solid #2b3f5a;
       border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,.38);font:12px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
@@ -155,14 +147,11 @@
     .logs div.err{color:#ff9b9b}
     .collapsed .body{display:none}
   `;
-
   let panel = null;
   let panelDrag = null;
-
   function setText(el, value) {
     if (el && el.textContent !== String(value ?? '')) el.textContent = String(value ?? '');
   }
-
   function ensurePanel() {
     if (panel) return panel;
     if (!document.documentElement) return null;
@@ -234,7 +223,6 @@
     document.documentElement.appendChild(host);
     return panel;
   }
-
   const MODE_LABELS = {
     course: '课程目录',
     chapter: '章节学习',
@@ -245,7 +233,6 @@
     loading: '页面跳转中',
     other: '其他页面',
   };
-
   function isReviewPage() {
     if (/selectWorkQuestionYiPiYue|selectWorkQuestion/i.test(location.href)) return true;
     for (const doc of allDocs()) {
@@ -257,7 +244,6 @@
     }
     return false;
   }
-
   function refreshPanel() {
     const els = ensurePanel();
     if (!els) return;
@@ -287,7 +273,6 @@
       }
     }
   }
-
   function log(message, isError = false) {
     const text = String(message || '').slice(0, 1000);
     S.logs.push({ message: text, error: Boolean(isError) });
@@ -296,12 +281,10 @@
     reportEvent('log', { message: text, is_error: Boolean(isError) });
     refreshPanel();
   }
-
   function setStatus(text) {
     S.status = String(text || '');
     refreshPanel();
   }
-
   let statusTimer = 0;
   function reportStatus() {
     if (statusTimer) return;
@@ -323,12 +306,10 @@
       });
     }, 250);
   }
-
   function reportEvent(type, data = {}) {
     if (!S.agentId) return;
     moduleRequest('event', { agent_id: S.agentId, type, ...data }).catch(() => {});
   }
-
   /* ------------------------------------------------------------------ */
   /* 页面与通用 DOM 工具                                                */
   /* ------------------------------------------------------------------ */
@@ -346,7 +327,6 @@
     }
     return true;
   }
-
   function allDocs(depth = 3) {
     const docs = [];
     const visit = (doc, level) => {
@@ -365,7 +345,6 @@
     visit(document, 0);
     return docs;
   }
-
   // 学习通播放器/线路选择器在部分课程里是 custom element（shadow DOM），
   // 普通 querySelectorAll 看不到；这里同时穿透 iframe 和 shadow root。
   function allRoots(depth = 3) {
@@ -393,11 +372,9 @@
     visit(document, 0);
     return roots;
   }
-
   function textOf(el) {
     return decodeSecret(norm(el?.innerText || el?.textContent || ''));
   }
-
   function clickEl(el) {
     if (!el) return false;
     try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (error) { /* ignore */ }
@@ -419,7 +396,6 @@
       return false;
     }
   }
-
   let lastClickAt = 0;
   async function humanClick(el, label) {
     if (!el) return false;
@@ -439,7 +415,6 @@
     });
     return ok;
   }
-
   async function waitFor(fn, timeout = 10000, interval = 300) {
     const started = now();
     while (now() - started < timeout) {
@@ -452,7 +427,6 @@
     }
     return null;
   }
-
   function hash(value) {
     let h = 2166136261;
     for (let i = 0; i < value.length; i++) {
@@ -461,7 +435,6 @@
     }
     return (h >>> 0).toString(36);
   }
-
   function findButton(pattern, docs = null) {
     const list = docs || allDocs();
     for (const doc of list) {
@@ -475,7 +448,6 @@
     }
     return null;
   }
-
   function detectMode() {
     const url = location.href;
     if (/\/mycourse\/transfer|\/transfer\?/i.test(url)) return 'loading';
@@ -490,7 +462,6 @@
     if (document.querySelector('.chapter_item, [class*="chapter_item"]')) return 'course';
     return 'other';
   }
-
   function hasContent() {
     if (S.mode === 'course') return true;
     if (findVideo()) return true;
@@ -498,12 +469,10 @@
     if (findPopup()) return true;
     return S.mode === 'chapter' && allDocs().length > 1;
   }
-
   /* ------------------------------------------------------------------ */
   /* 题目识别                                                           */
   /* ------------------------------------------------------------------ */
   const TYPE_RE = /(单选题|多选题|多项选择题|不定项选择题|判断题|填空题|简答题|论述题|主观题)/;
-
   function questionRoots() {
     const roots = [];
     for (const doc of allDocs()) {
@@ -517,14 +486,12 @@
     }
     return roots;
   }
-
   function optionClickTarget(el) {
     if (!el) return null;
     // 学习通把 addChoice(this) 绑在 li 上；点内部 <a> 可能被页面拦截。
     if (el.hasAttribute?.('onclick') || el.onclick) return el;
     return el.querySelector('input[type="radio"], input[type="checkbox"]') || el.querySelector('a') || el;
   }
-
   function collectOptions(root) {
     const byKey = new Map();
     const judge = [];
@@ -592,7 +559,6 @@
     }
     return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
   }
-
   function optionSelected(option) {
     const el = option.el;
     if (!el) return false;
@@ -606,7 +572,6 @@
     }
     return false;
   }
-
   function detectType(root, options, inputs) {
     const text = textOf(root).slice(0, 400);
     if (/多项选择题|多选题|不定项/.test(text)) return 'multiple';
@@ -620,7 +585,6 @@
     if (inputs.length) return 'fill';
     return 'single';
   }
-
   function stemOf(root, options) {
     const node = root.querySelector('.Zy_TItle, .newZy_TItle, .question-title, .stem') || root;
     const lines = textOf(node || root).split('\n').map((line) => norm(line)).filter(Boolean);
@@ -636,7 +600,6 @@
     stem = stem.replace(/^\s*【(单选题|多选题|多项选择题|判断题|填空题|简答题|论述题|主观题)】\s*/, '');
     return stem.trim().slice(0, 4000);
   }
-
   function fillInputs(root) {
     return [...root.querySelectorAll('input, textarea')].filter((el) => {
       if (!rendered(el)) return false;
@@ -645,7 +608,6 @@
       return true;
     });
   }
-
   function buildQuestion(rootInfo, index) {
     const root = rootInfo.el;
     const options = collectOptions(root);
@@ -662,7 +624,6 @@
       : options.some(optionSelected);
     return { id, index, type, stem, options, inputs, blanks, answered, root };
   }
-
   function currentQuestion(roots = questionRoots()) {
     for (const [index, info] of roots.entries()) {
       const question = buildQuestion(info, index + 1);
@@ -670,15 +631,14 @@
     }
     return null;
   }
-
   /* ------------------------------------------------------------------ */
   /* 视频与弹题                                                         */
   /* ------------------------------------------------------------------ */
   function findVideo(exclude = null) {
-    for (const root of allRoots()) {
-      const videos = [...root.querySelectorAll('video')];
+    for (const doc of allDocs()) {
+      const videos = [...doc.querySelectorAll('video')];
       for (const video of videos) {
-        if (exclude && exclude.has(video) && video.ended) continue;
+        if (exclude && exclude.has(video)) continue;
         if (!rendered(video)) continue;
         if (video.readyState === 0 && !video.currentSrc && !video.src) continue;
         return video;
@@ -686,10 +646,8 @@
     }
     return null;
   }
-
   const VIDEO_ERROR_RE = /视频(?:因格式不支持|格式不支持|无法加载|加载失败|播放失败)|格式不支持或者服务器|尝试其他线路/;
   const VIDEO_LINE_RE = /^(?:公网|线路|源)\s*[0-9一二三四五六七八九十]+/;
-
   function hasVideoLoadError() {
     for (const root of allRoots()) {
       let text = String(root.body?.innerText || root.textContent || '');
@@ -703,7 +661,6 @@
     }
     return false;
   }
-
   function videoLineCandidates() {
     const result = [];
     const seen = new Set();
@@ -731,7 +688,6 @@
     }
     return result;
   }
-
   function lineTried(label) {
     try {
       return sessionStorage.getItem(`freeocsLineTried:${location.pathname}:${label}`) === '1';
@@ -739,13 +695,11 @@
       return false;
     }
   }
-
   function markLineTried(label) {
     try {
       sessionStorage.setItem(`freeocsLineTried:${location.pathname}:${label}`, '1');
     } catch (error) { /* ignore */ }
   }
-
   async function switchVideoLine() {
     const lines = videoLineCandidates();
     if (!lines.length) {
@@ -770,7 +724,72 @@
     }
     return findVideo();
   }
-
+  const PLAYED_VIDEO_KEY = 'foc-cx-played-videos';
+  function videoStorage() {
+    try {
+      return window.top.localStorage;
+    } catch (error) {
+      return null;
+    }
+  }
+  function videoKey(video) {
+    if (!video) return '';
+    try {
+      const source = video.querySelector('source');
+      return String(
+        video.currentSrc || video.src || source?.getAttribute('src') || ''
+      ).slice(0, 1000);
+    } catch (error) {
+      return '';
+    }
+  }
+  function playedVideoMap() {
+    const store = videoStorage();
+    if (!store) return {};
+    try {
+      const raw = store.getItem(PLAYED_VIDEO_KEY);
+      const data = raw ? JSON.parse(raw) : {};
+      return data && typeof data === 'object' ? data : {};
+    } catch (error) {
+      return {};
+    }
+  }
+  function markVideoPlayed(video) {
+    const key = videoKey(video);
+    const store = videoStorage();
+    if (!key || !store) return;
+    try {
+      const data = playedVideoMap();
+      data[key] = Date.now();
+      const trimmed = Object.fromEntries(
+        Object.entries(data).sort((left, right) => right[1] - left[1]).slice(0, 300)
+      );
+      store.setItem(PLAYED_VIDEO_KEY, JSON.stringify(trimmed));
+    } catch (error) {
+      /* ignore */
+    }
+  }
+  function videoAlreadyDone(video) {
+    if (!video) return true;
+    try {
+      if (video.ended) return true;
+      if (Number.isFinite(video.duration) && video.duration > 0 &&
+        video.currentTime >= video.duration - 1) return true;
+    } catch (error) {
+      /* ignore */
+    }
+    // 只看视频所在播放器自己的界面文本；父页面/任务卡片里的“已完成”属于
+    // 其它任务点，不能当成这个视频已经播完（同页多视频时会误跳过）。
+    try {
+      const uiText = String(video.ownerDocument?.body?.innerText || '')
+        .replace(/\s+/g, ' ');
+      if (/已看完|看完了|视频已完成/.test(uiText)) return true;
+    } catch (error) {
+      /* ignore */
+    }
+    const key = videoKey(video);
+    return Boolean(key && playedVideoMap()[key]);
+  }
   function findPopup() {
     for (const doc of allDocs()) {
       const nodes = doc.querySelectorAll(
@@ -786,7 +805,6 @@
     }
     return null;
   }
-
   function popupStem(popup, options) {
     let text = textOf(popup);
     for (const option of options) {
@@ -799,7 +817,6 @@
       .join('\n')
       .slice(0, 2000);
   }
-
   function popupType(popup, options) {
     const text = textOf(popup);
     if (/多选/.test(text) || popup.querySelector('input[type="checkbox"]')) return 'multiple';
@@ -808,7 +825,6 @@
     if (options.length === 2 && options.every((o) => /^(对|错|正确|错误|是|否)$/.test(o.text))) return 'judge';
     return 'single';
   }
-
   async function handlePopup(popup) {
     const options = collectOptions(popup);
     const submitButton = () => popup.querySelector(
@@ -870,7 +886,6 @@
     reportEvent('stopped', { message: '视频弹题等待人工处理' });
     return false;
   }
-
   const MOUSE_GUARD = {
     enabled: false,
     win: null,
@@ -881,7 +896,6 @@
     timer: 0,
     suppressed: 0,
   };
-
   function installMouseGuard(video) {
     if (!CFG.keepMouseActive || !video) return;
     const win = video.ownerDocument?.defaultView;
@@ -948,7 +962,6 @@
     }, 4000);
     log('已启用鼠标离开保护');
   }
-
   function removeMouseGuard() {
     if (!MOUSE_GUARD.enabled) return;
     MOUSE_GUARD.enabled = false;
@@ -972,19 +985,16 @@
     MOUSE_GUARD.originalPause = null;
     MOUSE_GUARD.handler = null;
   }
-
   const SPEED_GUARD = {
     video: null,
     proto: null,
     timer: 0,
     current: 1,
   };
-
   function speedTarget() {
     const value = Number(CFG.playbackRate);
     return Number.isFinite(value) ? Math.min(4, Math.max(0.5, value)) : 1;
   }
-
   function installSpeedGuard(video) {
     if (!video) return;
     const win = video.ownerDocument?.defaultView;
@@ -1023,7 +1033,6 @@
     }, 2000);
     if (SPEED_GUARD.current !== 1) log(`视频倍速：${SPEED_GUARD.current}×`);
   }
-
   function removeSpeedGuard() {
     if (SPEED_GUARD.timer) {
       try { SPEED_GUARD.video?.ownerDocument?.defaultView?.clearInterval(SPEED_GUARD.timer); } catch (error) { /* ignore */ }
@@ -1039,7 +1048,6 @@
     SPEED_GUARD.proto = null;
     SPEED_GUARD.current = 1;
   }
-
   async function _playVideoOnce(video) {
     const doc = video.ownerDocument;
     installMouseGuard(video);
@@ -1115,7 +1123,6 @@
     log('视频播放完成');
     return true;
   }
-
   async function playVideoToEnd(video) {
     for (let attempt = 0; attempt < 5 && !S.stopped; attempt += 1) {
       if (hasVideoLoadError() && videoLineCandidates().length) {
@@ -1135,13 +1142,11 @@
     reportEvent('stopped', { message: '视频线路均无法播放' });
     return false;
   }
-
   function formatTime(seconds) {
     const value = Math.max(0, Math.round(Number(seconds) || 0));
     const minutes = Math.floor(value / 60);
     return `${minutes}:${String(value % 60).padStart(2, '0')}`;
   }
-
   /* ------------------------------------------------------------------ */
   /* 向模型要答案并写入页面                                             */
   /* ------------------------------------------------------------------ */
@@ -1153,7 +1158,6 @@
       image.src = url;
     });
   }
-
   // 题目常在 iframe 里，getBoundingClientRect 是 iframe 内坐标；截图是顶层视口，
   // 需要把每一层 iframe 的位置累加进来。
   function frameOffset(win) {
@@ -1174,7 +1178,6 @@
     }
     return { x, y };
   }
-
   // 学习通用 font-cxsecret 把真字映射成生僻替换字，DOM 文本对模型没有意义。
   // 浏览器截图是字体渲染后的真实文字，所以截取题目区域交给本地 OCR。
   async function captureElement(el) {
@@ -1221,7 +1224,6 @@
       if (panel) panel.style.display = previous;
     }
   }
-
   async function ocrQuestionPayload(question, context) {
     const image = await captureElement(question.root);
     if (!image) return null;
@@ -1252,7 +1254,6 @@
       context,
     };
   }
-
   async function askModelBatch(batch) {
     const result = await moduleRequest('answer-batch', {
       agent_id: S.agentId,
@@ -1283,7 +1284,6 @@
     log(`批量答案：${S.lastAnswer}`);
     return answers;
   }
-
   async function askModel(question) {
     const context = question.context || '';
     setStatus(`请求模型：${question.type}`);
@@ -1306,7 +1306,6 @@
     log(`答案：${S.lastAnswer}`);
     return answers;
   }
-
   function forceSelectOption(option, type) {
     try {
       const el = option.el;
@@ -1335,7 +1334,6 @@
       return false;
     }
   }
-
   async function applyChoice(options, answers, type) {
     const keys = [...new Set(
       answers.flatMap((value) => {
@@ -1373,7 +1371,6 @@
       if (keys.length > 1) log(`单选/判断题返回了多个选项，已按 ${keys[0]} 处理`, true);
     }
   }
-
   async function applyFill(question, answers) {
     let inputs = question.inputs || [];
     if (!inputs.length) inputs = fillInputs(question.root);
@@ -1439,7 +1436,6 @@
       }
     }
   }
-
   function pageContext(question) {
     const doc = question.root.ownerDocument || document;
     for (const selector of ['.readTxt', '.read_txt', '.passage', '.article', '.material', '.questionContext', '.reading']) {
@@ -1452,7 +1448,6 @@
     if (body.length <= question.stem.length + 200) return '';
     return body.slice(0, 3000);
   }
-
   async function solveQuiz() {
     if (isReviewPage()) {
       log('当前是已提交的作业/答案查看页，跳过作答');
@@ -1563,7 +1558,6 @@
     log('答题完成；自动提交关闭，等待人工核对和提交');
     return 'waiting';
   }
-
   function findSubmitButton() {
     // 优先使用作业页真实的提交控件，避免点到顶层的弹窗模板或 <span> 文本。
     for (const doc of allDocs()) {
@@ -1592,7 +1586,6 @@
     }
     return null;
   }
-
   async function submitQuiz() {
     const button = findSubmitButton();
     if (!button) {
@@ -1626,7 +1619,6 @@
     log('未能确认提交结果，请人工检查', true);
     return false;
   }
-
   function findSubmitConfirm() {
     for (const doc of allDocs()) {
       const boxes = doc.querySelectorAll(
@@ -1645,7 +1637,6 @@
     }
     return null;
   }
-
   // 提交成功后学习通会把作业 iframe 换成“查看已批阅/已完成”页，结果只在子页面里，
   // 所以必须遍历所有 frame，不能只看顶层 document.body。
   function submissionConfirmed() {
@@ -1661,7 +1652,6 @@
     }
     return !findSubmitButton() && /已完成|成绩/.test(textOf(document.body));
   }
-
   /* ------------------------------------------------------------------ */
   /* 课程目录                                                           */
   /* ------------------------------------------------------------------ */
@@ -1737,7 +1727,6 @@
     }
     return rows;
   }
-
   function chapterDone(row) {
     if (row.done) return true;
     const container = row.container;
@@ -1761,7 +1750,6 @@
     if (/(duihao|wancheng|yiwanc|icon-dui|icon-wan|icon-check|complete|finish)/i.test(html)) return true;
     return /已完成|已学完/.test(textOf(container));
   }
-
   async function runCourse() {
     let rows = chapterRows();
     // 课程页的章节列表在 iframe 中异步加载；刚打开时可能还是空文档。
@@ -1818,10 +1806,184 @@
     await sleep(2500);
     return true;
   }
-
   /* ------------------------------------------------------------------ */
   /* 章节学习页                                                         */
   /* ------------------------------------------------------------------ */
+  const VIEWED_DOC_KEY = 'foc-cx-viewed-docs';
+  function docStorageMap() {
+    try {
+      const raw = window.top.localStorage.getItem(VIEWED_DOC_KEY);
+      const data = raw ? JSON.parse(raw) : {};
+      return data && typeof data === 'object' ? data : {};
+    } catch (error) {
+      return {};
+    }
+  }
+  function markDocViewed(key) {
+    if (!key) return;
+    try {
+      const data = docStorageMap();
+      data[key] = Date.now();
+      const trimmed = Object.fromEntries(
+        Object.entries(data).sort((left, right) => right[1] - left[1]).slice(0, 300)
+      );
+      window.top.localStorage.setItem(VIEWED_DOC_KEY, JSON.stringify(trimmed));
+    } catch (error) {
+      /* ignore */
+    }
+  }
+  function docTaskKey(doc) {
+    // 文档任务点的 iframe 地址里带 objectid，跨章节稳定；签名地址每次都会变。
+    for (const frame of allDocs()) {
+      let el = null;
+      try {
+        el = frame.querySelector(
+          'iframe.insertdoc-online-pdf, iframe[class*="insertdoc-online"], iframe[class*="ans-attach-online"]'
+        );
+      } catch (error) {
+        el = null;
+      }
+      if (!el) continue;
+      const src = String(el.getAttribute('src') || el.src || '');
+      if (!src) continue;
+      try {
+        const url = new URL(src, location.href);
+        return `${url.pathname}?${url.search}`.slice(0, 900);
+      } catch (error) {
+        return src.slice(0, 900);
+      }
+    }
+    try {
+      return `${location.pathname}|${doc.querySelectorAll('span.pageNum').length}`.slice(0, 900);
+    } catch (error) {
+      return '';
+    }
+  }
+  function findDocTask() {
+    if (!CFG.autoViewDocument) return null;
+    for (const doc of allDocs()) {
+      try {
+        const pages = doc.querySelectorAll('span.pageNum');
+        if (pages.length < 2) continue;
+        const scroller = doc.scrollingElement || doc.documentElement;
+        if (!scroller || scroller.scrollHeight <= (scroller.clientHeight || 0) + 100) continue;
+        return {
+          doc,
+          pages: pages.length,
+          scroller,
+          key: docTaskKey(doc),
+          done: /已看完|已学完|已完成/.test(textOf(doc.body)),
+        };
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return null;
+  }
+  function pageVideos() {
+    const videos = [];
+    for (const doc of allDocs()) {
+      try {
+        for (const video of doc.querySelectorAll('video')) {
+          if (!videos.includes(video)) videos.push(video);
+        }
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return videos;
+  }
+  async function scrollVideoIntoView(video) {
+    try {
+      const frame = video.ownerDocument?.defaultView?.frameElement;
+      if (frame && typeof frame.scrollIntoView === 'function') {
+        frame.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    await sleep(700);
+  }
+  async function waitVideoReady(video, timeout = 6000) {
+    const started = Date.now();
+    while (Date.now() - started < timeout && !S.stopped) {
+      if (video.readyState >= 1 && Number.isFinite(video.duration)) return true;
+      await sleep(500);
+    }
+    return Boolean(video.readyState >= 1);
+  }
+  function kickVideoPlayer(video) {
+    // 学习通的视频要等封面的播放按钮被点过才开始加载；不要用 video.load()
+    // 反复重置，否则一直拿不到时长。
+    try {
+      const doc = video.ownerDocument;
+      const button = doc.querySelector(
+        '.vjs-big-play-button, .vjs-play-control, .play-btn, ' +
+        '[class*="play-button"], [class*="play_btn"], .vjs-poster'
+      );
+      if (button) {
+        clickEl(button);
+        return;
+      }
+      video.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      video.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      if (typeof video.click === 'function') video.click();
+    } catch (error) {
+      /* ignore */
+    }
+  }
+  async function viewDocumentTask(task) {
+    const doc = task.doc;
+    const win = doc.defaultView || window;
+    const scroller = task.scroller;
+    const total = Math.max(scroller.scrollHeight, 1);
+    const step = Math.max(260, Math.floor((win.innerHeight || 600) * 0.8));
+    log(`文档/PPT 任务：共 ${task.pages} 页，开始自动浏览`);
+    setStatus('正在自动浏览文档/PPT…');
+    let position = 0;
+    let guard = 0;
+    while (position < total && !S.stopped && guard < 500) {
+      guard += 1;
+      position = Math.min(total, position + step);
+      try {
+        scroller.scrollTop = position;
+        win.scrollTo?.(0, position);
+        win.dispatchEvent(new Event('scroll'));
+        doc.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: step, bubbles: true, cancelable: true,
+        }));
+      } catch (error) {
+        /* ignore */
+      }
+      await sleep(500);
+    }
+    if (S.stopped) return false;
+    log('文档/PPT 已滑到底');
+    await sleep(1200);
+    return true;
+  }
+  function findPendingTaskDialog() {
+    // 点“下一节”时学习通会弹「当前章节还有任务点未完成，是否去完成？」，
+    // 按钮是“去学习 / 下一节”。我们要继续往下走，所以点“下一节”。
+    for (const doc of allDocs()) {
+      const nodes = doc.querySelectorAll(
+        '.layui-layer, .layui-layer-page, .layui-layer-dialog, .popDiv, ' +
+        '[class*="dialog"], [class*="pop-box"]'
+      );
+      for (const node of nodes) {
+        if (!rendered(node)) continue;
+        const text = textOf(node);
+        if (!/还有任务点未完成|任务点未完成/.test(text)) continue;
+        const buttons = [...node.querySelectorAll(
+          'button, a, span, div, [role="button"], .layui-layer-btn a'
+        )].filter((el) => rendered(el) && textOf(el));
+        const next = buttons.find((el) => /^下一节$/.test(textOf(el)));
+        if (next) return { el: next, label: '下一节' };
+        return null;
+      }
+    }
+    return null;
+  }
   function nextTaskControl() {
     // mooc2 章节页顶部固定有 #prevNextFocusNext（onclick=PCount.next），
     // 这是最可靠的“下一节”入口；它不在 iframe 里，切换任务点时不会失效。
@@ -1848,7 +2010,6 @@
     }
     return null;
   }
-
   async function advanceNextSection() {
     const next = await waitFor(() => nextTaskControl(), 6000, 400);
     if (!next) return false;
@@ -1856,7 +2017,6 @@
     await sleep(2400);
     return true;
   }
-
   // 当前题目页的指纹：题目所在文档 + 题干。切换任务点或换章后指纹会变，
   // 用来避免在同一页反复作答，同时允许下一个任务点再次触发作答。
   function quizPageKey() {
@@ -1867,7 +2027,6 @@
     }))];
     return hash(`${docs.join('|')}|${roots.length}|${norm(textOf(roots[0].el)).slice(0, 200)}`);
   }
-
   function nextTaskCard() {
     for (const doc of allDocs()) {
       const cards = [...doc.querySelectorAll('.cards .card, .card')].filter((el) => rendered(el));
@@ -1881,7 +2040,6 @@
     }
     return null;
   }
-
   async function runChapter() {
     log('进入章节学习页');
     const played = new WeakSet();
@@ -1891,12 +2049,21 @@
     let sameQuiz = 0;
     for (let i = 0; i < CFG.maxTasksPerRun; i++) {
       if (S.stopped) return false;
+      const pendingDialog = findPendingTaskDialog();
+      if (pendingDialog) {
+        log(`提示“当前章节还有任务点未完成”，选择“${pendingDialog.label}”`);
+        await humanClick(pendingDialog.el, pendingDialog.label);
+        await sleep(2000);
+        continue;
+      }
       // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
-      if (!findPopup() && !questionRoots().length && !findVideo(played)) {
+      if (!findPopup() && !questionRoots().length && !findVideo(played) && !findDocTask() &&
+        !pageVideos().some((item) => !played.has(item))) {
         log('等待章节内容加载…');
         for (let wait = 0; wait < 15 && !S.stopped; wait++) {
           await sleep(800);
-          if (findPopup() || questionRoots().length || findVideo(played) || hasVideoLoadError()) break;
+          if (findPopup() || questionRoots().length || findVideo(played) || findDocTask() ||
+            pageVideos().some((item) => !played.has(item))) break;
         }
         if (S.stopped) return false;
       }
@@ -1906,24 +2073,34 @@
         continue;
       }
       if (questionRoots().length) {
+        if (CFG.videoOnly) {
+          log('仅自动播放视频：跳过本页题目');
+          setStatus('仅播放视频：跳过题目');
+          const skippedKey = quizPageKey();
+          if (skippedKey) handledQuizzes.add(skippedKey);
+          if (CFG.autoNextChapter && (await advanceNextSection())) {
+            lastNext = null;
+            sameNext = 0;
+            continue;
+          }
+          reportEvent('finished', { message: '仅播放视频：题目已跳过，等待手动进入下一节' });
+          return true;
+        }
+        if (CFG.skipAnswer) {
+          log('已开启“跳过题目”，跳过本页题目');
+          const skippedKey = quizPageKey();
+          if (skippedKey) handledQuizzes.add(skippedKey);
+          if (CFG.autoNextChapter && (await advanceNextSection())) {
+            lastNext = null;
+            sameNext = 0;
+            continue;
+          }
+          reportEvent('finished', { message: '跳过题目，等待人工进入下一节' });
+          return true;
+        }
         const key = quizPageKey();
         if (key && !handledQuizzes.has(key)) {
           log('检测到章节内题目');
-          if (CFG.skipAnswer) {
-            log('已开启“跳过答题”，本节题目不处理');
-            handledQuizzes.add(key);
-            if (!CFG.autoNextChapter) {
-              reportEvent('finished', { message: '跳过答题，等待人工进入下一节' });
-              return true;
-            }
-            if (await advanceNextSection()) {
-              lastNext = null;
-              sameNext = 0;
-              continue;
-            }
-            reportEvent('finished', { message: '跳过答题，未找到下一节' });
-            return true;
-          }
           const outcome = await solveQuiz();
           if (outcome === 'stopped') return false;
           if (outcome === 'waiting') {
@@ -1960,22 +2137,53 @@
         sameNext = 0;
         continue;
       }
-      let video = findVideo(played);
-      if (!video && hasVideoLoadError()) {
-        video = await switchVideoLine();
-        if (!video) {
-          log('视频加载失败，且没有可切换的线路，已停止本页', true);
-          reportEvent('stopped', { message: '视频线路不可用' });
+      const docTask = findDocTask();
+      if (docTask) {
+        const key = docTask.key;
+        const viewed = Boolean(key && docStorageMap()[key]);
+        if (viewed || docTask.done) {
+          log('文档/PPT 已完成，跳过重复浏览');
+        } else if (await viewDocumentTask(docTask)) {
+          markDocViewed(key);
+          log('文档/PPT 浏览完成');
+        } else {
           return false;
         }
+        await sleep(800);
       }
-      if (video && CFG.playVideo && CFG.skipVideo) {
-        log('已开启“跳过视频”，不播放本视频');
-        played.add(video);
-      } else if (video && CFG.playVideo) {
-        if (!(await playVideoToEnd(video))) return false;
-        played.add(video);
-        await sleep(1200);
+      // 同一个章节页可能有多个视频任务点，逐个播放，不能只处理第一个。
+      const pendingVideos = pageVideos().filter((item) => !played.has(item));
+      if (pendingVideos.length && CFG.skipVideo) {
+        log(`已开启“跳过视频”，跳过本页 ${pendingVideos.length} 个视频`);
+        for (const video of pendingVideos) played.add(video);
+      } else if (pendingVideos.length && CFG.playVideo) {
+        log(`本页检测到 ${pendingVideos.length} 个视频任务点`);
+        for (const video of pendingVideos) {
+          if (S.stopped) return false;
+          await scrollVideoIntoView(video);
+          const source = video.currentSrc || video.src ||
+            video.querySelector('source')?.getAttribute('src') || '';
+          if (!source) {
+            log('视频地址为空，跳过该视频', true);
+            played.add(video);
+            continue;
+          }
+          if (!(await waitVideoReady(video))) {
+            // 还没加载出时长：点一下封面播放按钮触发加载，再等一轮；
+            // 仍然没有就交给 playVideoToEnd（它的 play() 也会触发加载）。
+            kickVideoPlayer(video);
+            await waitVideoReady(video);
+          }
+          if (videoAlreadyDone(video)) {
+            log('视频已完成，跳过重复播放');
+            played.add(video);
+            continue;
+          }
+          if (!(await playVideoToEnd(video))) return false;
+          played.add(video);
+          markVideoPlayed(video);
+          await sleep(1000);
+        }
       }
       const next = nextTaskControl();
       if (next) {
@@ -2013,7 +2221,6 @@
     reportEvent('stopped', { message: '任务过多' });
     return false;
   }
-
   /* ------------------------------------------------------------------ */
   /* 启动 / 停止 / 轮询                                                 */
   /* ------------------------------------------------------------------ */
@@ -2044,15 +2251,23 @@
         } else if (!CFG.playVideo) {
           log('设置中已关闭自动播放', true);
         } else {
-          let video = findVideo();
-          if (!video && hasVideoLoadError()) video = await switchVideoLine();
+          const video = findVideo();
           if (!video) log('当前视频页未找到 video 元素', true);
-          else await playVideoToEnd(video);
+          else if (videoAlreadyDone(video)) log('视频已完成，跳过重复播放');
+          else if (await playVideoToEnd(video)) markVideoPlayed(video);
         }
-      } else if (S.mode === 'quiz' && CFG.skipAnswer) {
-        log('已开启“跳过答题”，本页题目不处理');
-        reportEvent('finished', { message: '跳过答题' });
       } else if (S.mode === 'quiz') {
+        if (CFG.skipAnswer) {
+          log('已开启“跳过题目”，本页不答题');
+          reportEvent('finished', { message: '跳过题目' });
+          return;
+        }
+        if (CFG.videoOnly) {
+          log('仅自动播放视频：跳过题目页', true);
+          setStatus('仅播放视频：跳过题目页');
+          reportEvent('finished', { message: '仅播放视频，题目页已跳过' });
+          return;
+        }
         const outcome = await solveQuiz();
         if (outcome === 'submitted') {
           reportEvent('finished', { message: '已自动提交' });
@@ -2084,7 +2299,6 @@
       refreshPanel();
     }
   }
-
   function stop(report = true) {
     S.stopped = true;
     S.running = false;
@@ -2099,7 +2313,6 @@
     log('用户停止');
     if (report) reportEvent('stopped', { message: '用户停止' });
   }
-
   async function startFromPanel() {
     if (S.running || S.busy) return;
     try {
@@ -2109,25 +2322,25 @@
     }
     await start(false);
   }
-
   async function stopFromPanel() {
     try {
       await moduleRequest('stop', {});
     } catch (error) { /* ignore */ }
     stop(false);
   }
-
   function applySettings(settings) {
     if (!settings || typeof settings !== 'object') return;
     CFG.playVideo = settings.play_video !== false;
     CFG.skipVideo = settings.skip_video === true;
     CFG.skipAnswer = settings.skip_answer === true;
+    CFG.videoOnly = settings.video_only === true;
+    CFG.autoViewDocument = settings.auto_view_document !== false;
     CFG.muteVideo = settings.mute_video !== false;
     CFG.keepMouseActive = settings.keep_mouse_active !== false;
     CFG.keepPlaybackRate = settings.keep_playback_rate !== false;
     CFG.autoNextChapter = settings.auto_next_chapter !== false;
     CFG.ocrQuestions = settings.ocr_questions !== false;
-  CFG.questionLog = settings.question_log === true;
+    CFG.questionLog = settings.question_log === true;
     CFG.allowShortAnswer = settings.allow_short_answer !== false;
     const rate = Number(settings.playback_rate);
     CFG.playbackRate = Number.isFinite(rate) ? Math.min(4, Math.max(0.5, rate)) : 1;
@@ -2140,7 +2353,6 @@
     const timeout = Number(settings.answer_timeout);
     CFG.answerTimeoutMs = Number.isFinite(timeout) ? Math.max(10, timeout) * 1000 : 180000;
   }
-
   function applyClick(click) {
     if (!click || typeof click !== 'object') return;
     const interval = Number(click.interval_ms);
@@ -2148,7 +2360,6 @@
     if (Number.isFinite(interval) && interval > 0) CFG.clickIntervalMs = Math.min(10000, Math.max(200, interval));
     if (Number.isFinite(jitter) && jitter >= 0) CFG.clickJitterMs = Math.min(5000, jitter);
   }
-
   async function poll() {
     try {
       const response = await moduleRequest('poll', {
@@ -2198,7 +2409,6 @@
     }
     refreshPanel();
   }
-
   /* ------------------------------------------------------------------ */
   /* 诊断                                                               */
   /* ------------------------------------------------------------------ */
@@ -2226,7 +2436,6 @@
       ocr: result,
     };
   }
-
   async function diagnose() {
     const docs = allDocs();
     const info = {
@@ -2262,7 +2471,6 @@
     if (payload.length > 900) log(`诊断续：${payload.slice(900, 1800)}`);
     setStatus('诊断信息已输出到日志');
   }
-
   /* ------------------------------------------------------------------ */
   /* 启动                                                               */
   /* ------------------------------------------------------------------ */
@@ -2273,7 +2481,6 @@
       aac: probe.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
     };
   }
-
   async function boot() {
     S.agentId = globalThis.crypto?.randomUUID?.() || `${now()}-${Math.random().toString(36).slice(2)}`;
     S.mode = detectMode();

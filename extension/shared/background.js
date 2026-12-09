@@ -7,7 +7,7 @@
 
 /* llmFWL browser bridge - background service worker / event page. */
 const ext = globalThis.browser || globalThis.chrome;
-const VERSION = "0.2.2";
+const VERSION = "0.2.5";
 const CLIENT_HEADER = "X-FreeOCS-Client";
 const CLIENT_VALUE = "browser-bridge";
 const DEFAULT_PORT = 8765;
@@ -16,6 +16,25 @@ let config = { port: DEFAULT_PORT, enabled: true };
 let polling = false;
 let lastError = "";
 let targetTabId = null;
+
+// 在 u校园页面脚本之前注入虚拟麦克风垫片（MAIN world）。
+try {
+  if (ext.scripting && typeof ext.scripting.registerContentScripts === "function") {
+    ext.scripting
+      .registerContentScripts([
+        {
+          id: "freeocs-virtual-mic",
+          matches: ["*://ucontent.unipus.cn/*", "*://ucloud.unipus.cn/*"],
+          js: ["mic-shim.js"],
+          runAt: "document_start",
+          world: "MAIN",
+        },
+      ])
+      .catch(() => {});
+  }
+} catch (error) {
+  // 已注册或浏览器不支持时忽略。
+}
 
 function baseUrl() {
   return `http://127.0.0.1:${config.port}`;
@@ -357,6 +376,8 @@ async function handleMessage(message, sender) {
           "X-FreeOCS-Page-URL": pageUrl,
           "X-FreeOCS-Page-Origin": origin,
           "X-FreeOCS-Tab-Id": sender.tab && sender.tab.id != null ? String(sender.tab.id) : "",
+          "X-FreeOCS-Opener-Tab-Id":
+            sender.tab && sender.tab.openerTabId != null ? String(sender.tab.openerTabId) : "",
         }),
         body: JSON.stringify(message.body || {}),
       });
@@ -365,6 +386,52 @@ async function handleMessage(message, sender) {
         return { ok: false, error: (data && data.error) || `HTTP ${response.status}` };
       }
       return data;
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  }
+  if (message.type === "freeocs:inject-mic-shim") {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null) return { ok: false, error: "缺少目标标签页" };
+    try {
+      await ext.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: "MAIN",
+        files: ["mic-shim.js"],
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  }
+  if (message.type === "freeocs:inject-agent") {
+    const tabId = sender.tab && sender.tab.id;
+    const frameId = typeof sender.frameId === "number" ? sender.frameId : 0;
+    if (tabId == null) return { ok: false, error: "缺少目标标签页" };
+    try {
+      const response = await fetch(String(message.url || ""));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const code = await response.text();
+      if (!code) throw new Error("Agent 脚本为空");
+      // MAIN-world injection bypasses a strict page CSP (Firefox 128+ /
+      // Chromium 95+), unlike a <script src> element the page can block.
+      const run = (target) =>
+        ext.scripting.executeScript({
+          target,
+          world: "MAIN",
+          func: (source) => {
+            (0, eval)(source);
+          },
+          args: [code],
+        });
+      try {
+        await run({ tabId, frameIds: [frameId] });
+      } catch (error) {
+        // Browsers without frameIds support: the agent only runs in the top
+        // frame, so retry there.
+        await run({ tabId });
+      }
+      return { ok: true };
     } catch (error) {
       return { ok: false, error: String(error && error.message ? error.message : error) };
     }

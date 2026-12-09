@@ -54,10 +54,23 @@ packages/src/chaoxing/
 
 - 使用 video.js 7.2.2，播放器会生成标准 `<video>` 元素，Agent 直接查找 `video`。
 - **编解码限制**：llmFWL 默认内置 **Thorium 138**（带 H.264/AAC）。如果手动换回标准 Chromium 快照，`canPlayType` 对 H.264/AAC 都为空，学习通 MP4 视频会退回“请安装 Flash”；Flash 在 Chromium 157 已无法安装，改 UA 也不会补编解码器。
-- 倍速：设置项 `playback_rate` 支持 0.5–4×；`keep_playback_rate` 开启时，会覆盖 `video.playbackRate` 属性并每 2 秒校验，播放器改回 1× 会被恢复。过高倍速可能不被学习通计入有效时长。
+- 倍速：设置项 `playback_rate` 默认 **4×**（允许的最高倍速），支持 0.5–4×；`keep_playback_rate` 开启时，会覆盖 `video.playbackRate` 属性并每 2 秒校验，播放器改回别的倍速会被恢复。过高倍速可能不被学习通计入有效时长，可自行调低。
 - 视频弹题容器为 `.ans-videoquiz`，选项为 `li.ans-videoquiz-opt`，内部是 `input[type=radio|checkbox]`，文本形如 `A、1260`。
 - 提交按钮为 `a.ans-videoquiz-submit`（`#videoquiz-submitting`），初始 `display:none`，选中选项后才显示。
 - 提交后可能出现“继续学习”按钮；Agent 会优先点它再恢复播放。
+- **仅自动播放视频**：设置项 `video_only` 开启后，只播放视频，跳过章节测验/作业/考试（不答题、不自动提交）；视频弹题仍会处理，否则视频会卡住。
+- 点“下一节”时学习通会弹「当前章节还有任务点未完成，是否去完成？」（去学习 / 下一节），Agent 自动选“下一节”继续，不会卡在这个提示上。
+- **同页多视频**：一个章节页里常有多个视频任务点（多个 `iframe.ans-insertvideo-online`）。Agent 会遍历本页所有 `<video>`，先把对应 iframe 滚进视口；拿不到时长时点一下封面播放按钮触发懒加载（不用 `video.load()` 反复重置），再逐个播放；不会播完第一个就点“下一节”。
+- **不重复播放已完成视频**：播放前检查 `video.ended` / 接近结尾 / 播放器上的“已看完·已完成”，并在 `localStorage.foc-cx-played-videos` 记录本机完整播放过的视频地址；命中任一条件直接跳过，换任务点或重启应用后也不会重播。
+
+### 文档/PPT 任务点
+
+`ananas/modules/pdf/index.html`（PPT 也走这个 PDF 阅读器）
+
+- 文档任务点的外层 iframe 是 `iframe.insertdoc-online-pdf`，内部是 `#docContainer > #panView`，真正的阅读器里有 `span.pageNum`（每页一个）。
+- 自动浏览：找到含 `span.pageNum` 且可纵向滚动的文档，按视口高度约 0.8 倍逐步 `scrollTop` 到底，每步 0.5 秒，同时派发 `scroll`/`wheel` 事件，让平台把翻页进度记上。
+- 浏览完成（滑到底）后把文档地址记入 `localStorage["foc-cx-viewed-docs"]`（保留最近 300 条），之后再遇到同一份文档直接跳过，不会重复刷。
+- 设置项 `auto_view_document`（默认开）可关闭自动浏览。
 
 ### 鼠标离开检测
 

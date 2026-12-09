@@ -26,6 +26,26 @@ from .transports.browser_bridge import BrowserBridge
 
 logger = logging.getLogger("freeocs.server")
 
+_WARNED_EXTENSION_VERSIONS: set[str] = set()
+
+
+def expected_extension_version(packages: Any) -> str:
+    """Version of the extension bundle the app deployed (best effort)."""
+    paths = getattr(packages, "paths", None)
+    extension_dir = getattr(paths, "extension_dir", None)
+    if extension_dir is None:
+        return ""
+    for browser in ("firefox", "chromium"):
+        path = extension_dir / browser / "manifest.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError):
+            continue
+        version = str(data.get("version", "") or "").strip()
+        if version:
+            return version
+    return ""
+
 _CLIENT_HEADER = "X-FreeOCS-Client"
 _EXTENSION_CLIENT = "browser-bridge"
 
@@ -301,6 +321,36 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         logger.debug("%s - %s", self.address_string(), format % args)
 
+    def _note_extension_version(self) -> None:
+        try:
+            self._note_extension_version_inner()
+        except Exception:  # noqa: BLE001 - diagnostics must never fail a request
+            logger.debug("扩展版本自检失败", exc_info=True)
+
+    def _note_extension_version_inner(self) -> None:
+        version = self.headers.get("X-FreeOCS-Extension-Version", "").strip()
+        if not version:
+            return
+        if self.server.app.bridge.observe_version(version):
+            self.server.app.events.emit("", "log", "info", f"浏览器扩展版本：{version}")
+        expected = self._expected_extension_version()
+        if not expected or version == expected:
+            return
+        key = f"{version}:{expected}"
+        if key in _WARNED_EXTENSION_VERSIONS:
+            return
+        _WARNED_EXTENSION_VERSIONS.add(key)
+        self.server.app.events.emit(
+            "",
+            "log",
+            "warn",
+            f"浏览器扩展版本 {version} 与当前 {expected} 不一致；"
+            "请在 about:debugging 里重新载入扩展后再试",
+        )
+
+    def _expected_extension_version(self) -> str:
+        return expected_extension_version(getattr(self.server.app, "packages", None))
+
     # -- plumbing ----------------------------------------------------------
     def _json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -313,7 +363,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(
                 "Access-Control-Allow-Headers",
                 "Content-Type, X-FreeOCS-Client, X-FreeOCS-Extension-Version, "
-                "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id",
+                "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id, "
+                "X-FreeOCS-Opener-Tab-Id",
             )
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -369,7 +420,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Access-Control-Allow-Headers",
             "Content-Type, X-FreeOCS-Client, X-FreeOCS-Extension-Version, "
-            "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id",
+            "X-FreeOCS-Page-URL, X-FreeOCS-Page-Origin, X-FreeOCS-Tab-Id, "
+                "X-FreeOCS-Opener-Tab-Id",
         )
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -377,6 +429,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        self._note_extension_version()
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/health":
@@ -463,6 +516,7 @@ class _Handler(BaseHTTPRequestHandler):
         return self._error(404, "not found")
 
     def do_POST(self) -> None:  # noqa: N802
+        self._note_extension_version()
         parsed = urlparse(self.path)
         path = parsed.path
         try:
@@ -504,6 +558,9 @@ class _Handler(BaseHTTPRequestHandler):
             tab_id = self.headers.get("X-FreeOCS-Tab-Id", "").strip()
             if tab_id:
                 body["__tab_id"] = tab_id
+            opener_tab = self.headers.get("X-FreeOCS-Opener-Tab-Id", "").strip()
+            if opener_tab:
+                body["__opener_tab_id"] = opener_tab
             try:
                 result = self.server.app.module_request(module_id, method, body)
             except FreeOCSError as exc:
@@ -537,6 +594,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(400, "缺少 method")
             if not isinstance(args, list):
                 return self._error(400, "args 必须是数组")
+            if method == "eval" and self.headers.get("X-FreeOCS-Debug", "") != "1":
+                # Arbitrary page JS is only for local debugging; the header is
+                # deliberately absent from Access-Control-Allow-Headers so web
+                # pages cannot bypass the preflight.
+                return self._error(403, "eval 需要 X-FreeOCS-Debug: 1", "FORBIDDEN")
             try:
                 result = self.server.app.bridge.call(method, *args, timeout=15)
             except BridgeError as exc:

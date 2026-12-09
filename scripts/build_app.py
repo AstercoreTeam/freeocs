@@ -17,6 +17,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TOOLS_STAGE = ROOT / "build" / "tools"
+
+
+def _platform() -> str:
+    """Return the running platform; tests replace this to simulate other OSes."""
+    return sys.platform
 _SOURCE_ITEMS = (
     "main.py",
     "pyproject.toml",
@@ -63,6 +69,18 @@ def stage_source_tree(target: Path) -> Path:
             shutil.copy2(source, destination)
     print(f"[build] 源代码：{target}")
     return target
+
+
+# Files required to run adb from a bundled platform-tools folder.
+_PLATFORM_TOOLS_FILES = {
+    "win32": ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"),
+    "linux": ("adb",),
+}
+
+
+def platform_tools_files(platform: str | None = None) -> tuple[str, ...]:
+    key = platform or ("win32" if _platform() == "win32" else "linux")
+    return _PLATFORM_TOOLS_FILES.get(key, ("adb",))
 
 
 _RESIDUAL_DIR_PATTERNS = (
@@ -164,11 +182,59 @@ def _windows_process_paths() -> dict[int, str]:
     finally:
         kernel32.CloseHandle(snapshot)
     return paths
+def resolve_platform_tools(explicit: Path | None = None) -> Path | None:
+    """Find a platform-tools folder to bundle (adb + Windows USB DLLs)."""
+    candidates: list[Path] = []
+    if explicit is not None:
+        candidates.append(Path(explicit))
+    env = os.environ.get("FREEOCS_PLATFORM_TOOLS", "").strip()
+    if env:
+        candidates.append(Path(env))
+    candidates.append(ROOT / "tools")
+    found = shutil.which("adb")
+    if found:
+        candidates.append(Path(found).resolve().parent)
+    if _platform() == "win32":
+        local = os.environ.get("LOCALAPPDATA", "").strip()
+        if local:
+            candidates.append(Path(local) / "Android" / "Sdk" / "platform-tools")
+    binary = platform_tools_files()[0]
+    for candidate in candidates:
+        if (candidate / binary).is_file():
+            return candidate.resolve()
+    return None
+
+
+def stage_platform_tools(
+    source: Path,
+    target: Path | None = None,
+    *,
+    platform: str | None = None,
+) -> Path:
+    """Copy the adb runtime into the staging folder added to the bundle."""
+    target = TOOLS_STAGE if target is None else Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for name in platform_tools_files(platform):
+        candidate = Path(source) / name
+        if candidate.is_file():
+            destination = target / name
+            if candidate.resolve() != destination.resolve():
+                shutil.copy2(candidate, destination)
+            copied.append(name)
+    if not copied:
+        raise SystemExit(f"{source} 中没有 adb 可执行文件，无法打包 Android 工具")
+    notice = Path(source) / "NOTICE.txt"
+    if notice.is_file():
+        destination = target / "NOTICE.txt"
+        if notice.resolve() != destination.resolve():
+            shutil.copy2(notice, destination)
+    return target
 
 
 def _stop_processes_under(root: Path) -> list[str]:
     """Stop processes whose executable lives inside *root* (build output dir)."""
-    if sys.platform != "win32":
+    if _platform() != "win32":
         return []
     try:
         processes = _windows_process_paths()
@@ -240,9 +306,11 @@ def build(
     onefile: bool,
     clean: bool,
     name: str,
+    platform_tools: Path | None = None,
     chromium: Path | None = None,
     models: Path | None = None,
     output_dir: Path | None = None,
+    bundle_platform_tools: bool = True,
     include_source: bool = False,
     console: bool = False,
 ) -> Path:
@@ -250,7 +318,7 @@ def build(
         import PyInstaller  # noqa: F401
     except ImportError:
         raise SystemExit("未安装 PyInstaller：uv pip install pyinstaller（或安装 dev extra）") from None
-    sep = ";" if sys.platform == "win32" else ":"
+    sep = ";" if _platform() == "win32" else ":"
     dist_dir = Path(output_dir).expanduser().resolve() if output_dir else ROOT / "dist"
     work_dir = dist_dir.parent / "build" / name
     if not onefile:
@@ -281,9 +349,9 @@ def build(
         "--collect-submodules=freeocs",
     ]
     icon = ROOT / "assets" / "app.ico"
-    if sys.platform == "win32" and icon.is_file():
+    if _platform() == "win32" and icon.is_file():
         cmd.extend(["--icon", str(icon)])
-    if sys.platform.startswith("linux"):
+    if _platform().startswith("linux"):
         cmd.extend(
             [
                 "--hidden-import=webview.platforms.gtk",
@@ -322,6 +390,15 @@ def build(
         source = ROOT / relative
         if source.exists():
             cmd.extend(["--add-data", f"{source}{sep}{relative}"])
+    tools_source = resolve_platform_tools(platform_tools) if bundle_platform_tools else None
+    if not bundle_platform_tools:
+        print("[build] 按参数跳过 adb 打包")
+    elif tools_source is not None:
+        staged = stage_platform_tools(tools_source)
+        print(f"[build] 打包 Android platform-tools：{tools_source}")
+        cmd.extend(["--add-data", f"{staged}{sep}tools"])
+    else:
+        print("[build] 未找到 platform-tools，跳过 adb 打包（可用 --platform-tools 指定目录）")
     chromium_source: Path | None = None
     if chromium is not None:
         source = Path(chromium).expanduser().resolve()
@@ -372,7 +449,7 @@ def build(
     if result.returncode != 0:
         raise SystemExit(f"PyInstaller 失败，退出码 {result.returncode}")
     if onefile:
-        output = dist_dir / (name + (".exe" if sys.platform == "win32" else ""))
+        output = dist_dir / (name + (".exe" if _platform() == "win32" else ""))
         print(f"[build] 单文件：{output}")
     else:
         output = dist_dir / name
@@ -629,7 +706,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cleanup_residual_dirs()
     requested_platform = "windows" if args.windows else "linux" if args.linux else None
-    current_platform = "windows" if sys.platform == "win32" else "linux" if sys.platform.startswith("linux") else None
+    current_platform = "windows" if _platform() == "win32" else "linux" if _platform().startswith("linux") else None
     if requested_platform and requested_platform != current_platform:
         parser.error(f"PyInstaller 不支持跨平台构建；请在 {requested_platform} 主机上运行")
     output = build(
@@ -642,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         console=args.console,
     )
     dist_dir = args.output_dir.expanduser().resolve() if args.output_dir else ROOT / "dist"
-    if args.tar and sys.platform != "win32" and output.suffix != ".exe":
+    if args.tar and _platform() != "win32" and output.suffix != ".exe":
         if output.is_dir():
             package_onedir(args.name, "gztar", dist_dir)
     if args.zip:

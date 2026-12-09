@@ -13,6 +13,18 @@
 
   try { document.documentElement.dataset.freeocsContent = "1"; } catch (error) {}
 
+  // 静态 content_scripts 的 world:"MAIN" 在部分 Firefox 版本不生效，
+  // 这里在 document_start 立刻让 background 用 scripting API 注入主世界垫片。
+  try {
+    if (ext && ext.runtime && ext.runtime.sendMessage) {
+      ext.runtime
+        .sendMessage({ type: "freeocs:inject-mic-shim" })
+        .catch(() => {});
+    }
+  } catch (error) {
+    // Ignore.
+  }
+
   function pageInfo() {
     return {
       url: location.href,
@@ -99,6 +111,9 @@
           resolve(false);
         }, Number(timeout) || 5000);
       }),
+    // Debug-only: read shadow DOM / structured page state. Guarded by the
+    // local server (X-FreeOCS-Debug header) and disabled for page scripts.
+    eval: (code) => (0, eval)(String(code || "")),
     getPageInfo: () => pageInfo(),
   };
 
@@ -165,6 +180,33 @@
     }
   });
 
+  function markAgentInjected(agent) {
+    document.documentElement.dataset[`freeocsAgent${agent.package}${agent.id}`] = "1";
+  }
+
+  // Strict page CSPs (学习通等) can block the <script src> path above.  The
+  // extension scripting API injects into the page main world while ignoring
+  // the page CSP, so ask the background to load and run the bundle instead.
+  async function injectAgentWithScripting(agent, key) {
+    try {
+      const response = await ext.runtime.sendMessage({
+        type: "freeocs:inject-agent",
+        url: agent.bundle_url,
+      });
+      if (response && response.ok) {
+        markAgentInjected(agent);
+        sendLog("info", `页面 Agent 已注入（scripting 回退）：${key}`);
+        return;
+      }
+      sendLog(
+        "error",
+        `页面 Agent 脚本被阻止或加载失败：${key}（${(response && response.error) || "未知原因"}）`
+      );
+    } catch (error) {
+      sendLog("error", `页面 Agent 脚本被阻止或加载失败：${key}（${String(error && error.message ? error.message : error)}）`);
+    }
+  }
+
   function injectAgent(agent) {
     const key = `${agent.package}/${agent.id}`;
     if (document.documentElement.dataset[`freeocsAgent${agent.package}${agent.id}`]) return;
@@ -177,11 +219,11 @@
     script.async = false;
     script.dataset.freeocsAgent = key;
     script.onload = () => {
-      document.documentElement.dataset[`freeocsAgent${agent.package}${agent.id}`] = "1";
+      markAgentInjected(agent);
       sendLog("info", `页面 Agent 已注入：${key}`);
     };
     script.onerror = () => {
-      sendLog("error", `页面 Agent 脚本被阻止或加载失败：${key}`);
+      void injectAgentWithScripting(agent, key);
     };
     (document.head || document.documentElement).appendChild(script);
   }

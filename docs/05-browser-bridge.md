@@ -174,7 +174,8 @@ content script 通过 `<script src="bundle_url">` 把 Agent 注入**页面主世
 - 服务端读取 Agent 文件时做路径校验与大小限制（默认 2 MB）。
 - content script 用 DOM dataset 防重复注入；Agent 自身也有 guard。
 - 如果模块未运行，Agent 仍然注入，但只做轻量轮询/等待，不执行自动化。
-- 如果目标页面 CSP 禁止 `http://127.0.0.1` 脚本，注入会失败；content script 会上报错误。v1 以“目标站点允许 localhost 脚本”为前提；后续可评估 `chrome.userScripts` 或扩展内打包 Agent 的回退方案。
+- 如果目标页面 CSP 禁止 `http://127.0.0.1` 脚本（例如学习通的课程页），`<script src>` 会触发 `onerror`；content script 随即回退到扩展后台：由后台 `fetch` 取回 bundle，再用 `scripting.executeScript({world:"MAIN", func})` 在主世界执行。扩展注入不受页面 CSP 约束（Firefox 128+、Chromium 95+），因此学习通也能弹出面板。
+- 回退路径依赖 `world: "MAIN"`，Firefox 清单的 `strict_min_version` 已提升到 128；更旧的浏览器仍会走 `<script src>`，失败时日志会带上具体错误原因。
 
 ### 3.6 模块 API 代理
 
@@ -290,6 +291,23 @@ while (enabled) {
 5. 返回结果或错误。
 
 U校园模块会在开始前绑定一个匹配的标签页；页面内控制面板点“开始/接管本页”时，会把**当前标签页**绑定为目标，避免操作错页。
+
+### 4.3.1 调试执行（仅本地）
+
+`POST /call` 支持 `method: "eval"`，在目标页面的 content script 里执行一段 JS 并返回结果；因为能读 shadow DOM / 页面状态，加了独立开关：
+
+- 必须带 `X-FreeOCS-Debug: 1` 头；该头**不在** CORS `Access-Control-Allow-Headers` 里，网页无法绕过预检调用；
+- 只用于排查题型识别和页面结构，不要在生产流程依赖。
+
+### 4.4 多页面并行
+
+页面 Agent 自己驱动本页（读题、填写、提交），Python 侧只做调度和作答，因此多个页面可以同时跑：
+
+- 每个从页面面板点“开始”的标签页都会拿到一个**独立的模块实例**（session），运行状态、租约和统计互不影响；应用内的“停止”会停掉主实例和所有 session。
+- 同一轮运行里由课程页打开的内容页（新标签页）通过 `X-FreeOCS-Opener-Tab-Id`（对应 `window.open` 的 opener）归到父页面所在的 session；没有 opener 时，如果当前只有一个运行中的 session 也会并入，保持原有的“课程页 → 内容页接管”。
+- 应用内“开始”仍使用主实例，并把选中的标签页绑定到主实例。
+- “课程页自动开始”（`auto_start_on_course`）一次只驱动一个运行；要多页并行，请在各个页面面板分别点“开始”。
+- 扩展的自动化目标（`tabs.target`、`dom.call`、截图）仍只有一个；页面自动化不依赖它，所以并行运行不受影响。
 
 ## 5. content script：DOM 操作
 

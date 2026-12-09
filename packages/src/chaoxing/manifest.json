@@ -79,6 +79,20 @@
           "help": "播放到自然结束；遇到视频弹题会先尝试作答。"
         },
         {
+          "key": "video_only",
+          "type": "boolean",
+          "label": "仅自动播放视频",
+          "default": false,
+          "help": "开启后只播放课程视频并跳过章节测验、作业和考试，不答题、不自动提交。"
+        },
+        {
+          "key": "auto_view_document",
+          "type": "boolean",
+          "label": "自动浏览文档/PPT",
+          "default": true,
+          "help": "遇到 PDF/PPT 文档任务点时自动滑到底（每页停留约 0.5 秒），完成后继续下一节。"
+        },
+        {
           "key": "mute_video",
           "type": "boolean",
           "label": "播放时静音",
@@ -96,11 +110,11 @@
           "key": "playback_rate",
           "type": "number",
           "label": "视频倍速",
-          "default": 1,
+          "default": 4,
           "min": 0.5,
           "max": 4,
           "step": 0.25,
-          "help": "允许 0.5–4 倍速；开启“强制保持倍速”后，播放器改写倍速会被恢复。过高倍速可能不被学习通计入有效时长。"
+          "help": "默认 4×（允许的最高倍速）；开启“强制保持倍速”后，播放器改写倍速会被恢复。过高倍速可能不被学习通计入有效时长。"
         },
         {
           "key": "keep_playback_rate",

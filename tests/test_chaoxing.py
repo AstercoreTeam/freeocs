@@ -648,3 +648,73 @@ def test_chaoxing_skip_toggles_live_in_console_settings(tmp_path: Path, monkeypa
     finally:
         host.close()
         manager.close()
+
+def test_chaoxing_video_only_and_no_replay() -> None:
+    import json
+
+    manifest = json.loads(
+        (Path(__file__).resolve().parent.parent / "packages/src/chaoxing/manifest.json")
+        .read_text(encoding="utf-8")
+    )
+    keys = {field["key"]: field for section in manifest["settings"] for field in section["fields"]}
+    assert keys["video_only"]["type"] == "boolean"
+    assert keys["video_only"]["default"] is False
+
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "CFG.videoOnly = settings.video_only === true" in agent
+    assert "仅自动播放视频：跳过本页题目" in agent
+    assert "仅自动播放视频：跳过题目页" in agent
+    assert "function videoAlreadyDone(video)" in agent
+    assert "function markVideoPlayed(video)" in agent
+    assert "foc-cx-played-videos" in agent
+    assert "视频已完成，跳过重复播放" in agent
+
+
+def test_chaoxing_dismisses_pending_task_dialog() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "function findPendingTaskDialog()" in agent
+    assert "还有任务点未完成" in agent
+    assert "选择“${pendingDialog.label}”" in agent or "pendingDialog.label" in agent
+
+
+def test_chaoxing_views_document_tasks_once() -> None:
+    import json
+
+    root = Path(__file__).resolve().parent.parent
+    manifest = json.loads((root / "packages/src/chaoxing/manifest.json").read_text(encoding="utf-8"))
+    keys = {field["key"]: field for section in manifest["settings"] for field in section["fields"]}
+    assert keys["auto_view_document"]["type"] == "boolean"
+    assert keys["auto_view_document"]["default"] is True
+
+    agent = (root / "packages/src/chaoxing/web/page-agent.js").read_text(encoding="utf-8")
+    assert "CFG.autoViewDocument = settings.auto_view_document !== false" in agent
+    assert "function findDocTask()" in agent
+    assert "async function viewDocumentTask(task)" in agent
+    assert "foc-cx-viewed-docs" in agent
+    assert "文档/PPT 已完成，跳过重复浏览" in agent
+
+
+def test_chaoxing_plays_every_video_on_the_page() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "function pageVideos()" in agent
+    assert "async function scrollVideoIntoView(video)" in agent
+    assert "async function waitVideoReady(video" in agent
+    assert "本页检测到 ${pendingVideos.length} 个视频任务点" in agent
+    # 已完成的判断只看播放器自己的界面文本，避免父页面“已完成”误伤同页其它视频
+    assert "video.ownerDocument?.body?.innerText" in agent
+
+
+def test_chaoxing_kicks_lazy_video_player() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    assert "function kickVideoPlayer(video)" in agent
+    assert "vjs-big-play-button" in agent
+    assert "视频地址为空，跳过该视频" in agent
+    assert "视频尚未加载出时长，本轮先跳过" not in agent

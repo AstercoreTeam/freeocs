@@ -74,14 +74,14 @@
           "key": "video_rate",
           "type": "select",
           "label": "视频播放倍速",
-          "default": "1",
+          "default": "2",
           "options": [
             { "value": "1", "label": "1.0x（按平台计时，最稳妥）" },
             { "value": "1.25", "label": "1.25x" },
             { "value": "1.5", "label": "1.5x" },
-            { "value": "2", "label": "2.0x" }
+            { "value": "2", "label": "2.0x（最高，默认）" }
           ],
-          "help": "U校园可能按实际观看时长统计进度，加速有风险；默认 1.0x。"
+          "help": "默认 2.0×（平台允许的最高倍速）。U校园可能按实际观看时长统计进度，加速有风险，可调回 1.0x。"
         },
         {
           "key": "asr_language",

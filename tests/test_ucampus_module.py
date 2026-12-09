@@ -383,7 +383,8 @@ def test_ucampus_publish_shell_falls_back_after_timeout(ucampus_host) -> None:
     first = host.handle_agent_request("ucampus", "poll", payload)
     assert first["command"] is None
 
-    host.get("ucampus").module._activated_at -= 5
+    # The page-started run lives in its own per-tab session now.
+    host.get("ucampus").sessions["302"]._activated_at -= 5
     second = host.handle_agent_request("ucampus", "poll", payload)
 
     assert second["lease"] is True
@@ -416,7 +417,7 @@ def test_page_agent_has_no_auto_submit() -> None:
     assert "isUnsafeActionLabel" in code
     assert "pageContextForModel" in code
     assert "正确答案：" in code
-    assert "await dragSortable(list[from], list[target]" in code
+    assert "排序/匹配答案已显示在面板；请手动拖拽后提交" in code
     assert "window.confirm" in code
     assert "save-page" in code
     assert "radioGroups" in code
@@ -431,7 +432,7 @@ def test_page_agent_has_no_auto_submit() -> None:
     assert "discussionEditorText" in code
     assert "pointerdown" in code
     assert "initialVideoWithQuestions" in code
-    assert "videoWithQuestions && !videoTranscript" in code
+    assert "videoWithQuestions && videoNeedsTranscript && !videoTranscript" in code
     assert "isPublishFrame" in code
     assert "processPublishGroups" in code
     publish_start = code.index("async function processPublishGroups")
@@ -584,13 +585,15 @@ def test_page_agent_uses_virtual_mouse_for_controls() -> None:
     assert "if (visible(element)) virtualClick(element);" in code
 
 
-def test_page_agent_drags_matching_meanings() -> None:
+def test_page_agent_shows_matching_answers_without_dragging() -> None:
     code = AGENT.read_text(encoding="utf-8")
-    assert "async function dragMatchingOptions(" in code
     assert "sequence-reply-view-item-text" in code
-    assert "matchingDragged" in code
-    assert "已用虚拟鼠标完成匹配拖拽" in code
-    assert "async function dragSortable(source, target, after = false)" in code
+    assert "排序/匹配正确答案" in code
+    assert "排序/匹配答案已显示在面板；请手动拖拽后提交" in code
+    # 匹配题按用户要求不自动拖动，只给答案
+    assert "dragMatchingOptions" not in code
+    assert "dragSortable" not in code
+    assert "已用虚拟鼠标完成匹配拖拽" not in code
 
 
 def test_page_agent_control_panel_is_draggable() -> None:
@@ -606,18 +609,19 @@ def test_page_agent_control_panel_is_draggable() -> None:
 
 def test_page_agent_detects_role_play_before_other_detectors() -> None:
     code = AGENT.read_text(encoding="utf-8")
-    start = code.index("function rolePlayState(")
-    end = code.index("async function chooseRolePlayRole(", start)
+    start = code.index("function answerControls(")
+    tail = code[start + 1 :]
+    end = start + 1 + tail.index("\n  function ")
     section = code[start:end]
     # Step 1 (role cards) and step 2 (recorder + dialogue) must both be recognised.
-    assert ".question-role-play" in section
-    assert ".role-list .role" in section
-    assert ".role-reply" in section
-    assert "roleplay-setup" in section
-    assert ".list-item-review" in section
-    controls_start = code.index("function answerControls()")
-    controls_end = code.index("const selfCheck = selfCheckControls(doc);", controls_start)
-    assert "rolePlayState(doc)" in code[controls_start:controls_end]
+    assert ".question-role-play, .role-play-wrapper, .role-list-wrapper" in section
+    assert "Start role-play|role-play part of the conversation" in section
+    assert '"roleplay"' in section
+    # 角色扮演页没有题干，不能先点页面动作跳过去。
+    process_start = code.index("async function processQuestionInner(")
+    process_end = code.index("const summaryAction", process_start)
+    process_section = code[process_start:process_end]
+    assert "earlyRolePlay" in process_section
 
 
 def test_page_agent_records_role_play_line_by_line() -> None:
@@ -627,20 +631,17 @@ def test_page_agent_records_role_play_line_by_line() -> None:
     section = code[start:end]
     # The learner's role is picked from the page, each line is gated on the
     # page recorder, and the segment is stopped on its own ring.
-    assert "chooseRolePlayRole" in section
+    assert ".role-list .role" in section
     assert ".record-seat" in section
-    assert "waitRolePlayRecording" in section
-    assert "rolePlayRecorderState" in section
-    assert ".list-item-review.active .pause-circle-player" in section
+    assert "pause-circle-player" in section
+    assert "role-play-quiz .list-item-review" in section
     assert "__ucaDubbingStream" in section
     assert "/api/speech" in section
-    # The page recorder stops the consumed stream's tracks after each take, so
-    # every line must get a fresh MediaStream.
-    assert "freshStream" in section
+    # Every line must get a fresh MediaStream: the page recorder stops the
+    # consumed stream's tracks after each take.
     assert "createMediaStreamDestination" in section
-    assert '"partial"' in section
-    assert "未自动完成" in section
-    assert "roleplay-setup" in code
+    assert "average < 75" in section
+    assert "未提交" in section
     # The mic icon and the per-line ring are SVGs: click() does not exist on
     # SVGElement, so virtualClick has to dispatch a real click event.
     click_start = code.index("function virtualClick(")
@@ -673,3 +674,20 @@ def test_ucampus_set_option_updates_setting(ucampus_host) -> None:
         "ucampus", "poll", {"client_id": "c1", "has_content": True, "running": True}
     )
     assert poll["settings"]["direct_answer"] is True
+
+def test_ucampus_prefers_next_header_task() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function nextHeaderTask()" in code
+    assert "pc-header-tasks-row" in code
+    assert "pc-header-task-activity" in code
+    # 头部任务要排在侧边目录跳转之前
+    assert code.index("const headerTask = nextHeaderTask();") < code.index(
+        "const menu = nextMenuTarget();"
+    )
+
+
+def test_ucampus_detects_new_roleplay_layout() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    assert ".question-role-play, .role-play-wrapper, .role-list-wrapper" in code
+    assert '".role-list .role"' in code
+    assert "Start role-play" in code
