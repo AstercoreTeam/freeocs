@@ -1,0 +1,53 @@
+/* Copyright 2026 AstercoreTeam
+   Copyright 2026 qincnd <qincnd@qq.com>
+   Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
+   SPDX-License-Identifier: AGPL-3.0-only */
+
+.oc-panel {
+  display: grid;
+  gap: 2px;
+}
+
+.oc-message {
+  padding: 8px 10px;
+  border: 1px solid var(--border, #e3e8f0);
+  border-radius: 8px;
+  background: var(--surface-2, #f7f9fc);
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.oc-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted, #68748a);
+  cursor: pointer;
+}
+
+.oc-toggle input {
+  width: 15px;
+  height: 15px;
+}
+
+.oc-safety {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.08);
+  color: #92400e;
+  font-size: 12px;
+}
+
+.oc-help {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--muted, #68748a);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.oc-panel .kv dd {
+  word-break: break-all;
+}

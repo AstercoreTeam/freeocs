@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "id": "oneclass",
+  "name": "OneClass 一课英语",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "OneClass 精讲计划自动练习：按周进入听力、选词填空、阅读理解、段落匹配、翻译与作文，听力优先用页面原文，其余交给模型作答并回填，默认停在提交前。",
+  "author": "llmFWL",
+  "license": "AGPL-3.0-only",
+  "entry": "main:setup",
+  "platform": "web",
+  "requires": [
+    "llm.chat",
+    "web.bridge"
+  ],
+  "optional_requires": [
+    "media.asr"
+  ],
+  "provides": {},
+  "dependencies": [],
+  "min_app_version": "0.2.0",
+  "web": {
+    "allowed_hosts": [
+      "oneclass.cn",
+      "*.oneclass.cn"
+    ]
+  },
+  "page_agents": [
+    {
+      "id": "oneclass",
+      "matches": [
+        "*://stu.oneclass.cn/*",
+        "*://*.oneclass.cn/*"
+      ],
+      "entry": "web/page-agent.js"
+    }
+  ],
+  "panels": [
+    {
+      "id": "oneclass_console",
+      "title": "OneClass 状态",
+      "entry": "web/panel.js",
+      "styles": [
+        "web/panel.css"
+      ],
+      "order": 110
+    }
+  ],
+  "settings": [
+    {
+      "id": "oneclass",
+      "title": "OneClass 一课英语",
+      "order": 340,
+      "fields": [
+        {
+          "key": "auto_enter",
+          "type": "boolean",
+          "label": "从计划页自动进入练习",
+          "default": true,
+          "help": "点“开始”后自动进入计划里第一个未完成的练习；关闭后只提示下一题。"
+        },
+        {
+          "key": "auto_advance",
+          "type": "boolean",
+          "label": "提交后自动进入下一题",
+          "default": true,
+          "help": "你在页面上自己点“完成”并提交后，模块会自动回到计划页并打开下一题。"
+        },
+        {
+          "key": "auto_submit",
+          "type": "boolean",
+          "label": "自动提交",
+          "default": false,
+          "help": "默认关闭：只填入答案，停在“完成”按钮前，请自己核对后提交。"
+        },
+        {
+          "key": "week_policy",
+          "type": "select",
+          "label": "选题范围",
+          "default": "current",
+          "options": [
+            {
+              "value": "current",
+              "label": "只做当前周"
+            },
+            {
+              "value": "next_incomplete",
+              "label": "当前周做完后继续下一周"
+            },
+            {
+              "value": "all",
+              "label": "从第 1 周开始按顺序做"
+            }
+          ],
+          "help": "“当前周”指计划页顶部选中的周次。"
+        },
+        {
+          "key": "skip_finished",
+          "type": "boolean",
+          "label": "跳过已完成的练习",
+          "default": true,
+          "help": "已提交过的练习会显示“重新练习”，默认跳过；关闭后可重做。"
+        },
+        {
+          "key": "max_exercises",
+          "type": "integer",
+          "label": "每次最多练习数",
+          "default": 12,
+          "min": 1,
+          "max": 100,
+          "step": 1
+        },
+        {
+          "key": "prefer_transcript",
+          "type": "boolean",
+          "label": "听力优先使用页面原文",
+          "default": true,
+          "help": "OneClass 练习页自带听力原文（含末尾的小题），直接交给模型，比转写更快更准。"
+        },
+        {
+          "key": "asr_fallback",
+          "type": "boolean",
+          "label": "没有原文时转写音频",
+          "default": true,
+          "help": "仅当页面没有听力原文时，下载音频交给本地语音转写（需要安装语音转写插件）。"
+        },
+        {
+          "key": "answer_timeout",
+          "type": "number",
+          "label": "模型答题超时（秒）",
+          "default": 180,
+          "min": 15,
+          "max": 900,
+          "step": 15
+        },
+        {
+          "key": "answer_temperature",
+          "type": "number",
+          "label": "模型温度",
+          "default": 0.2,
+          "min": 0,
+          "max": 1,
+          "step": 0.1
+        },
+        {
+          "key": "log_questions",
+          "type": "boolean",
+          "label": "把题干写入日志",
+          "default": false
+        }
+      ]
+    }
+  ]
+}
