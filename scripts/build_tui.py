@@ -36,6 +36,46 @@ CLEAR = "\x1b[2J\x1b[H"
 HIDE_CURSOR = "\x1b[?25l"
 SHOW_CURSOR = "\x1b[?25h"
 
+# One-click presets shown at the top of the menu.  ``custom`` is the default
+# and keeps the historical per-toggle behaviour.
+PRESETS: dict[str, dict[str, object]] = {
+    "full": {
+        "label": "全量发布（模型 + Chromium + 便携 zip + 安装包 + 离线包 + OTA）",
+        "models": True,
+        "chromium": True,
+        "zip": True,
+        "installer": True,
+        "ota": True,
+    },
+    "ota": {
+        "label": "仅 OTA 更新包（重建内置包 + 扩展，再打 OTA）",
+        "only_ota": True,
+    },
+    "app": {
+        "label": "仅桌面应用（模型 + 便携 zip，不含安装包/OTA）",
+        "models": True,
+        "chromium": False,
+        "zip": True,
+        "installer": False,
+        "ota": False,
+    },
+    "slim": {
+        "label": "精简应用（无模型 / 无 Chromium，含便携 zip）",
+        "models": False,
+        "chromium": False,
+        "zip": True,
+        "installer": False,
+        "ota": False,
+    },
+    "packages": {
+        "label": "仅内置包（packages/dist/*.focpkg）",
+        "only_packages": True,
+    },
+    "custom": {"label": "自定义（逐项开关）"},
+}
+PRESET_ORDER = ("full", "ota", "app", "slim", "packages", "custom")
+
+
 
 @dataclass
 class Row:
@@ -57,8 +97,14 @@ class MenuState:
     model_selected: dict[str, bool] = field(init=False)
     onefile: bool = False
     make_zip: bool = True
+    installer: bool = True
+    ota: bool = True
+    preset: str = "custom"
+    only_ota: bool = False
+    only_packages: bool = False
     cursor: int = 0
     message: str = ""
+    _custom_snapshot: dict[str, object] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         complete = [item for item in self.models if item.get("complete")]
@@ -66,6 +112,11 @@ class MenuState:
         self.chromium = False
         self.models_enabled = bool(complete)
         self.model_selected = {str(item["id"]): True for item in complete}
+        self.preset = "custom"
+        self.installer = True
+        self.ota = True
+        self.only_ota = False
+        self.only_packages = False
         self.cursor = self._first_enabled()
 
     @property
@@ -84,9 +135,13 @@ class MenuState:
 
     @property
     def all_selected(self) -> bool:
-        checks = [] if self.onefile else [self.make_zip]
-        if not self.onefile and self.chromium_available:
-            checks.append(self.chromium)
+        if self.only_ota or self.only_packages:
+            return False
+        checks: list[bool] = [self.ota]
+        if not self.onefile:
+            checks.extend([self.make_zip, self.installer])
+            if self.chromium_available:
+                checks.append(self.chromium)
         if self.complete_models:
             checks.append(
                 self.models_enabled
@@ -94,16 +149,99 @@ class MenuState:
             )
         return bool(checks) and all(checks)
 
+    @property
+    def preset_label(self) -> str:
+        return str(PRESETS.get(self.preset, PRESETS["custom"])["label"])
+
+    def _snapshot(self) -> dict[str, object]:
+        return {
+            "models_enabled": self.models_enabled,
+            "model_selected": dict(self.model_selected),
+            "chromium": self.chromium,
+            "onefile": self.onefile,
+            "make_zip": self.make_zip,
+            "installer": self.installer,
+            "ota": self.ota,
+        }
+
+    def _restore_custom(self) -> None:
+        snapshot = self._custom_snapshot
+        if not snapshot:
+            return
+        self.models_enabled = bool(snapshot["models_enabled"])
+        self.model_selected = dict(snapshot["model_selected"])  # type: ignore[arg-type]
+        self.chromium = bool(snapshot["chromium"])
+        self.onefile = bool(snapshot["onefile"])
+        self.make_zip = bool(snapshot["make_zip"])
+        self.installer = bool(snapshot["installer"])
+        self.ota = bool(snapshot["ota"])
+
+    def _mark_custom(self) -> None:
+        self.preset = "custom"
+        self.only_ota = False
+        self.only_packages = False
+        self._custom_snapshot = self._snapshot()
+
+    def set_preset(self, name: str) -> None:
+        """Apply a named preset; ``custom`` restores the last manual state."""
+        if name not in PRESETS:
+            raise ValueError(f"未知预设：{name}")
+        if name == "custom":
+            self._restore_custom()
+            self.preset = "custom"
+            self.only_ota = False
+            self.only_packages = False
+        else:
+            if self.preset == "custom":
+                self._custom_snapshot = self._snapshot()
+            spec = PRESETS[name]
+            self.preset = name
+            self.only_ota = bool(spec.get("only_ota", False))
+            self.only_packages = bool(spec.get("only_packages", False))
+            self.onefile = False
+            self.models_enabled = bool(spec.get("models", False)) and bool(self.complete_models)
+            for item in self.complete_models:
+                self.model_selected[str(item["id"])] = self.models_enabled
+            self.chromium = bool(spec.get("chromium", False)) and self.chromium_available
+            self.make_zip = bool(spec.get("zip", False))
+            self.installer = bool(spec.get("installer", False))
+            self.ota = bool(spec.get("ota", False)) or name == "ota"
+        self.message = ""
+        self._normalize_cursor()
+
+    def cycle_preset(self, delta: int = 1) -> None:
+        index = PRESET_ORDER.index(self.preset) if self.preset in PRESET_ORDER else 0
+        self.set_preset(PRESET_ORDER[(index + delta) % len(PRESET_ORDER)])
+
     def rows(self) -> list[Row]:
-        rows = [Row("_components", "组件", kind="header")]
-        rows.append(Row("all", "全部打包（当前模式可用组件 + 全部模型）", checked=self.all_selected))
+        editable = not (self.only_ota or self.only_packages)
+        rows = [
+            Row("_presets", "打包预设（←/→ 切换）", kind="header"),
+            Row("preset", self.preset_label, kind="choice"),
+        ]
+        if self.only_ota:
+            rows.append(
+                Row(
+                    "_mode",
+                    "仅 OTA：重建内置包 + 扩展，生成 OTA 压缩包；不构建应用/安装包",
+                    kind="note",
+                )
+            )
+        elif self.only_packages:
+            rows.append(
+                Row("_mode", "仅内置包：只生成 packages/dist/*.focpkg", kind="note")
+            )
+        rows.append(Row("_components", "组件", kind="header"))
+        rows.append(
+            Row("all", "全部打包（当前模式可用组件 + 全部模型）", enabled=editable, checked=self.all_selected)
+        )
         rows.append(
             Row(
                 "chromium",
                 "Chromium 浏览器（约 470 MB）"
                 if not self.onefile
                 else "Chromium 浏览器（单文件模式不打包）",
-                enabled=self.chromium_available and not self.onefile,
+                enabled=editable and self.chromium_available and not self.onefile,
                 checked=self.chromium,
             )
         )
@@ -113,7 +251,7 @@ class MenuState:
                 f"本地语音模型（{len(self.complete_models)} 个可用）"
                 if self.complete_models
                 else "本地语音模型（未找到）",
-                enabled=bool(self.complete_models),
+                enabled=editable and bool(self.complete_models),
                 checked=self.models_enabled,
             )
         )
@@ -129,7 +267,7 @@ class MenuState:
                     Row(
                         f"model:{model_id}",
                         label,
-                        enabled=bool(self.models_enabled and complete),
+                        enabled=editable and self.models_enabled and complete,
                         checked=bool(self.model_selected.get(model_id)),
                     )
                 )
@@ -138,6 +276,7 @@ class MenuState:
             Row(
                 "onefile",
                 "单文件 exe（可选，源码 + 模型）",
+                enabled=editable,
                 checked=self.onefile,
             )
         )
@@ -145,8 +284,24 @@ class MenuState:
             Row(
                 "zip",
                 "生成 llmFWL.zip 发布压缩包" if not self.onefile else "zip（单文件模式不生成）",
-                enabled=not self.onefile,
+                enabled=editable and not self.onefile,
                 checked=self.make_zip,
+            )
+        )
+        rows.append(
+            Row(
+                "installer",
+                "生成安装包与离线包（需要 Inno Setup / 7-Zip）",
+                enabled=editable,
+                checked=self.installer,
+            )
+        )
+        rows.append(
+            Row(
+                "ota",
+                "生成 OTA 更新包",
+                enabled=editable,
+                checked=self.ota,
             )
         )
         rows.append(Row("_actions", "操作", kind="header"))
@@ -187,22 +342,28 @@ class MenuState:
                 return
 
     def set_all(self, value: bool) -> None:
+        if self.only_ota or self.only_packages:
+            return
         self.models_enabled = bool(value and self.complete_models)
         for item in self.complete_models:
             self.model_selected[str(item["id"])] = bool(value)
         if not self.onefile:
             self.chromium = bool(value and self.chromium_available)
             self.make_zip = bool(value)
+            self.installer = bool(value)
+            self.ota = bool(value)
+        self._mark_custom()
         self.message = ""
         self._normalize_cursor()
 
     def set_models_enabled(self, value: bool) -> None:
-        if not self.complete_models:
+        if self.only_ota or self.only_packages or not self.complete_models:
             return
         self.models_enabled = bool(value)
         if value and not any(self.model_selected.values()):
             for item in self.complete_models:
                 self.model_selected[str(item["id"])] = True
+        self._mark_custom()
         self.message = ""
         self._normalize_cursor()
 
@@ -211,21 +372,29 @@ class MenuState:
             return
         if row.key == "all":
             self.set_all(value)
-        elif row.key == "chromium":
+            return
+        if row.key == "chromium":
             self.chromium = value
         elif row.key == "models":
             self.set_models_enabled(value)
+            return
         elif row.key == "onefile":
             self.onefile = value
             if value:
                 self.chromium = False
                 self.make_zip = False
+                self.installer = False
         elif row.key == "zip":
             self.make_zip = value
+        elif row.key == "installer":
+            self.installer = value
+        elif row.key == "ota":
+            self.ota = value
         elif row.key.startswith("model:"):
             model_id = row.key.split(":", 1)[1]
             if model_id in self.model_selected:
                 self.model_selected[model_id] = value
+        self._mark_custom()
         self.message = ""
         self._normalize_cursor()
 
@@ -235,6 +404,9 @@ class MenuState:
         self.set_row(row, not row.checked)
 
     def validate(self) -> bool:
+        if self.only_ota or self.only_packages:
+            self.message = ""
+            return True
         if self.models_enabled and not self.selected_model_ids:
             self.message = "请至少选择一个模型，或取消“本地语音模型”。"
             return False
@@ -274,9 +446,14 @@ def render_lines(state: MenuState, width: int = 88) -> list[str]:
         if row.kind == "header":
             lines.append(f"{BOLD}{row.label}{RESET}")
             continue
+        if row.kind == "note":
+            lines.append(f"{DIM}  {row.label}{RESET}")
+            continue
         selected = index == state.cursor
         prefix = f"{CYAN}>{RESET} " if selected else "  "
-        if row.kind == "action":
+        if row.kind == "choice":
+            text = row.label
+        elif row.kind == "action":
             text = row.label
         else:
             box = "[x]" if row.checked else "[ ]"
@@ -405,6 +582,9 @@ def _interactive(state: MenuState) -> bool:
                             elif row.key == "quit":
                                 return False
                         continue
+                    if row.kind == "choice":
+                        state.cycle_preset(-1 if key == "left" else 1)
+                        continue
                     state.set_row(row, key == "right" if key != "space" else not row.checked)
                 elif key == "enter":
                     row = state.current_row()
@@ -413,6 +593,8 @@ def _interactive(state: MenuState) -> bool:
                             return True
                     elif row.key == "quit":
                         return False
+                    elif row.kind == "choice":
+                        state.cycle_preset(1)
                     elif row.kind == "toggle":
                         state.toggle(row)
                 elif key == "all":
@@ -436,12 +618,19 @@ def run_build(state: MenuState) -> int:
         make_zip=state.make_zip,
         onefile=state.onefile,
         executable=sys.executable,
+        installer=state.installer,
+        ota=state.ota,
+        only_ota=state.only_ota,
+        only_packages=state.only_packages,
     )
     print()
     print(f"{BOLD}开始打包{RESET}")
+    print(f"  预设：{state.preset_label}")
     print(f"  Chromium：{'是' if state.chromium else '否'}")
     print(f"  模型：{', '.join(state.selected_model_ids) if state.selected_model_ids else '不打包'}")
     print(f"  生成 zip：{'是' if state.make_zip and not state.onefile else '否'}")
+    print(f"  安装包/离线包：{'是' if state.installer and not state.only_ota and not state.only_packages else '否'}")
+    print(f"  OTA 更新包：{'是' if state.ota and not state.only_packages else '否'}")
     print(f"  单文件 exe：{'是' if state.onefile else '否'}")
     print(f"  输出目录：{state.output_dir}")
     print()
@@ -451,6 +640,12 @@ def run_build(state: MenuState) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="llmFWL 终端打包工具")
     parser.add_argument("--demo", action="store_true", help="只打印菜单，不进入交互")
+    parser.add_argument(
+        "--preset",
+        choices=list(PRESET_ORDER),
+        default=None,
+        help="启动时选择打包预设（默认 custom，保持逐项开关）",
+    )
     parser.add_argument(
         "--output-dir", type=Path, default=None, help="输出目录（默认 dist/）"
     )
@@ -463,6 +658,8 @@ def main(argv: list[str] | None = None) -> int:
         models=models,
         output_dir=(args.output_dir or ROOT / "dist").expanduser(),
     )
+    if args.preset:
+        state.set_preset(args.preset)
     if args.demo:
         print("\n".join(render_lines(state)))
         return 0

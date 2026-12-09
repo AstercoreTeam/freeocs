@@ -8,12 +8,15 @@
 
 > 设计文档见 [`docs/README.md`](docs/README.md)。
 
+llmFWL 
+llm Fuck Water Lesson!
+
 ## 当前状态
 
 - 框架：zip 插件/模块、能力注册、设置页、操作指南、日志、事件
 - 浏览器扩展：Chromium MV3 + Firefox，页面 Agent 注入、DOM 操作、模块 API 代理
 - 内置插件：LLM、选择题、TTS、ASR、OCR
-- 内置模块：**U校园（网页）**、**WE Learn（网页）**、**智慧树（网页）**、**学习通（网页）**
+- 内置模块：**U校园（网页）**、**WE Learn（网页）**、**智慧树（网页）**、**学习通（网页）**、**OneClass 一课英语（网页）**
 - 内置浏览器：**Thorium 138.0.7204.303**（Chromium 分支，带 H.264/AAC，项目：https://github.com/Alex313031/Thorium-Win）
 - 安全：默认关闭自动提交；U校园、智慧树与学习通面板可显式开启
 
@@ -146,6 +149,25 @@ dist/llmFWL/
   llmFWL.exe
   source/            # main.py、freeocs/、web/、packages/、scripts/ 等源码
   _internal/         # 依赖与 models/
+```
+
+菜单顶部先选“打包预设”（←/→ 切换），再按需微调：
+
+| 预设 | 内容 |
+| --- | --- |
+| 全量发布 | 内置包 + 扩展 + OTA + 应用 + 全部模型 + Chromium + 便携 zip + 安装包/离线包 |
+| 仅 OTA 更新包 | 重建内置包 + 扩展，只生成 `dist/llmFWL-ota-<版本>.zip`，不构建应用 |
+| 仅桌面应用 | 内置包 + 扩展 + OTA + 应用 + 模型 + 便携 zip，不生成安装包/离线包 |
+| 精简应用 | 无模型、无 Chromium 的桌面应用，仍生成便携 zip |
+| 仅内置包 | 只生成 `packages/dist/*.focpkg` |
+| 自定义 | 保持原来的逐项开关；改动任意开关后自动切回“自定义” |
+
+也可以在命令行直接选预设或只打 OTA：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_tui.py --preset ota
+.venv\Scripts\python.exe scripts\build_release.py --only-ota
+.venv\Scripts\python.exe scripts\build_release.py --only-packages
 ```
 
 同时生成 `dist\llmFWL.zip`。Chromium 默认不打包，需要时在 TUI 里勾选。

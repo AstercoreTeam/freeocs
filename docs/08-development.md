@@ -186,6 +186,23 @@ extension/dist/
 默认生成“源代码 + exe”目录包：`dist/llmFWL/llmFWL.exe`、`dist/llmFWL/source/` 和 `dist/llmFWL/_internal/models/`，并生成 zip；Chromium 默认不打包，需要时再勾选。
 「单文件 exe」是可选项；勾选后 Chromium/zip 会自动禁用，输出 `dist/llmFWL.exe`。
 
+菜单顶部先选“打包预设”（←/→ 切换），改动任意开关会自动回到“自定义”：
+
+| 预设 | 内容 |
+| --- | --- |
+| 全量发布 | 内置包 + 扩展 + OTA + 应用 + 全部模型 + Chromium + 便携 zip + 安装包/离线包 |
+| 仅 OTA 更新包 | 重建内置包 + 扩展，只生成 `dist/llmFWL-ota-<版本>.zip`，不构建应用 |
+| 仅桌面应用 | 内置包 + 扩展 + OTA + 应用 + 模型 + 便携 zip，不生成安装包/离线包 |
+| 精简应用 | 无模型、无 Chromium 的桌面应用，仍生成便携 zip |
+| 仅内置包 | 只生成 `packages/dist/*.focpkg` |
+| 自定义 | 保持逐项开关；修改后自动切回此预设 |
+
+```powershell
+.venv\Scripts\python.exe scripts\build_tui.py --preset ota
+.venv\Scripts\python.exe scripts\build_release.py --only-ota
+.venv\Scripts\python.exe scripts\build_release.py --only-packages
+```
+
 TUI 打包开始时会自动清理 `pip-*`、`tmp*`、`pytest-of-*`、`torchinductor_execution` 和 `build/freeocs-*` 残留目录，完成后输出 zip 路径及 `file:///...` 链接。
 
 构建前会检查输出目录：如果 `dist/llmFWL` 里的 llmFWL 或内置 Chromium 仍在运行，会先结束这些进程

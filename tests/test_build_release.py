@@ -158,6 +158,9 @@ def test_default_model_sources_merges_root_and_data(
     monkeypatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(build_release, "ROOT", tmp_path)
+    # Point the user model dir somewhere empty: a developer checkout with
+    # models/ installed would otherwise add a third source and fail the test.
+    monkeypatch.setenv("FREEOCS_MODELS_DIR", str(tmp_path / "user-models"))
     (tmp_path / "data" / "models").mkdir(parents=True)
     (tmp_path / "models").mkdir()
     assert build_release.default_model_sources() == [
@@ -194,3 +197,60 @@ def test_release_wiring_can_disable_optional_assets(
     assert args == 0
     assert calls["models"] is None
     assert calls["chromium"] is None
+
+
+def test_only_packages_stops_before_extension_and_app(
+    monkeypatch, tmp_path: Path
+) -> None:
+    calls: list[str] = []
+
+    monkeypatch.setattr(build_release, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        "scripts.build_packages.main",
+        lambda argv: calls.append("packages") or 0,
+    )
+    monkeypatch.setattr(
+        "scripts.build_extension.build",
+        lambda: calls.append("extension") or [],
+    )
+    monkeypatch.setattr(
+        "scripts.build_app.build",
+        lambda **kwargs: calls.append("app") or (tmp_path / "llmFWL"),
+    )
+
+    code = build_release.main(
+        ["--only-packages", "--output-dir", str(tmp_path / "out")]
+    )
+
+    assert code == 0
+    assert calls == ["packages"]
+
+
+def test_only_ota_builds_packages_extension_and_ota(
+    monkeypatch, tmp_path: Path
+) -> None:
+    calls: list[str] = []
+
+    monkeypatch.setattr(build_release, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        "scripts.build_packages.main",
+        lambda argv: calls.append("packages") or 0,
+    )
+    monkeypatch.setattr(
+        "scripts.build_extension.build",
+        lambda: calls.append("extension") or [],
+    )
+    monkeypatch.setattr(
+        "scripts.build_ota.build",
+        lambda **kwargs: calls.append("ota")
+        or {"path": str(tmp_path / "ota.zip"), "files": 3, "bytes": 10},
+    )
+    monkeypatch.setattr(
+        "scripts.build_app.build",
+        lambda **kwargs: calls.append("app") or (tmp_path / "llmFWL"),
+    )
+
+    code = build_release.main(["--only-ota", "--output-dir", str(tmp_path / "out")])
+
+    assert code == 0
+    assert calls == ["packages", "extension", "ota"]

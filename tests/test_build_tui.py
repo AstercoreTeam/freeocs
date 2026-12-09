@@ -88,8 +88,9 @@ def test_navigation_skips_disabled_rows() -> None:
     )
 
     state.cursor = state._first_enabled()
+    assert state.current_row().key == "preset"
     state.move(1)
-    assert state.current_row().key == "onefile"
+    assert state.current_row().key == "all"
 
 
 def test_release_command_onefile_skips_browser_and_zip() -> None:
@@ -178,4 +179,103 @@ def test_quit_returns_without_building(monkeypatch) -> None:
     )
 
     assert build_tui._interactive(state) is False
+
+
+def test_full_preset_enables_everything() -> None:
+    state = build_tui.MenuState(chromium_available=True, models=_models())
+
+    state.set_preset("full")
+
+    assert state.preset == "full"
+    assert state.chromium is True
+    assert state.models_enabled is True
+    assert state.make_zip is True
+    assert state.installer is True
+    assert state.ota is True
+    assert state.only_ota is False
+    assert state.all_selected is True
+
+
+def test_ota_preset_disables_app_components() -> None:
+    state = build_tui.MenuState(chromium_available=True, models=_models())
+
+    state.set_preset("ota")
+    rows = {row.key: row for row in state.rows()}
+
+    assert state.only_ota is True
+    assert state.only_packages is False
+    assert state.models_enabled is False
+    assert state.make_zip is False
+    assert state.installer is False
+    assert state.ota is True
+    assert rows["all"].enabled is False
+    assert rows["chromium"].enabled is False
+    assert rows["installer"].enabled is False
+    assert state.validate() is True
+
+
+def test_custom_preset_restores_manual_toggles() -> None:
+    state = build_tui.MenuState(chromium_available=True, models=_models())
+    state.set_row(_row(state, "zip"), False)
+    assert state.preset == "custom"
+
+    state.set_preset("full")
+    assert state.make_zip is True
+
+    state.set_preset("custom")
+    assert state.make_zip is False
+    assert state.models_enabled is True
+    assert state.installer is True
+    assert state.ota is True
+
+
+def test_toggle_after_preset_switches_to_custom() -> None:
+    state = build_tui.MenuState(chromium_available=True, models=_models())
+
+    state.set_preset("full")
+    state.set_row(_row(state, "chromium"), False)
+
+    assert state.preset == "custom"
+    assert state.chromium is False
+    assert state.installer is True
+    assert state.ota is True
+
+
+def test_preset_cycles_in_both_directions() -> None:
+    state = build_tui.MenuState(chromium_available=True, models=[])
+
+    state.set_preset("custom")
+    state.cycle_preset(1)
+    assert state.preset == "full"
+    state.cycle_preset(-1)
+    assert state.preset == "custom"
+
+
+def test_release_command_for_ota_and_packages() -> None:
+    from scripts import build_release
+
+    ota = build_release.release_command(
+        chromium=False,
+        model_ids=[],
+        only_ota=True,
+    )
+    assert "--only-ota" in ota
+    assert "--no-models" not in ota
+
+    packages = build_release.release_command(
+        chromium=False,
+        model_ids=[],
+        only_packages=True,
+    )
+    assert "--only-packages" in packages
+    assert "--only-ota" not in packages
+
+    narrow = build_release.release_command(
+        chromium=False,
+        model_ids=["kanade"],
+        installer=False,
+        ota=False,
+    )
+    assert "--no-installer" in narrow
+    assert "--no-ota" in narrow
 

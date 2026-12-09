@@ -322,9 +322,23 @@ def release_command(
     make_zip: bool = True,
     onefile: bool = False,
     executable: str | None = None,
+    installer: bool = True,
+    ota: bool = True,
+    only_ota: bool = False,
+    only_packages: bool = False,
 ) -> list[str]:
     """Build the build_release.py argument list for an interactive front-end."""
     command = [executable or sys.executable, str(ROOT / "scripts" / "build_release.py")]
+    if only_packages:
+        command.append("--only-packages")
+        if output_dir.strip():
+            command.extend(["--output-dir", output_dir.strip()])
+        return command
+    if only_ota:
+        command.append("--only-ota")
+        if output_dir.strip():
+            command.extend(["--output-dir", output_dir.strip()])
+        return command
     if onefile:
         command.extend(["--onefile", "--no-chromium", "--no-zip"])
     else:
@@ -337,6 +351,10 @@ def release_command(
             command.extend(["--model-id", model_id])
     else:
         command.append("--no-models")
+    if not installer:
+        command.append("--no-installer")
+    if not ota:
+        command.append("--no-ota")
     if output_dir.strip():
         command.extend(["--output-dir", output_dir.strip()])
     return command
@@ -358,6 +376,10 @@ def build_release(args: argparse.Namespace) -> Path | None:
     else:
         print("\n[release] 1/5 跳过内置包")
 
+    if getattr(args, "only_packages", False):
+        print("\n[release] 仅内置包：完成（输出 packages/dist/*.focpkg）")
+        return None
+
     if not args.skip_extension:
         print("\n[release] 2/5 构建浏览器扩展")
         build_extension.build()
@@ -375,7 +397,13 @@ def build_release(args: argparse.Namespace) -> Path | None:
                 f"（{ota_result['files']} 个文件，{ota_result['bytes']} B）"
             )
         except Exception as exc:  # noqa: BLE001 - OTA must not block a full build
+            if getattr(args, "only_ota", False):
+                raise SystemExit(f"OTA 更新包构建失败：{exc}") from exc
             print(f"[release] OTA 构建失败（不影响完整包）：{exc}", file=sys.stderr)
+
+    if getattr(args, "only_ota", False):
+        print("\n[release] 仅 OTA 更新包：完成（未构建桌面应用）")
+        return None
 
     chromium: Path | None = None
     if not args.no_chromium:
@@ -541,6 +569,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-zip", action="store_true", help="不生成发布 zip")
     parser.add_argument("--no-ota", action="store_true", help="不生成 OTA 更新包")
+    parser.add_argument(
+        "--only-ota",
+        action="store_true",
+        help="只构建内置包 + 扩展 + OTA 更新包，不构建桌面应用/安装包",
+    )
+    parser.add_argument(
+        "--only-packages",
+        action="store_true",
+        help="只构建 packages/dist/*.focpkg，不构建扩展/应用/安装包",
+    )
     parser.add_argument("--no-installer", action="store_true", help="不生成 Inno Setup 安装包")
     parser.add_argument(
         "--setup",
@@ -579,6 +617,12 @@ def main(argv: list[str] | None = None) -> int:
         help="精简包：不打包模型和 Chromium",
     )
     args = parser.parse_args(argv)
+    if args.only_ota and args.only_packages:
+        parser.error("--only-ota 与 --only-packages 不能同时使用")
+    if args.only_ota and args.no_ota:
+        parser.error("--only-ota 与 --no-ota 不能同时使用")
+    if args.only_packages and args.skip_packages:
+        parser.error("--only-packages 与 --skip-packages 不能同时使用")
     if args.slim:
         args.no_models = True
         args.no_chromium = True
