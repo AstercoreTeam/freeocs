@@ -160,11 +160,10 @@
   let courseStartAttempted = false;
   let controllerPolling = false;
   let manualStop = false;
-  // Generation counter: incremented on every start/stop so that the finally
-  // block of an old run can never end a newer run.
-  let runEpoch = 0;
   let currentRunId = "";
   let stopAckSent = false;
+  // 匹配题一旦用虚拟鼠标拖拽成功，提交前就不再按“需要手动确认”拦截。
+  let matchingDragged = false;
   let pollFailures = 0;
   const activeRequests = new Set();
   let runHalted = false;
@@ -2189,6 +2188,63 @@
     }
     return null;
   }
+  // react-sortable-hoc（U校园排序题）用竖直方向拖拽，向上移动时落在目标上沿、
+  // 向下移动时落在目标下沿，插入下标才和期望顺序一致。
+  async function dragSortable(source, target, after = false) {
+    const sourceRect = source.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const startX = sourceRect.left + sourceRect.width / 2;
+    const startY = sourceRect.top + sourceRect.height / 2;
+    const endX = targetRect.left + targetRect.width / 2;
+    const endY = after
+      ? targetRect.bottom - Math.min(6, targetRect.height / 4)
+      : targetRect.top + Math.min(8, targetRect.height / 4);
+    const fire = (element, type, x, y, buttons = 1) => element.dispatchEvent(
+      new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons,
+        clientX: x,
+        clientY: y,
+      })
+    );
+    fire(source, "mousedown", startX, startY);
+    await wait(120);
+    for (let step = 1; step <= 12; step += 1) {
+      const x = startX + ((endX - startX) * step) / 12;
+      const y = startY + ((endY - startY) * step) / 12;
+      fire(document, "mousemove", x, y);
+      await wait(60);
+    }
+    fire(target, "mouseup", endX, endY, 0);
+    fire(document, "mouseup", endX, endY, 0);
+    await wait(500);
+  }
+
+  // 按答案字母顺序把匹配项逐个拖到对应位置；页面结构不认识时返回 false，
+  // 由调用方退回“面板显示答案、用户手动拖拽”。
+  async function dragMatchingOptions(desiredLabels) {
+    const wrapper = document.querySelector(".sortable-list-wrapper");
+    if (!wrapper) return false;
+    const items = () => [...wrapper.querySelectorAll(
+      ".sequence-reply-view-item-text, .sortable-item"
+    )].filter(visible);
+    const labelOf = (element) => {
+      const text = (element.innerText || "").trim();
+      return (/^([A-Z])[.、]/.exec(text) || [])[1] || "";
+    };
+    for (let target = 0; target < desiredLabels.length; target += 1) {
+      const list = items();
+      const from = list.findIndex((element) => labelOf(element) === desiredLabels[target]);
+      if (from < 0 || target >= list.length) return false;
+      if (from === target) continue;
+      await dragSortable(list[from], list[target], from < target);
+      await wait(350);
+    }
+    return true;
+  }
+
   async function applyAnswer(answer, controls) {
     if (controls.type === "matching") {
       let letters = [];
@@ -2221,7 +2277,15 @@
       updateRunLog(`排序/匹配正确答案：${sequence}`, "info");
       updateRunLog(`对应关系：${pairs}`, "info");
       setPanelAnswer(`${sequence}\n${pairs}`, "排序/匹配正确答案");
-      // 用户要求匹配题不自动拖动，只把正确顺序显示在面板里。
+      // 本地行为：先用虚拟鼠标按正确顺序自动拖拽；页面结构不认识时再退回手动。
+      const dragged = await dragMatchingOptions(desired.map((item) => item.label));
+      if (dragged) {
+        matchingDragged = true;
+        updateRunLog("已用虚拟鼠标完成匹配拖拽", "success", true);
+        setStatus("匹配拖拽已完成，继续提交…");
+        await wait(800);
+        return;
+      }
       setStatus("请按面板答案手动拖拽，然后提交");
       await waitingForManual("排序/匹配答案已显示在面板；请手动拖拽后提交");
       return;
@@ -3697,7 +3761,7 @@
       setStatus("拖动/排序题需要手动完成，未自动提交。");
       return false;
     }
-    if (answerControls().type === "matching") {
+    if (answerControls().type === "matching" && !matchingDragged) {
       updateRunLog("检测到匹配/排序下拉题，需要用户手动确认，已跳过自动提交", "warn");
       setStatus("匹配题需要手动选择，未自动提交。");
       return false;
@@ -5933,6 +5997,7 @@
       /提交平均分|作答详情|已提交|重新作答/.test(text);
   }
   async function processQuestionInner() {
+    matchingDragged = false;
     // Consume the navigation flag up front.  The early returns below (already
     // submitted / publish / auth) used to leave it set, so runAutomation kept
     // hitting "continue" without ever choosing the next target and looked
@@ -7018,7 +7083,6 @@
     runHalted = true;
     automationRunning = false;
     manualAnswerMode = false;
-    runEpoch += 1;
     abortActiveRequests();
     pausePageMedia();
     setStatus(reason);
@@ -7059,10 +7123,10 @@
     }
     if (command.action === "stop") {
       clearSubmitHandoff();
-      automationRunning = false;
+      // manualStopAt 让停止状态在页面跳转/刷新后仍然有效（远端方案），
+      // stopAutomation 负责中断请求、暂停媒体并向本地服务确认（本地方案）。
       gmSet("manualStopAt", Date.now());
-      setStatus("控制台已请求停止。");
-      updateRunLog("收到控制台停止指令");
+      stopAutomation("控制台请求停止");
       return;
     }
     if (command.action === "read") {
@@ -7404,7 +7468,10 @@
   }
   async function panelCommand(action, button) {
     if (action === "start") gmSet("explicitStartAt", Date.now());
-    if (action === "stop") gmSet("manualStopAt", Date.now());
+    if (action === "stop") {
+      gmSet("manualStopAt", Date.now());
+      stopAutomation("面板已停止");
+    }
     button.disabled = true;
     const original = button.textContent;
     button.textContent = action === "start" ? "启动中…" : "停止中…";

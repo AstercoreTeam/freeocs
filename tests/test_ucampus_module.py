@@ -585,15 +585,36 @@ def test_page_agent_uses_virtual_mouse_for_controls() -> None:
     assert "if (visible(element)) virtualClick(element);" in code
 
 
-def test_page_agent_shows_matching_answers_without_dragging() -> None:
+def test_page_agent_drags_matching_answers() -> None:
     code = AGENT.read_text(encoding="utf-8")
     assert "sequence-reply-view-item-text" in code
     assert "排序/匹配正确答案" in code
+    assert "sortable-list-wrapper" in code
+    # 本地行为：匹配题优先自动拖拽，失败才退回手动。
+    assert "dragMatchingOptions" in code
+    assert "dragSortable" in code
+    assert "已用虚拟鼠标完成匹配拖拽" in code
     assert "排序/匹配答案已显示在面板；请手动拖拽后提交" in code
-    # 匹配题按用户要求不自动拖动，只给答案
-    assert "dragMatchingOptions" not in code
-    assert "dragSortable" not in code
-    assert "已用虚拟鼠标完成匹配拖拽" not in code
+    # 拖拽成功后提交前不再按“需要手动确认”拦截。
+    assert '"matching" && !matchingDragged' in code
+
+
+def test_page_agent_stop_survives_navigation_and_acks() -> None:
+    code = AGENT.read_text(encoding="utf-8")
+    # 远端的 manualStopAt：刷新/换页后仍然不自动重启。
+    assert 'gmSet("manualStopAt", Date.now())' in code
+    assert 'gmGet("manualStopAt", 0)' in code
+    # 本地的 stopAutomation：中断请求、暂停媒体并向本地服务确认。
+    start = code.index("function stopAutomation(")
+    end = code.index("async function handleControllerCommand(", start)
+    section = code[start:end]
+    assert "abortActiveRequests()" in section
+    assert "pausePageMedia()" in section
+    assert "/api/module/ucampus/stopped" in section
+    assert "run_id: currentRunId" in section
+    # 两条停止入口都要走完整的 stopAutomation。
+    assert 'stopAutomation("控制台请求停止")' in code
+    assert 'stopAutomation("面板已停止")' in code
 
 
 def test_page_agent_control_panel_is_draggable() -> None:
