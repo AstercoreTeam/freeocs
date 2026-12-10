@@ -1630,6 +1630,28 @@
     return /已提交|submitted|disabled/i.test(`${textOf(button)} ${String(button.className || "")}`);
   }
 
+  function refusalDialog() {
+    // 课件会先做 submitcheck：不满足条件时不弹确认框，而是直接提示
+    // “还有 N 题未完成，请全部完成再提交！”。旧代码把它当成“已提交”。
+    for (const root of confirmScopes()) {
+      if (!root) continue;
+      const text = textOf(root);
+      if (!text || !/未完成|未作答|请全部完成|还有\s*\d+\s*题/.test(text)) continue;
+      return { root, text: text.replace(/\s+/g, " ").slice(0, 80) };
+    }
+    return null;
+  }
+
+  function closeDialog(root) {
+    if (!root) return false;
+    const closer = [...root.querySelectorAll("a, button")]
+      .filter((element) => visible(element))
+      .find((element) => /^(取消|关闭|知道了|确定|OK)$/i.test(textOf(element)))
+      || root.querySelector(".layui-layer-close");
+    if (closer) clickChoice(closer);
+    return Boolean(closer);
+  }
+
   async function autoSubmit(settings) {
     if (!settings.auto_submit) return false;
     const current = signature();
@@ -1646,12 +1668,33 @@
     submitAttempts.add(`${current}|clicked`);
     log("自动提交：点击提交按钮", "warn");
     clickChoice(button);
-    // 课件的 data-confirm 会先做一轮远程校验，确认框可能要等几秒才出现；
-    // 固定等 1.2 秒经常扑空，这里改成轮询。
-    const confirm = await waitFor(() => confirmControl(button), 6000);
-    if (confirm) {
-      log(`自动提交：点击确认“${textOf(confirm).slice(0, 8)}”`, "info");
-      clickChoice(confirm);
+    // 点完之后可能弹确认框，也可能直接弹“还有 N 题未完成”的拒绝提示，
+    // 两者都要能接住。
+    const first = await waitFor(() => {
+      const refusal = refusalDialog();
+      if (refusal) return { kind: "refusal", refusal };
+      const confirm = confirmControl(button);
+      if (confirm) return { kind: "confirm", confirm };
+      return null;
+    }, 6000);
+    if (first && first.kind === "refusal") {
+      closeDialog(first.refusal.root);
+      submitAttempts.add(`${current}|refused`);
+      log(`平台拒绝提交：${first.refusal.text}`, "warn");
+      setStatus(`提交被拒绝：${first.refusal.text}`, "waiting");
+      return false;
+    }
+    if (first && first.kind === "confirm") {
+      log(`自动提交：点击确认“${textOf(first.confirm).slice(0, 8)}”`, "info");
+      clickChoice(first.confirm);
+      const refused = await waitFor(() => refusalDialog(), 5000);
+      if (refused) {
+        closeDialog(refused.root);
+        submitAttempts.add(`${current}|refused`);
+        log(`平台拒绝提交：${refused.text}`, "warn");
+        setStatus(`提交被拒绝：${refused.text}`, "waiting");
+        return false;
+      }
     }
     const done = await waitFor(() => (submittedNow(button) ? true : null), 8000);
     if (done) {

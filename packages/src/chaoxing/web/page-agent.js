@@ -795,7 +795,20 @@
       return null;
     }
     const key = videoPathOf(findVideo()) || location.pathname;
-    const current = lines.find((item) => item.active) || null;
+    // 控制条上的线路按钮标签就是“当前正在用的线路”，比菜单里的 vjs-selected
+    // 可靠（刷新后 class 会滞后，导致第一次“切换”其实切回了本线路）。
+    let labelText = '';
+    for (const root of allRoots()) {
+      const label = root.querySelector('.vjs-resolution-button-label');
+      // 出错时控制条是隐藏的（rect 为 0），但标签文字仍然准确，所以不能要求可见。
+      if (label) {
+        labelText = textOf(label);
+        if (labelText) break;
+      }
+    }
+    const current = lines.find((item) => labelText && item.label === labelText)
+      || lines.find((item) => item.active)
+      || null;
     const usable = lines.filter((item) => !item.disabled);
     let fresh = usable.filter((item) => !lineTried(key, item.label));
     if (!fresh.length && usable.length > 1) {
@@ -822,6 +835,7 @@
       if (S.stopped) return null;
       const candidate = findVideo();
       if (candidate && !candidate.error && candidate.readyState >= 2 && !videoErrorPanelVisible()) {
+        log(`线路“${next.label}”已恢复播放`, true);
         return candidate;
       }
       // 换了线路还是立刻报错（比如这条线也被墙/文件就是坏的），别死等 15 秒。
@@ -1213,7 +1227,7 @@
         continue;
       }
       if (video.error) return videoLineCandidates().length ? 'switch' : false;
-      if (hasVideoLoadError() && videoLineCandidates().length) return 'switch';
+      if (hasVideoLoadError() && video.readyState < 2 && videoLineCandidates().length) return 'switch';
       if (video.ended) break;
       const duration = Number(video.duration);
       if (Number.isFinite(duration) && duration > 0 && video.currentTime >= duration - 0.6) break;
@@ -1254,7 +1268,10 @@
   }
   async function playVideoToEnd(video) {
     for (let attempt = 0; attempt < 6 && !S.stopped; attempt += 1) {
-      if (hasVideoLoadError() && videoLineCandidates().length) {
+      // 只有“确实播不了”才去换线路；换成能用的线路后，残留的错误浮层
+      // 不会再把它误判成失败（否则会自己把跑通的视频掐掉）。
+      const stuck = hasVideoLoadError() && (!video || video.error || video.readyState < 2);
+      if (stuck && videoLineCandidates().length) {
         const switched = await switchVideoLine();
         if (!switched) continue;
         video = switched;
