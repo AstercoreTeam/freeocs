@@ -38,8 +38,8 @@ CATEGORIES: tuple[CleanupCategory, ...] = (
     CleanupCategory(
         id="browser",
         label="浏览器与缓存",
-        description="清理缓存目录、浏览器用户配置及下载的 Chromium。",
-        default_checked=True,
+        description="清理缓存目录、浏览器用户配置及下载的 Chromium；会清掉登录状态，默认不勾选。",
+        default_checked=False,
     ),
     CleanupCategory(
         id="user_data",

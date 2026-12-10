@@ -287,12 +287,13 @@
           </div>
           <div class="form-actions">
             <button class="btn btn-danger" type="button" data-storage-clean>清理选中项</button>
-            <button class="btn" type="button" data-storage-safe>仅选日志与缓存</button>
+            <button class="btn" type="button" data-storage-safe>仅选日志</button>
           </div>`;
 
         body.querySelector("[data-storage-safe]").addEventListener("click", () => {
+          // 浏览器与缓存会清掉登录状态，只能手动勾选，这里只帮选日志。
           body.querySelectorAll('input[name="storage-cat"]').forEach((input) => {
-            input.checked = input.value === "logs" || input.value === "browser";
+            input.checked = input.value === "logs";
           });
         });
 

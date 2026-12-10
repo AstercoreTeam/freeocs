@@ -51,3 +51,21 @@ def test_inspect_and_clean_storage_across_data_and_install_dirs(tmp_path: Path) 
     assert list((install_dir / "models").iterdir()) == []
     assert (paths.data_dir / "chromium" / "chrome.exe").is_file()
     assert paths.settings_file.is_file()
+
+
+def test_browser_cleanup_is_opt_in() -> None:
+    """浏览器与缓存会清掉登录状态，必须手动勾选。"""
+    from freeocs.storage_cleanup import CATEGORIES
+
+    by_id = {category.id: category for category in CATEGORIES}
+    assert by_id["browser"].default_checked is False
+    assert "登录" in by_id["browser"].description
+    assert by_id["logs"].default_checked is True
+
+
+def test_storage_panel_shortcut_only_selects_logs() -> None:
+    root = Path(__file__).resolve().parent.parent
+    script = (root / "web" / "js" / "settings.js").read_text(encoding="utf-8")
+    assert "仅选日志" in script
+    assert 'input.value === "logs"' in script
+    assert 'input.value === "logs" || input.value === "browser"' not in script
