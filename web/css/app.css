@@ -113,6 +113,27 @@ code, pre { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   box-shadow: var(--shadow-sm);
 }
 .focs-brand-text { display: flex; flex-direction: column; line-height: 1.2; }
+
+/* ---------------- easter eggs ---------------- */
+.focs-logo.egg-clickable {
+  cursor: pointer;
+  transition: transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease;
+}
+.focs-logo.egg-clickable:hover { transform: rotate(-6deg) scale(1.08); }
+.focs-logo.egg-clickable:active { transform: scale(.92); }
+
+.page-subtitle.egg-flash { animation: egg-flash .7s cubic-bezier(.22, 1, .36, 1); }
+@keyframes egg-flash {
+  0% { opacity: .15; transform: translateY(-4px); }
+  55% { opacity: 1; transform: translateY(1px); }
+  100% { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .focs-logo.egg-clickable,
+  .focs-logo.egg-clickable:hover,
+  .focs-logo.egg-clickable:active { transform: none; }
+  .page-subtitle.egg-flash { animation: none; }
+}
 .focs-brand-text strong {
   font-size: 14px;
   font-weight: 650;

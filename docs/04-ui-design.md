@@ -493,6 +493,8 @@ web/
 │   ├── i18n.js
 │   ├── settings.js             # schema → 表单
 │   ├── module.js               # 模块详情通用骨架/面板加载
+│   ├── legal.js                # 软件许可协议 / 开源协议渲染
+│   ├── easter-eggs.js          # 彩蛋：首页标签随机、点 logo 换一句
 │   └── components.js           # toast/dialog/status/format
 ├── i18n/
 │   ├── zh-CN.json
@@ -521,3 +523,12 @@ window.definePage("apps", {
 - `init` 在 `index.html` 注入后调用。
 - `destroy` 在离开页面时调用，必须清理定时器/订阅。
 - 页面脚本通过 `window.App`（导航、主题、toast）和 `window.API`（pywebview 封装）访问框架能力。
+
+### 14.1 彩蛋（easter-eggs.js）
+
+`web/js/easter-eggs.js` 是彩蛋的唯一入口，启动时自动运行，不依赖 `app.js` 的内部实现。
+
+- 现有彩蛋：首页那句 `.page-subtitle` 每次进首页随机换一句（`HOME_LINES`），点左上角 logo 再换一句并做一次淡入动画；不在首页时点 logo 只弹一条提示，不改动别的页面文案。
+- 只替换 `#page-content` 里 `#home-root` 下的 `.page-subtitle`；页面切换通过 `MutationObserver` 盯 `#page-content` 的直接子节点，首页日志每秒刷新也不会反复触发。
+- 加新彩蛋不用改这个文件：`EasterEggs.register("id", (egg) => { ... })`，`egg` 提供 `lines` / `pick()` / `reroll()` / `onLogoClick(fn)` / `toast()`。注册时若脚本已启动会立即执行。
+
