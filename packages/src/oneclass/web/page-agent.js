@@ -4,7 +4,7 @@
  * Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * OneClass (一课英语, stu.oneclass.cn) page agent.
+ * OneClass (, stu.oneclass.cn) page agent.
  *
  * The 精讲 pages are server-rendered: each exercise page exposes a global
  * `info` object whose `type` selects the recorder (4 选词填空, 6 段落匹配,

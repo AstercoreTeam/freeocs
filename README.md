@@ -16,7 +16,7 @@ llm Fuck Water Lesson!
 - 框架：zip 插件/模块、能力注册、设置页、操作指南、日志、事件
 - 浏览器扩展：Chromium MV3 + Firefox，页面 Agent 注入、DOM 操作、模块 API 代理
 - 内置插件：LLM、选择题、TTS、ASR、OCR
-- 内置模块：**U校园（网页）**、**WE Learn（网页）**、**智慧树（网页）**、**学习通（网页）**、**OneClass 一课英语（网页）**
+- 内置模块：**U校园（网页）**、**WE Learn（网页）**、**智慧树（网页）**、**学习通（网页）**、**OneClass （网页）**
 - 内置浏览器：**Thorium 138.0.7204.303**（Chromium 分支，带 H.264/AAC，项目：https://github.com/Alex313031/Thorium-Win）
 - 安全：默认关闭自动提交；U校园、智慧树与学习通面板可显式开启
 

@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""OneClass (一课英语) module.
+"""OneClass () module.
 
 The site renders every 精讲 exercise as a server-side page with a global
 ``info`` object (``type`` selects the recorder) and submits through
@@ -203,7 +203,7 @@ def _build_messages(task: dict[str, Any]) -> list[dict[str, str]]:
     title = task.get("title") or "OneClass 精讲练习"
     material = task.get("material") or ""
     lines = [
-        f"你在帮学生完成 OneClass（一课英语）大学英语四级精讲练习：{title}。",
+        f"你在帮学生完成 OneClass（）大学英语四级精讲练习：{title}。",
         "只输出合法 JSON，不要 Markdown 代码块，不要解释，不要输出 JSON 以外的任何文字。",
     ]
     if kind in {"choice", "listening"}:
@@ -370,7 +370,7 @@ def _validate_answers(task: dict[str, Any], data: dict[str, Any]) -> dict[str, A
 
 class OneClassModule(Module):
     id = "oneclass"
-    name = "OneClass 一课英语"
+    name = "OneClass "
 
     def __init__(self, ctx: ModuleContext) -> None:
         super().__init__(ctx)

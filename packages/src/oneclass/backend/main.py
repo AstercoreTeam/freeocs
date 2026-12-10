@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""OneClass (一课英语) package entry."""
+"""OneClass () package entry."""
 
 from __future__ import annotations
 

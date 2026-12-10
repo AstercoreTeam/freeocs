@@ -73,7 +73,7 @@ SUPPORTED_WEBSITES = (
     ),
     SupportedWebsite(
         "oneclass",
-        "OneClass 一课英语",
+        "OneClass ",
         "精讲计划按周自动练习：听力原文/语音转写、模型作答与回填，默认停在提交前。",
         "https://stu.oneclass.cn/",
         "oneclass",

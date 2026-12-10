@@ -455,7 +455,7 @@
         <div class="focs-page"><div class="card">
           <h1 class="page-title">启动失败</h1>
           <p class="page-subtitle">${UI.escapeHtml(error.message || String(error))}</p>
-          <p class="form-help">请查看终端日志，或重新启动应用。</p>
+          <p class="form-help"><a href="javascript:location.reload();">请点击F5来刷新页面，或者直接点击这句话来刷新页面，一般就没问题了。</a>请查看终端日志，或重新启动应用。</p>
         </div></div>`;
     }
   }

@@ -1,4 +1,4 @@
-# OneClass 一课英语
+# OneClass 
 
 OneClass（`stu.oneclass.cn`）精讲计划自动练习模块。
 

@@ -202,7 +202,7 @@ class PackagesApiMixin:
         return {
             "id": "capabilities",
             "title": "能力绑定",
-            "description": "选择同一能力使用哪个插件提供者。",
+            "description": "一般来说是不需要去修改这边的参数的，改炸了？点击右边的恢复默认。",
             "group": "capability",
             "order": 100,
             "fields": fields,

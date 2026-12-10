@@ -81,7 +81,7 @@ def lease(host, client: str = "agent-1") -> dict:
         {
             "client_id": client,
             "url": PAGE,
-            "title": "一课英语学生端",
+            "title": "学生端",
             "mode": "exercise",
             "frame": "top",
             "has_content": True,
@@ -99,7 +99,7 @@ def test_oneclass_manifest_and_settings(
         assert entry is not None
         assert entry.available is True
         manifest = entry.package.manifest
-        assert manifest.name == "OneClass 一课英语"
+        assert manifest.name == "OneClass "
         assert manifest.type == "module"
         assert manifest.requires == ["llm.chat", "web.bridge"]
         assert manifest.optional_requires == ["media.asr"]
