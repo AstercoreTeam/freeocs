@@ -68,6 +68,24 @@ class DiagnosticsApiMixin:
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 
+    def scan_junk_files(self) -> dict[str, Any]:
+        try:
+            from .junk import scan_junk
+
+            return self._ok(**scan_junk(self.app.paths))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def clean_junk_files(self, items: list[str] | None = None) -> dict[str, Any]:
+        try:
+            from .junk import clean_junk
+
+            selected = list(items) if items is not None else None
+            result = clean_junk(self.app.paths, selected)
+            return self._ok(**result)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
     def clean_storage(self, categories: list[str] | None = None) -> dict[str, Any]:
         try:
             from .storage_cleanup import clean_storage as do_clean

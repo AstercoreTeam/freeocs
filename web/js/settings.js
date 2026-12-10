@@ -345,6 +345,132 @@
 
     refreshBtn.addEventListener("click", () => void loadUsage(true));
     await loadUsage(false);
+    void renderJunkPanel(panel);
+  }
+
+  /* 垃圾清理：扫描缓存与临时文件，逐项勾选后清理。 */
+  async function renderJunkPanel(panel) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.id = "settings-junk-card";
+    card.innerHTML = `
+      <div class="card-head">
+        <div>
+          <h3 class="card-title">垃圾清理</h3>
+          <div class="card-subtitle">扫描缓存与临时文件；不会动登录状态、书签、设置和模型。</div>
+        </div>
+        <button class="btn btn-sm" type="button" data-junk-rescan>重新扫描</button>
+      </div>
+      <div data-junk-body>
+        <div class="page-loading"><span class="spinner"></span> 正在扫描缓存文件…</div>
+      </div>`;
+    panel.appendChild(card);
+
+    const body = card.querySelector("[data-junk-body]");
+    const rescanBtn = card.querySelector("[data-junk-rescan]");
+
+    async function load(preserveSelection) {
+      const before = new Set(
+        Array.from(body.querySelectorAll('input[name="junk-item"]:checked')).map((el) => el.value)
+      );
+      rescanBtn.disabled = true;
+      try {
+        const res = await API.must("scan_junk_files");
+        const items = (res.items || []).filter((item) => item.available);
+        if (!items.length) {
+          body.innerHTML = UI.empty("没有发现可清理的缓存文件", "✓");
+          return;
+        }
+        body.innerHTML = `
+          <div class="storage-meta">
+            <div><span class="muted">合计：</span><strong>${UI.formatBytes(res.total_bytes || 0)}</strong>
+              · ${Number(res.total_files || 0)} 个文件</div>
+            <div><span class="muted">扫描时间：</span>${UI.escapeHtml(res.scanned_at || "")}</div>
+          </div>
+          <div class="storage-list">
+            ${items.map((item) => {
+              const checked = preserveSelection ? before.has(item.id) : Boolean(item.default_checked);
+              const allPaths = item.paths || [];
+              const shownPaths = allPaths.slice(0, 2);
+              const hidden = Math.max(0, allPaths.length - shownPaths.length);
+              const pathLines = shownPaths.map((value) => UI.escapeHtml(value)).join("<br>");
+              const pathText = `${pathLines}${
+                hidden ? `<br><span class="muted">…共 ${allPaths.length} 处</span>` : ""
+              }`;
+              return `
+                <label class="storage-row">
+                  <input type="checkbox" name="junk-item" value="${UI.escapeHtml(item.id)}" ${checked ? "checked" : ""}>
+                  <div class="storage-row-main">
+                    <div class="storage-row-title">
+                      <strong>${UI.escapeHtml(item.label)}</strong>
+                      <span class="badge">${UI.formatBytes(item.size_bytes || 0)} · ${Number(item.file_count || 0)} 个文件</span>
+                    </div>
+                    <div class="form-help">${UI.escapeHtml(item.description || "")}</div>
+                    <div class="storage-paths mono" title="${UI.escapeHtml(allPaths.join("\n"))}">${pathText}</div>
+                  </div>
+                </label>`;
+            }).join("")}
+          </div>
+          <div class="form-actions">
+            <button class="btn btn-danger" type="button" data-junk-clean>清理选中项</button>
+            <button class="btn" type="button" data-junk-default>恢复默认勾选</button>
+          </div>`;
+
+        body.querySelector("[data-junk-default]").addEventListener("click", () => {
+          body.querySelectorAll('input[name="junk-item"]').forEach((input) => {
+            const item = items.find((entry) => entry.id === input.value);
+            input.checked = Boolean(item && item.default_checked);
+          });
+        });
+
+        body.querySelector("[data-junk-clean]").addEventListener("click", async () => {
+          const selected = Array.from(
+            body.querySelectorAll('input[name="junk-item"]:checked')
+          ).map((el) => el.value);
+          if (!selected.length) {
+            UI.toast("请先勾选要清理的项目", "warn");
+            return;
+          }
+          const chosen = items.filter((item) => selected.includes(item.id));
+          const total = chosen.reduce((sum, item) => sum + Number(item.size_bytes || 0), 0);
+          const labels = chosen.map((item) => `• ${item.label}（${UI.formatBytes(item.size_bytes || 0)}）`).join("\n");
+          const ok = await UI.modal({
+            title: "确认清理垃圾文件",
+            subtitle: `预计释放约 ${UI.formatBytes(total)}`,
+            message: `${labels}\n\n浏览器正在运行时，被占用的缓存文件会自动跳过；登录状态、书签与设置不受影响。`,
+            confirmText: "立即清理",
+            cancelText: "取消",
+            danger: true,
+          });
+          if (!ok) return;
+
+          const cleanBtn = body.querySelector("[data-junk-clean]");
+          cleanBtn.disabled = true;
+          cleanBtn.textContent = "清理中…";
+          try {
+            const cleaned = await API.must("clean_junk_files", selected);
+            const skippedNote = cleaned.skipped_files ? `（跳过 ${cleaned.skipped_files} 个占用文件）` : "";
+            UI.toast(
+              `已释放 ${UI.formatBytes(cleaned.freed_bytes || 0)}，清理 ${cleaned.deleted_files || 0} 个文件${skippedNote}`,
+              "success",
+              4500
+            );
+            await load(false);
+          } catch (error) {
+            UI.toast(error.message || "清理失败", "error");
+            cleanBtn.disabled = false;
+            cleanBtn.textContent = "清理选中项";
+          }
+        });
+      } catch (error) {
+        body.innerHTML = UI.empty(error.message || "扫描缓存文件失败", "!");
+      } finally {
+        rescanBtn.disabled = false;
+      }
+    }
+
+    rescanBtn.addEventListener("click", () => void load(true));
+    await load(false);
   }
 
   function render(container, sections, values, reload, initialSectionId) {
