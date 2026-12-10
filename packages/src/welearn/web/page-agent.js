@@ -51,6 +51,8 @@
   let allowGeneric = true;
   let aiPartGuard = false;
   let lastAdvanceHandled = false;
+  // 已点过提交 / 已确认提交的页面签名，避免一遍流程里重复提交。
+  const submitAttempts = new Set();
 
   // Panel state is owned by the module (package-data/welearn/agent-state.json);
   // localStorage is read once to migrate installs that still have the old keys.
@@ -126,6 +128,20 @@
   const CLIENT_ID = `welearn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function waitFor(predicate, timeout = 5000, interval = 250) {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      let value = null;
+      try {
+        value = predicate();
+      } catch (_) {
+        value = null;
+      }
+      if (value) return value;
+      if (Date.now() >= deadline) return null;
+      await wait(interval);
+    }
+  }
   const isTop = window.top === window.self;
 
   function visible(element) {
@@ -1544,49 +1560,108 @@
   }
 
   function submitControl() {
+    // 课件真实的提交控件是 <a class="cmd cmd_submit" data-controltype="submit">，
+    // 先把这类精确目标排在前面，避免误点搜索框/其它 input[type=submit]。
     const selectors = [
+      'a.cmd_submit[data-controltype="submit"]',
+      'a.cmd_submit',
+      ".cmd.cmd_submit",
+      '[data-controltype="submit"]',
       "#spSubmit",
       'input[type="submit"]',
       'button[type="submit"]',
       ".cmd_submit",
-      ".cmd.cmd_submit",
       '[data-role="submit"]',
       'button[class*="submit"], input[class*="submit"], a[class*="submit"]',
       'button[id*="submit"], a[id*="submit"]',
     ];
     for (const selector of selectors) {
-      const element = document.querySelector(selector);
-      if (element && visible(element) && !element.disabled) return element;
+      const element = [...document.querySelectorAll(selector)].find(
+        (item) => visible(item) && !item.disabled
+      );
+      if (element) return element;
     }
-    // The AI courseware renders its actions as <div>/<span> instead of a
-    // button, so fall back to any short element whose whole text is "提交".
-    return [...document.querySelectorAll('button, a, input[type="button"], .cmd, div, span, li')]
+    const labelled = [...document.querySelectorAll('button, a, input[type="button"], .cmd, [data-controltype]')]
       .find((element) => {
         if (!visible(element) || element.disabled) return false;
-        const text = textOf(element);
-        return text.length > 0 && text.length <= 12 && /^(提交|交卷|提交答案|提交作业|submit)$/i.test(text);
+        return /^(提交|交卷|提交答案|提交作业|submit)$/i.test(textOf(element));
       });
+    if (labelled) return labelled;
+    // AI 课件把动作画成 <div>/<span>：只在确属叶子节点时接受，避免点到容器。
+    return [...document.querySelectorAll("div, span, li")]
+      .find(
+        (element) =>
+          element.children.length === 0 &&
+          visible(element) &&
+          /^(提交|交卷|提交答案|提交作业)$/.test(textOf(element))
+      );
+  }
+
+  function confirmScopes() {
+    const scopes = [...document.querySelectorAll(
+      ".layui-layer, .layui-layer-btn, [role='dialog'], [class*='dialog'], [class*='confirm'], [class*='modal'], .cmdbox"
+    )].filter(visible);
+    return scopes.length ? scopes : [document.body];
+  }
+
+  function confirmControl(exclude) {
+    for (const root of confirmScopes()) {
+      if (!root) continue;
+      const found = [...root.querySelectorAll('a, button, input[type="button"], [role="button"], .cmd')]
+        .filter((element) => element !== exclude && visible(element) && !element.disabled)
+        .find((element) =>
+          /^(确定|确认|继续提交|确认提交|提交|继续|是|好|OK|Yes)$/i.test(textOf(element))
+        );
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function submittedNow(button) {
+    // 课件的提交回调会给控件加 data-submitted，并渲染一条 data-model="已提交…" 的记录；
+    // 这两个信号比正文文字可靠。
+    if (document.querySelector("[data-submitted]")) return true;
+    if ([...document.querySelectorAll('[data-model*="已提交"]')].some(visible)) return true;
+    const text = String(document.body ? document.body.innerText : "");
+    if (/已提交|提交成功|提交完成|你的答案已提交/.test(text)) return true;
+    if (!button) return false;
+    if (!document.contains(button)) return true;
+    if (!visible(button) || button.disabled) return true;
+    return /已提交|submitted|disabled/i.test(`${textOf(button)} ${String(button.className || "")}`);
   }
 
   async function autoSubmit(settings) {
     if (!settings.auto_submit) return false;
+    const current = signature();
+    if (submitAttempts.has(`${current}|done`)) return true;
     const button = submitControl();
     if (!button) {
       log("自动提交已开启，但当前页没有找到提交按钮。", "warn");
       return false;
     }
+    if (submitAttempts.has(`${current}|clicked`)) {
+      // 同一页已经点过提交，不再重复点，只回报状态。
+      return false;
+    }
+    submitAttempts.add(`${current}|clicked`);
     log("自动提交：点击提交按钮", "warn");
     clickChoice(button);
-    await wait(1200);
-    const confirm = [...document.querySelectorAll('button, a, [role="button"], .layui-layer-btn a')]
-      .filter((element) => visible(element) && element !== button)
-      .find((element) => /^(确定|确认|提交|继续|是|好|OK|Yes)$/i.test(textOf(element)));
+    // 课件的 data-confirm 会先做一轮远程校验，确认框可能要等几秒才出现；
+    // 固定等 1.2 秒经常扑空，这里改成轮询。
+    const confirm = await waitFor(() => confirmControl(button), 6000);
     if (confirm) {
+      log(`自动提交：点击确认“${textOf(confirm).slice(0, 8)}”`, "info");
       clickChoice(confirm);
-      await wait(800);
     }
-    log("已自动提交", "success");
-    return true;
+    const done = await waitFor(() => (submittedNow(button) ? true : null), 8000);
+    if (done) {
+      submitAttempts.add(`${current}|done`);
+      log("已自动提交", "success");
+      return true;
+    }
+    log("点了提交，但页面没有变成“已提交”状态：可能还有题没作答，或确认框没弹出来。", "warn");
+    setStatus("自动提交可能没有生效，已停在当前页，请手动确认。", "waiting");
+    return false;
   }
 
   async function advanceNext(settings) {
@@ -1639,6 +1714,11 @@
       else if (page.kind === "generic") await fillGeneric(settings);
       const filled = metrics.filled - filledBefore;
       if (stoppedByUser) return;
+      if (submitAttempts.has(`${current}|clicked`) && !submitAttempts.has(`${current}|done`)) {
+        // 已经点过提交但没确认成功：不要在这种情况下跳下一节，否则答案白填。
+        setStatus("提交结果还没确认，已停在当前页，请手动检查。", "waiting");
+        return;
+      }
       if (!lastAdvanceHandled && page.kind !== "catalog" && filled === 0) {
         if (await advanceNext(settings)) {
           setStatus("当前题无法填写，已跳到下一节。", "waiting");
@@ -1954,6 +2034,17 @@
       void pollController();
     });
   }
+
+  // 诊断入口：面板的“诊断/查题”按钮和排查脚本都从这里取，避免为了看一眼
+  // 选择题/提交按钮长什么样而临时改代码。
+  window.__WELEARN__ = {
+    detectPage,
+    submitControl,
+    submittedNow,
+    confirmControl,
+    signature,
+    state: () => ({ running, status, pageMode, metrics }),
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => void boot(), { once: true });

@@ -648,7 +648,18 @@
   }
   const VIDEO_ERROR_RE = /视频(?:因格式不支持|格式不支持|无法加载|加载失败|播放失败)|格式不支持或者服务器|尝试其他线路/;
   const VIDEO_LINE_RE = /^(?:公网|线路|源)\s*[0-9一二三四五六七八九十]+/;
+  // 播放器的“视频因格式不支持/网络问题无法加载”浮层：只要它可见就说明真的失败了。
+  // 只看文本会被残留的隐藏节点骗到，所以先看浮层是否可见。
+  function videoErrorPanelVisible() {
+    for (const root of allRoots()) {
+      for (const panel of root.querySelectorAll('[class*="vjserrdisplay"], .vjs-error-display')) {
+        if (rendered(panel)) return true;
+      }
+    }
+    return false;
+  }
   function hasVideoLoadError() {
+    if (videoErrorPanelVisible()) return true;
     for (const root of allRoots()) {
       let text = String(root.body?.innerText || root.textContent || '');
       if (!text) continue;
@@ -664,14 +675,55 @@
   function videoLineCandidates() {
     const result = [];
     const seen = new Set();
+    const push = (item) => {
+      const label = String(item.label || '').replace(/\s+/g, ' ').trim();
+      if (!label || seen.has(label)) return;
+      seen.add(label);
+      result.push({ ...item, label });
+    };
+    // 1) 加载失败浮层：li.ans-vjserrdisplay-opt > label > input[type=radio]。
+    //    它是一组单选按钮，点 li 不会触发 change —— 这就是“点了切换线路没反应”的原因，
+    //    必须点 input（或 label），让原生 change 事件跑到播放器。
+    for (const root of allRoots()) {
+      for (const item of root.querySelectorAll('.ans-vjserrdisplay-opt, [class*="vjserrdisplay-opts"] > li')) {
+        const input = item.querySelector('input[type="radio"]');
+        const label = textOf(item);
+        if (!label || label.length > 30) continue;
+        push({
+          el: input || item.querySelector('label') || item,
+          label,
+          active: Boolean(input && input.checked),
+          disabled: Boolean(input && input.disabled),
+          kind: 'radio',
+        });
+      }
+    }
+    // 2) 控制条上的线路菜单（.vjs-playline-button）。菜单收起时不可见，
+    //    但 li 上的 click 处理器一直有效，可以直接派发点击。
+    for (const root of allRoots()) {
+      const items = root.querySelectorAll(
+        '.vjs-playline-button .vjs-menu-content li, .vjs-resolution-button .vjs-menu-content li, ul.video_line.video_playline > li'
+      );
+      for (const item of items) {
+        const label = textOf(item);
+        if (!label || label.length > 30 || !VIDEO_LINE_RE.test(label)) continue;
+        push({
+          el: item,
+          label,
+          active: item.classList.contains('vjs-selected') || item.classList.contains('active'),
+          disabled: false,
+          kind: 'menu',
+        });
+      }
+    }
+    // 3) 兜底：页面上其他可见的“公网1 / 线路2”文字。
     for (const root of allRoots()) {
       for (const el of root.querySelectorAll('a, button, li, span, div, p, label')) {
         if (el.closest(`#${PANEL_ID}`)) continue;
+        if (el.closest('.vjs-resolution-button, .vjs-playline-button')) continue;
         if (!rendered(el)) continue;
         const text = textOf(el);
         if (!text || text.length > 30 || !VIDEO_LINE_RE.test(text)) continue;
-        if (seen.has(text)) continue;
-        seen.add(text);
         let target = el;
         if (!['A', 'BUTTON', 'LI'].includes(el.tagName)) {
           const clickable = el.closest('a, button, li, label, [role="button"], [onclick]');
@@ -683,22 +735,58 @@
         const active = /(?:^|\s)(?:active|selected|cur|current|on)(?:\s|$)/i.test(cls)
           || el.getAttribute('aria-selected') === 'true'
           || target.getAttribute('aria-selected') === 'true';
-        result.push({ el: target, label: text, active });
+        push({ el: target, label: text, active, disabled: false, kind: 'text' });
       }
     }
     return result;
   }
-  function lineTried(label) {
+  function videoPathOf(video) {
+    if (!video) return '';
     try {
-      return sessionStorage.getItem(`freeocsLineTried:${location.pathname}:${label}`) === '1';
+      const source = video.querySelector('source');
+      const raw = String(
+        video.currentSrc || video.src || source?.getAttribute('src') || ''
+      );
+      if (!raw) return '';
+      return new URL(raw, location.href).pathname;
     } catch (error) {
-      return false;
+      return '';
     }
   }
-  function markLineTried(label) {
-    try {
-      sessionStorage.setItem(`freeocsLineTried:${location.pathname}:${label}`, '1');
-    } catch (error) { /* ignore */ }
+  // “这条线路试过没有”按视频文件路径记账：同一条视频的各个线路共用一份记录，
+  // 换章节/换视频则重新开始 —— 旧版按 location.pathname 记账会把上一节的失败
+  // 带到本节（学习通所有章节共用同一个 pathname），导致一进来就判定“都试过了”。
+  const LINE_TRIED = new Map();
+  const LINE_ROUNDS = new Map();
+  function lineTried(key, label) {
+    const tried = LINE_TRIED.get(key);
+    return Boolean(tried && tried.has(label));
+  }
+  function markLineTried(key, label) {
+    const tried = LINE_TRIED.get(key) || new Set();
+    tried.add(label);
+    LINE_TRIED.set(key, tried);
+    while (LINE_TRIED.size > 40) {
+      LINE_TRIED.delete(LINE_TRIED.keys().next().value);
+    }
+  }
+  function activateLine(item) {
+    const el = item?.el;
+    if (!el) return false;
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (error) { /* ignore */ }
+    if (el.tagName === 'INPUT') {
+      try { el.click(); } catch (error) { /* ignore */ }
+      if (!el.checked) {
+        try {
+          el.checked = true;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } catch (error) { /* ignore */ }
+      }
+      return true;
+    }
+    try { el.click(); } catch (error) { /* ignore */ }
+    return true;
   }
   async function switchVideoLine() {
     const lines = videoLineCandidates();
@@ -706,23 +794,46 @@
       log('检测到视频加载失败，但没有找到“公网/线路”按钮', true);
       return null;
     }
+    const key = videoPathOf(findVideo()) || location.pathname;
     const current = lines.find((item) => item.active) || null;
-    const fresh = lines.filter((item) => !lineTried(item.label));
+    const usable = lines.filter((item) => !item.disabled);
+    let fresh = usable.filter((item) => !lineTried(key, item.label));
+    if (!fresh.length && usable.length > 1) {
+      // 一轮都试完仍不可用：清空记录重来一次（部分课程第一次切换会失败，
+      // 重新选一次就正常）。
+      const rounds = LINE_ROUNDS.get(key) || 0;
+      if (rounds < 1) {
+        LINE_ROUNDS.set(key, rounds + 1);
+        LINE_TRIED.delete(key);
+        fresh = usable.slice();
+        log('线路都试过一遍仍无法播放，重置后重新尝试', true);
+      }
+    }
     const next = fresh.find((item) => !current || item.label !== current.label) || fresh[0];
     if (!next) return null;
-    markLineTried(next.label);
+    markLineTried(key, next.label);
     setStatus(`视频加载失败，切换到线路：${next.label}`);
     log(`视频加载失败，切换到线路：${next.label}`, true);
-    clickEl(next.el);
+    activateLine(next);
     reportEvent('click', { label: next.label, target: '视频线路' });
-    const before = findVideo();
-    for (let index = 0; index < 12; index += 1) {
+    let errorStreak = 0;
+    for (let index = 0; index < 15; index += 1) {
       await sleep(1000);
       if (S.stopped) return null;
-      const video = findVideo();
-      if (video && (video !== before || video.readyState >= 2)) return video;
+      const candidate = findVideo();
+      if (candidate && !candidate.error && candidate.readyState >= 2 && !videoErrorPanelVisible()) {
+        return candidate;
+      }
+      // 换了线路还是立刻报错（比如这条线也被墙/文件就是坏的），别死等 15 秒。
+      if (candidate && candidate.error) {
+        errorStreak += 1;
+        if (errorStreak >= 5) break;
+      } else {
+        errorStreak = 0;
+      }
     }
-    return findVideo();
+    log(`线路“${next.label}”仍然无法播放`, true);
+    return null;
   }
   const PLAYED_VIDEO_KEY = 'foc-cx-played-videos';
   function videoStorage() {
@@ -1093,6 +1204,7 @@
 
     log('开始播放视频');
     let lastReport = 0;
+    let stalledSince = 0;
     while (!S.stopped) {
       const popup = findPopup();
       if (popup) {
@@ -1105,6 +1217,23 @@
       if (video.ended) break;
       const duration = Number(video.duration);
       if (Number.isFinite(duration) && duration > 0 && video.currentTime >= duration - 0.6) break;
+      // 卡在 0 秒（readyState 上不去）时，播放器既不报错也不前进：
+      // 等到 20 秒还没数据就换线路，别在这儿干耗。
+      if (video.readyState < 2) {
+        if (!stalledSince) stalledSince = now();
+        if (now() - stalledSince > 20000) {
+          if (videoLineCandidates().length) {
+            log('视频长时间没有缓冲，尝试切换线路', true);
+            return 'switch';
+          }
+          if (now() - stalledSince > 40000) {
+            log('视频长时间没有缓冲，且没有可切换的线路；请检查网络', true);
+            return false;
+          }
+        }
+      } else {
+        stalledSince = 0;
+      }
       if (video.paused) {
         try { await video.play(); } catch (error) { /* ignore */ }
       }
@@ -1124,20 +1253,26 @@
     return true;
   }
   async function playVideoToEnd(video) {
-    for (let attempt = 0; attempt < 5 && !S.stopped; attempt += 1) {
+    for (let attempt = 0; attempt < 6 && !S.stopped; attempt += 1) {
       if (hasVideoLoadError() && videoLineCandidates().length) {
         const switched = await switchVideoLine();
-        if (!switched) break;
+        if (!switched) continue;
         video = switched;
         continue;
       }
       const outcome = await _playVideoOnce(video);
       if (outcome !== 'switch') return outcome;
       const switched = await switchVideoLine();
-      if (!switched) break;
+      if (!switched) continue;
       video = switched;
     }
     if (S.stopped) return false;
+    const lastError = findVideo()?.error;
+    if (lastError && lastError.code === 4) {
+      log('所有线路都返回“格式不支持”：当前浏览器可能缺少 H.264/AAC 解码，请换用带专有编解码器的 Thorium/Chrome', true);
+      reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
+      return false;
+    }
     log('视频加载失败，已尝试过的线路都无法播放；请检查网络或换用带 H.264/AAC 的浏览器', true);
     reportEvent('stopped', { message: '视频线路均无法播放' });
     return false;
@@ -2525,6 +2660,9 @@
     stemOf,
     detectType,
     findVideo,
+    videoLineCandidates,
+    switchVideoLine,
+    hasVideoLoadError,
     findPopup,
     handlePopup,
     config: CFG,
