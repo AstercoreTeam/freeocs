@@ -167,6 +167,14 @@ class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin, UpdateApiMixin
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
 
+    def get_license_document(self) -> dict[str, Any]:
+        try:
+            from . import legal
+
+            return self._ok(document=legal.document())
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
     def decline_license(self) -> dict[str, Any]:
         try:
             import webview

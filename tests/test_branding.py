@@ -62,18 +62,21 @@ def test_license_gate_shows_the_art_before_the_agreement() -> None:
 
 
 def test_user_agreement_page_has_the_required_sections() -> None:
+    from freeocs import legal
+
+    headings = [item["heading"] for item in legal.AGREEMENT_SECTIONS]
+    assert headings, "软件许可协议必须有正文"
+    text = "\n".join(
+        [legal.AGREEMENT_PREAMBLE]
+        + [paragraph for item in legal.AGREEMENT_SECTIONS for paragraph in item["paragraphs"]]
+    )
+    for keyword in ("荒废学业", "卖钱", "校规校纪", "免责"):
+        assert keyword in text, keyword
+
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    for heading in (
-        "禁止用于荒废学业",
-        "禁止将本程序拿去卖钱",
-        "出任何问题概不负责",
-        "校规校纪",
-        "开源协议",
-    ):
-        assert heading in html, heading
     assert 'id="license-open-doc"' in html
     assert 'id="license-doc-agree"' in html
-    assert "AGPL-3.0-only" in html
+    assert "AGPL-3.0-only" in html.lower() or "AGPL-3.0-only" in legal.OPEN_SOURCE_SPDX
 
 
 def test_license_document_controls_are_wired() -> None:

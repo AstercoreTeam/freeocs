@@ -209,6 +209,33 @@
     return order.filter((key) => groups.has(key)).map((key) => ({ key, label: GROUP_LABELS[key] || key, sections: groups.get(key) }));
   }
 
+  function renderLegalPanel(panel, section, values) {
+    const legal = (values && values.legal) || {};
+    const accepted = Boolean(legal.accepted);
+    const acceptedAt = legal.accepted_at ? String(legal.accepted_at) : "";
+    const state = accepted
+      ? UI.badge(acceptedAt ? `已同意 · ${acceptedAt}` : "已同意", "success")
+      : UI.badge("尚未同意", "warning");
+    panel.innerHTML = `
+      <section class="card" id="settings-section-legal" data-section="legal">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">${UI.escapeHtml(section.title || "许可协议")}</h3>
+            <div class="card-subtitle">软件许可协议在前，开源协议在后；与首次启动弹窗、安装包许可页是同一份文本。</div>
+          </div>
+          <div class="legal-state">${state}</div>
+        </div>
+        <div class="legal-panel-body" data-legal-body></div>
+      </section>`;
+
+    const body = panel.querySelector("[data-legal-body]");
+    if (!window.LegalDoc) {
+      body.innerHTML = UI.empty("协议组件未加载，请重新打开设置页", "!");
+      return;
+    }
+    void window.LegalDoc.mount(body, { title: true });
+  }
+
   async function renderStoragePanel(panel, onConfigCleared) {
     panel.innerHTML = `
       <div class="card" id="settings-section-storage">
@@ -363,6 +390,10 @@
       });
       if (section.custom === "storage") {
         void renderStoragePanel(panel, () => reload("storage"));
+        return;
+      }
+      if (section.custom === "legal") {
+        renderLegalPanel(panel, section, values || {});
         return;
       }
       panel.innerHTML = renderSection(section, values || {});

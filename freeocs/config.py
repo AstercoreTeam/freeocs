@@ -69,11 +69,12 @@ CORE_SECTIONS: list[dict[str, Any]] = [
     {
         "id": "legal",
         "title": "许可协议",
-        "description": "AGPL-3.0-only 许可与版权信息。",
+        "description": "软件许可协议与开源协议（AGPL-3.0-only），与首次启动弹窗、安装包许可页共用同一份文本。",
         "group": "core",
         "order": 5,
+        "custom": "legal",
         "fields": [
-            field("accepted", "已同意 AGPL-3.0-only", "boolean", False, advanced=True),
+            field("accepted", "已同意软件许可协议", "boolean", False, advanced=True),
             field("accepted_at", "同意时间", "text", "", advanced=True),
         ],
     },

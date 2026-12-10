@@ -362,11 +362,17 @@
     });
 
     const scrollBox = doc ? doc.querySelector(".license-doc-inner") : null;
+    const docBody = document.getElementById("license-doc-body");
+    let docLoaded = false;
     const openDoc = () => {
       if (!doc) return;
       doc.hidden = false;
       gate.classList.add("show-doc");
       if (scrollBox) scrollBox.scrollTop = 0;
+      if (!docLoaded && docBody && window.LegalDoc) {
+        docLoaded = true;
+        void window.LegalDoc.mount(docBody, { title: false });
+      }
       const close = document.getElementById("license-doc-close");
       if (close) close.focus();
     };
