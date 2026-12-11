@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "oneclass",
   "name": "OneClass ",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "OneClass 精讲计划自动练习：按周进入听力、选词填空、阅读理解、段落匹配、翻译与作文，听力优先用页面原文，其余交给模型作答并回填，默认停在提交前。",
   "author": "llmFWL",

@@ -20,12 +20,32 @@ OneClass（`stu.oneclass.cn`）精讲计划模块。本文记录实际页面结�
 
 | type | 题型 | 页面控件 | 作答方式 |
 | --- | --- | --- | --- |
-| 4 | 选词填空 | 旧版：`.under_line .blank_select`；新版：`.under_line` 拖拽槽 + `#dropzone .fill_options[data-word]` | 旧版写 `select.value` 并触发 `change`；新版写入 `.under_line` 的 `<div class="txt">word</div>` |
+| 4 | 选词填空 | 下拉版：`.under_line .blank_select`；拖拽版：`.under_line` 拖拽槽 + `#dropzone .fill_options[data-word]` | 有下拉时写 `select.value` 并触发 `change`（`submit()` 读的就是它）；没有下拉时用**虚拟鼠标**把词条拖进空位 |
 | 6 | 段落匹配 | 左栏 `.question_options.match[data-option]`，右栏 `.question_list li .question_letter` | 把段落字母写入 `.question_letter` |
 | 15 | 作文 | `#answertext` | 生成短文，遵守 `info.topic.minWordCount/maxWordCount` |
 | 16 | 翻译 | `#answertext` | 中译英 |
 | 18 | 阅读理解 | 左栏文章 + 右栏 `.question_list li.detailItem` 单选 | 点选 `input[type=radio][value=A/B/C/D]` |
 | 19/30/31/32 | 听力（新闻/长对话/篇章/演讲） | `.question_options.detailItem` 单选 + `#questionAudio` | 优先用 `info.parse` 的听力原文（末尾含小题）；没有原文时才下载音频转写 |
+
+### 2.1 选词填空的两种页面
+
+同一道 type 4 有两种渲染，用「空位里有没有 `select`」区分：
+
+- **下拉版**（当前线上）：`.under_line` 里是 `<select class="blank_select">`，页面自己的 `submit()`
+  读的是 `select.value`。写入方式：设值 + 派发 `change`，页面会加 `blank_filled`。
+- **拖拽版**（部分构建/改版后）：空位是空 `div`，词条在 `#dropzone` 里是 jQuery UI 的
+  `draggable`，空位是 `droppable`，`submit()` 读 `.under_line .txt`。直接改 DOM 不会触发
+  页面的 `drop` 回调，所以这里用虚拟鼠标：`mousedown(词条) → document.mousemove × N →
+  mouseup(空位)`，参考 U校园模块的 `dragSortable`。
+
+虚拟鼠标的两个坑（都已处理）：
+
+- jQuery UI 读 `event.pageX/pageY` 和 `event.which`，`MouseEvent` 构造器不会填这三个，
+  必须用 `Object.defineProperty` 补上，否则拖动跑到左上角、永远命中不了 droppable。
+- 拖动阈值：`mousedown` 后要先走一小步（> `distance`）才会进入 dragging。
+
+拖不进去时退回直接写 `.txt`（`submit()` 读 DOM，仍然能提交），并在日志里记一条“拖动失败”。
+
 
 ## 3. 状态机
 

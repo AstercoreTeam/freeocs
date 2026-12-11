@@ -173,6 +173,22 @@ def test_oneclass_rejects_foreign_page(
         manager.close()
 
 
+def test_oneclass_cloze_uses_selects_or_virtual_drag() -> None:
+    """选词填空：有下拉就写 select，没有下拉才用虚拟鼠标拖词条。"""
+    agent = (Path(__file__).resolve().parent.parent / "packages/src/oneclass/web/page-agent.js").read_text(
+        encoding="utf-8"
+    )
+    assert 'qsa("#blankDropzone .blank_select")' in agent
+    assert "dragCloze" in agent
+    assert "virtualDrag" in agent
+    # jQuery UI 需要的三个属性，少一个拖动就落不了地
+    assert 'Object.defineProperty(event, "pageX"' in agent
+    assert 'Object.defineProperty(event, "pageY"' in agent
+    assert 'Object.defineProperty(event, "which"' in agent
+    # 拖不动时退回写 .txt，保证 submit() 读得到
+    assert '<div class="txt">' in agent
+
+
 def test_oneclass_week_switch_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -494,25 +494,162 @@
       }
       return selects.length;
     }
-    // Newer page builds removed the native selects and only render the
-    // drag-and-drop widget; submit() reads `.under_line .txt` instead.
+    // 新版页面只有拖拽控件：词条在 #dropzone，空位是 .under_line。
+    // 页面自己的 droppable.drop 才会把词写进空位、禁用词条并刷新删除按钮，
+    // 所以这里用虚拟鼠标真拖一遍；拖不动再退回直接写 DOM（submit() 读的是 .txt）。
     const blanks = qsa("#blankDropzone .under_line");
     if (!blanks.length) throw new Error("页面上没有空位");
     if (!Array.isArray(answers) || answers.length !== blanks.length) {
       throw new Error(`答案数量与空位不符（${(answers || []).length}/${blanks.length}）`);
     }
-    blanks.forEach((blank, index) => {
+    return dragCloze(blanks, answers);
+  }
+
+  async function dragCloze(blanks, answers) {
+    let filled = 0;
+    let fellBack = 0;
+    for (let index = 0; index < blanks.length; index += 1) {
       const word = String(answers[index] || "").trim();
       if (!word) throw new Error(`第 ${index + 1} 个空没有答案`);
-      blank.innerHTML = `<div class="txt">${escapeHtml(word)}</div>`;
-      blank.classList.add("blank_filled");
-    });
+      const blank = blanks[index];
+      if (blankText(blank) === word) {
+        filled += 1;
+        continue;
+      }
+      if (blankText(blank)) {
+        clearBlank(blank);
+        await wait(90);
+      }
+      const chip = clozeChip(word);
+      if (!chip) {
+        throw new Error(`词库里没有“${word}”`);
+      }
+      await virtualDrag(chip, blank);
+      if (blankText(blank) !== word) {
+        // 拖动没落地（比如元素被遮挡）：直接写 DOM，保证能提交。
+        blank.innerHTML = `<div class="txt">${escapeHtml(word)}</div>`;
+        blank.classList.add("fill", "clearfix");
+        fellBack += 1;
+      }
+      filled += 1;
+      await wait(60);
+    }
     try {
       if (typeof initRedDot === "function") initRedDot();
     } catch (_) {
       // The page may not expose the helper.
     }
-    return blanks.length;
+    if (fellBack) log(`有 ${fellBack} 个空位拖动失败，已直接写入答案`, "warn");
+    return filled;
+  }
+
+  function blankText(blank) {
+    const node = blank && blank.querySelector(".txt");
+    return node ? String(node.textContent || "").trim() : "";
+  }
+
+  function clozeChip(word) {
+    const chips = qsa("#dropzone .fill_options[data-word]");
+    return (
+      chips.find((chip) => String(chip.getAttribute("data-word") || "") === word) || null
+    );
+  }
+
+  /* 点掉空位里的“×”，页面会把词条重新启用。 */
+  function clearBlank(blank) {
+    const del = blank.querySelector(".del_icon");
+    if (del) {
+      del.click();
+      return true;
+    }
+    const index = blank.getAttribute("data-index") || "";
+    blank.innerHTML = escapeHtml(index);
+    blank.classList.remove("fill", "clearfix");
+    return false;
+  }
+
+  /* -- virtual mouse ------------------------------------------------------
+   * 页面的拖拽是 jQuery UI：只认 mousedown → document.mousemove → mouseup
+   * 这条真实鼠标序列，直接改 DOM 不会触发 drop 回调。这里照 U校园模块的
+   * dragSortable 做法，用一串合成 MouseEvent 把词条“拖”进空位。
+   */
+
+  function pointOf(element) {
+    const rect = element.getBoundingClientRect();
+    return {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  }
+
+  function fireMouse(target, type, point, buttons) {
+    let event;
+    try {
+      event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        button: 0,
+        buttons: buttons === undefined ? 1 : buttons,
+        clientX: point.x,
+        clientY: point.y,
+        screenX: point.x,
+        screenY: point.y,
+      });
+    } catch (_) {
+      return;
+    }
+    // jQuery UI 读的是 pageX/pageY（以及 which），MouseEvent 构造器不会填这三个，
+    // 不补的话拖动会跑到左上角，droppable 永远命中不了。
+    try {
+      Object.defineProperty(event, "pageX", { value: point.x + window.scrollX });
+      Object.defineProperty(event, "pageY", { value: point.y + window.scrollY });
+      Object.defineProperty(event, "which", { value: buttons === 0 ? 0 : 1 });
+    } catch (_) {
+      // 只读属性时忽略，退回 clientX/clientY。
+    }
+    try {
+      target.dispatchEvent(event);
+    } catch (_) {
+      // 合成事件失败时由调用方退回 DOM 写入。
+    }
+  }
+
+  async function virtualDrag(source, target) {
+    if (!source || !target) return false;
+    try {
+      source.scrollIntoView({ block: "center", inline: "center" });
+    } catch (_) {
+      // Older engines ignore the options object.
+    }
+    await wait(60);
+    const start = pointOf(source);
+    const end = pointOf(target);
+    fireMouse(source, "mouseover", start, 0);
+    fireMouse(source, "mousedown", start, 1);
+    await wait(80);
+    // jQuery UI 有拖动阈值：先走一小步，才会进入 dragging 状态。
+    fireMouse(document, "mousemove", { x: start.x + 6, y: start.y + 6 }, 1);
+    await wait(40);
+    for (let step = 1; step <= 10; step += 1) {
+      fireMouse(
+        document,
+        "mousemove",
+        {
+          x: start.x + ((end.x - start.x) * step) / 10,
+          y: start.y + ((end.y - start.y) * step) / 10,
+        },
+        1
+      );
+      await wait(28);
+    }
+    fireMouse(target, "mousemove", end, 1);
+    await wait(60);
+    fireMouse(target, "mouseup", end, 0);
+    fireMouse(document, "mouseup", end, 0);
+    await wait(150);
+    return true;
   }
 
   function fillText(text) {
@@ -523,7 +660,7 @@
     return 1;
   }
 
-  function fillTask(kind, data) {
+  async function fillTask(kind, data) {
     if (kind === "choice" || kind === "listening") return fillChoices(kind, data.answers);
     if (kind === "matching") return fillMatching(data.answers);
     if (kind === "cloze") return fillCloze(data.answers);
@@ -1055,7 +1192,7 @@
     const saved = readFill();
     if (saved && String(saved.id) === String(page.id) && saved.kind === kind) {
       try {
-        const count = fillTask(kind, saved);
+        const count = await fillTask(kind, saved);
         metrics.filled += count;
         setStatus(`已恢复上次填写的 ${count} 处答案，请核对后点击“完成”`);
         return;
@@ -1083,7 +1220,7 @@
       2
     );
     if (stoppedByUser) return;
-    const count = fillTask(kind, answer);
+    const count = await fillTask(kind, answer);
     saveFill({
       id: page.id,
       kind,
@@ -1254,6 +1391,9 @@
     readPlan,
     chooseNext,
     readSkip,
+    fillCloze,
+    virtualDrag,
+    blankText,
   };
 
   async function boot() {
