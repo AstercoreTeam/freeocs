@@ -329,8 +329,17 @@
     const values = await call("get_settings_values");
     const allValues = values.values || {};
     const theme = (allValues.ui && allValues.ui.theme) || "light";
-    if (["light", "dark", "system"].includes(theme)) {
-      document.documentElement.dataset.theme = theme;
+    try {
+      const themeRes = await call("get_active_theme");
+      if (window.ThemeRuntime) {
+        window.ThemeRuntime.apply(themeRes.mode || theme, themeRes.theme || null);
+      } else if (["light", "dark", "system"].includes(theme)) {
+        document.documentElement.dataset.theme = theme;
+      }
+    } catch (_) {
+      if (["light", "dark", "system"].includes(theme)) {
+        document.documentElement.dataset.theme = theme;
+      }
     }
     state.values = state.sectionId ? allValues[state.sectionId] || {} : {};
     renderSettings();
@@ -394,7 +403,17 @@
       await loadModule();
       await pollState();
       await pollEvents();
-      state.pollTimer = window.setInterval(pollState, 2000);
+      state.pollTimer = window.setInterval(async () => {
+        await pollState();
+        try {
+          const themeRes = await call("get_active_theme");
+          if (window.ThemeRuntime) {
+            window.ThemeRuntime.apply(themeRes.mode, themeRes.theme || null);
+          }
+        } catch (_) {
+          // ignore transient theme sync errors
+        }
+      }, 2000);
       state.logTimer = window.setInterval(pollEvents, 2000);
     } catch (error) {
       $("#console-message").textContent = error.message || "控制台初始化失败";

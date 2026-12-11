@@ -9,6 +9,25 @@
 
 * { box-sizing: border-box; }
 
+html.theme-transitioning,
+html.theme-transitioning .focs-header,
+html.theme-transitioning .focs-nav,
+html.theme-transitioning .focs-main,
+html.theme-transitioning .card,
+html.theme-transitioning .theme-card,
+html.theme-transitioning .btn,
+html.theme-transitioning .nav-item {
+  transition:
+    background-color .28s ease,
+    color .22s ease,
+    border-color .28s ease,
+    box-shadow .28s ease !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transitioning,
+  html.theme-transitioning * { transition: none !important; }
+}
+
 html, body {
   height: 100%;
   margin: 0;
@@ -128,11 +147,27 @@ code, pre { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   55% { opacity: 1; transform: translateY(1px); }
   100% { opacity: 1; transform: none; }
 }
+.focs-logo.egg-spin { animation: egg-spin .8s cubic-bezier(.22, 1, .36, 1); }
+@keyframes egg-spin {
+  0% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(380deg) scale(1.22); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+.focs-app.egg-konami {
+  box-shadow: inset 0 0 0 2px #f472b6, inset 0 0 18px rgba(139, 92, 246, 0.28);
+  animation: egg-konami-hue 1.6s linear infinite;
+}
+@keyframes egg-konami-hue {
+  0% { filter: hue-rotate(0deg); }
+  100% { filter: hue-rotate(360deg); }
+}
 @media (prefers-reduced-motion: reduce) {
   .focs-logo.egg-clickable,
   .focs-logo.egg-clickable:hover,
   .focs-logo.egg-clickable:active { transform: none; }
-  .page-subtitle.egg-flash { animation: none; }
+  .page-subtitle.egg-flash,
+  .focs-logo.egg-spin,
+  .focs-app.egg-konami { animation: none; }
 }
 .focs-brand-text strong {
   font-size: 14px;

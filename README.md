@@ -308,7 +308,7 @@ See [https://spdx.org/licenses/AGPL-3.0-only.html](https://spdx.org/licenses/AGP
 
 ## 贡献
 
-欢迎提交 Issue 和 Pull Request。请参阅[CONTRIBUTING.md](CONTRIBUTING.md)、[ToDo文档](ToDo.md)
+欢迎提交 Issue 和 Pull Request。请参阅[CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## 联系方式
 ---

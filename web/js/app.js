@@ -10,7 +10,7 @@
   "use strict";
 
   // Bump when web/js or web/pages change so WebView drops its cached copies.
-  const ASSET_VERSION = "20261208-2";
+  const ASSET_VERSION = "20261211-3";
 
   const state = {
     bootstrap: null,
@@ -34,6 +34,7 @@
     settings: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
     logs: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>',
     updates: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    themes: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
     "ai-calls": '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M5 19l1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></svg>',
   };
 
@@ -47,9 +48,21 @@
     return fallback || key;
   }
 
-  function applyTheme(theme) {
+  function applyTheme(theme, pack) {
     const value = ["light", "dark", "system"].includes(theme) ? theme : "light";
-    document.documentElement.dataset.theme = value;
+    if (window.ThemeRuntime) {
+      if (pack !== undefined) {
+        window.ThemeRuntime.apply(value, pack);
+      } else {
+        window.ThemeRuntime.setMode(value);
+      }
+    } else {
+      document.documentElement.dataset.theme = value;
+    }
+    if (state.bootstrap) {
+      if (state.bootstrap.ui) state.bootstrap.ui.theme = value;
+      if (pack !== undefined) state.bootstrap.active_theme = pack;
+    }
     const button = document.getElementById("btn-theme");
     if (button) {
       const labelText = value === "dark" ? "浅色" : (value === "system" ? "跟随系统" : "深色");
@@ -323,7 +336,10 @@
     if (parts[0] === "models" && parts[1]) {
       return { id: "models", params: { highlight: decodeURIComponent(parts[1]) } };
     }
-    const known = ["home", "apps", "models", "guide", "updates", "settings", "logs", "ai-calls"];
+    if (parts[0] === "themes" && parts[1]) {
+      return { id: "themes", params: { tab: decodeURIComponent(parts[1]) } };
+    }
+    const known = ["home", "apps", "models", "guide", "updates", "themes", "settings", "logs", "ai-calls"];
     if (known.includes(parts[0])) return { id: parts[0], params: {} };
     return null;
   }
@@ -337,6 +353,8 @@
       hash = `#/settings/${encodeURIComponent(nextParams.section)}`;
     } else if (id === "models" && nextParams.highlight) {
       hash = `#/models/${encodeURIComponent(nextParams.highlight)}`;
+    } else if (id === "themes" && nextParams.tab) {
+      hash = `#/themes/${encodeURIComponent(nextParams.tab)}`;
     }
     if (location.hash === hash) {
       loadPage(id, nextParams);
@@ -435,7 +453,7 @@
         window.Onboarding.show(boot);
         return;
       }
-      applyTheme((result.ui && result.ui.theme) || "light");
+      applyTheme((result.ui && result.ui.theme) || "light", result.active_theme || null);
       renderNav(result.nav || []);
       bindHeader();
       renderStatus();
@@ -489,6 +507,7 @@
 
   window.App = {
     navigate,
+    applyTheme,
     loadScript,
     assetVersion: ASSET_VERSION,
     toast: UI.toast,

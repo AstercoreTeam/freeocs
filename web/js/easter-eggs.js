@@ -17,31 +17,11 @@
   /* 首页标签的候选句子：轻松一点，别太说教。 */
   const HOME_LINES = [
     "挑个想刷的网站点“开始”，剩下的交给专用浏览器自动搞定。",
-    "课要刷，人也要在。",
-    "别让自动化替你上完大学。",
-    "今天的进度，明天的底气。",
-    "视频在跑，笔记在长。",
-    "让机器做重复的事，你去做有意思的事。",
-    "作业是自己写的，那才叫作业。",
-    "刷课一时爽，期末火葬场——所以还是听两句。",
-    "抬头看看窗外，比刷完一门课重要。",
-    "进度条不会骗人，GPA 也不会。",
-    "点一下 logo，换一句，不换学习态度。",
-    "后台在跑，前台在学。",
-    "这个按钮不能替你考试，只能替你省时间。",
-    "今天该做的事，做完了吗？",
-    "别把学校的规定当 bug。",
-    "交作业之前，先自己读一遍。",
-    "机器负责重复，你负责理解。",
-    "刷完记得复盘，不然等于没刷。",
-    "困了就睡，学不进去别硬撑。",
-    "课表是自己的，生活也是。",
-    "用工具，别被工具用。",
-    "认真听的那十分钟，抵得过后台跑一整天。",
-    "先完成，再完美。",
-    "把省下来的时间，拿去做点真正想做的事。",
-    "系统在帮你搬砖，脑子还得自己动。",
-    "别问刷完了吗，问你学会了吗。",
+    "《学海挂机录》云：“古之学者为己，今之学者为学分。夫水课之漫漫，若无外物代劳，何以腾身而赴图书馆、潜心于真学问？故君子善假于器也——挂机非惰，乃集中精力办大事耳。”",
+    "const int FAITH_IN_GPA = 4;",
+    "Everything is a file, and every video is an MP4 waiting to be skipped.",
+    "滚木彩蛋",
+    "",
   ];
 
   const DEFAULT_LINE = HOME_LINES[0];
@@ -144,7 +124,6 @@
       if (!line) {
         // 不在首页：没有标签可换，用一条提示顶上，别让人以为点了没反应。
         toast(pick(state.lastLine));
-        return;
       }
       state.logoHandlers.forEach((handler) => {
         try {
@@ -193,4 +172,56 @@
   } else {
     start();
   }
+
+  // 彩蛋 1：2.5 秒内连点左上角 Logo 7 次触发成就与旋转动画
+  register("logo-combo", (egg) => {
+    let count = 0;
+    let resetTimer = 0;
+    egg.onLogoClick(() => {
+      count += 1;
+      window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => { count = 0; }, 2500);
+      if (count < 7) return;
+      count = 0;
+      const logo = document.querySelector(".focs-logo");
+      if (logo && !prefersReducedMotion()) {
+        logo.classList.remove("egg-spin");
+        void logo.offsetWidth;
+        logo.classList.add("egg-spin");
+        window.setTimeout(() => logo.classList.remove("egg-spin"), 850);
+      }
+      egg.toast("🎉 隐藏成就「水课终结者」：连点 7 次 Logo，今天也要摸鱼快乐！");
+    });
+  });
+
+  // 彩蛋 2：Konami 秘籍（↑↑↓↓←→←→BA）触发短时流光特效
+  register("konami-code", (egg) => {
+    const seq = [
+      "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown",
+      "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight",
+      "b", "a",
+    ];
+    let pos = 0;
+    let glowTimer = 0;
+    document.addEventListener("keydown", (event) => {
+      const target = event.target;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (key === seq[pos]) {
+        pos += 1;
+        if (pos === seq.length) {
+          pos = 0;
+          const app = document.getElementById("focs-app");
+          if (app) {
+            app.classList.add("egg-konami");
+            window.clearTimeout(glowTimer);
+            glowTimer = window.setTimeout(() => app.classList.remove("egg-konami"), 3500);
+          }
+          egg.toast("🎮 上上下下左右左右BA！学分 +999，Bug -1（仅精神层面）");
+        }
+      } else {
+        pos = key === seq[0] ? 1 : 0;
+      }
+    });
+  });
 })();

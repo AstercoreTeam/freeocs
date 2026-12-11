@@ -32,6 +32,8 @@ from .onboarding import OnboardingStore
 from .packages import PackageManager
 from .paths import AppPaths, build_paths, ensure_writable
 from .server import LocalServer
+from .theme_gacha import ThemeGachaStore
+from .themes import ThemeManager
 from .transports.browser_bridge import BrowserBridge
 from .ui_state import UiStateStore
 from .usage import UsageStore
@@ -97,6 +99,8 @@ class Application:
         # data dir instead of the WebView profile so cleaning the browser cache
         # does not reset the UI.
         self.ui_state = UiStateStore(self.paths.data_dir / "ui-state.json")
+        self.themes = ThemeManager(self.paths.data_dir / "themes")
+        self.theme_gacha = ThemeGachaStore(self.paths.data_dir / "theme-gacha.json")
         level = log_level or str(self.settings.core_get("ui", "log_level", "info"))
         setup_logging(self.paths.log_file, level)
         self.events = EventBus()

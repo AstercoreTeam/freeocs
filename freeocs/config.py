@@ -96,6 +96,7 @@ CORE_SECTIONS: list[dict[str, Any]] = [
                     {"value": "system", "label": "跟随系统"},
                 ],
             ),
+            field("theme_pack", "主题包", "text", "default", advanced=True),
             field(
                 "locale",
                 "语言",
@@ -587,6 +588,7 @@ class SettingsStore:
             },
             "ui": {
                 "theme": self.core_get("ui", "theme", "light"),
+                "theme_pack": self.core_get("ui", "theme_pack", "default"),
                 "locale": self.core_get("ui", "locale", "zh-CN"),
                 "start_page": self.core_get("ui", "start_page", "home"),
             },

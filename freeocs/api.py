@@ -37,6 +37,7 @@ NAV = [
     {"id": "logs", "title": "日志"},
     {"id": "ai-calls", "title": "AI 调用"},
     {"id": "updates", "title": "更新与安装"},
+    {"id": "themes", "title": "主题"},
 ]
 
 
@@ -124,6 +125,9 @@ class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin, UpdateApiMixin
                 settings=settings.summary(),
                 last_seq=app.events.last_seq,
                 ui=settings.section_values("ui", mask=True),
+                active_theme=app.themes.get_theme(
+                    str(settings.core_get("ui", "theme_pack", "default") or "default")
+                ),
                 ui_state=app.ui_state.load(),
                 license={
                     "required": not bool(settings.core_get("legal", "accepted", False)),
@@ -435,5 +439,152 @@ class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin, UpdateApiMixin
     def get_usage(self) -> dict[str, Any]:
         try:
             return self._ok(usage=self.app.usage.summary())
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    # -- themes ------------------------------------------------------------
+    def _total_tokens(self) -> int:
+        try:
+            summary = self.app.usage.summary()
+            return int(summary.get("total_tokens", 0) or 0)
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def list_themes(self) -> dict[str, Any]:
+        try:
+            from .theme_gacha import EXCHANGE_COST, RARITY_LABELS
+
+            active_id = str(
+                self.app.settings.core_get("ui", "theme_pack", "default") or "default"
+            )
+            pool = self.app.themes.gacha_pool()
+            gacha_state = self.app.theme_gacha.status(self._total_tokens(), pool=pool)
+            unlocked_set = set(gacha_state["unlocked"])
+            counts = gacha_state["counts"]
+            themes = self.app.themes.list_themes(include_gacha=True)
+            for item in themes:
+                is_gacha = bool(item.get("gacha_only"))
+                rarity = str(item.get("rarity") or "")
+                item["unlocked"] = (not is_gacha) or (item["id"] in unlocked_set)
+                item["owned_count"] = int(counts.get(item["id"], 0)) if is_gacha else 1
+                if is_gacha and rarity:
+                    item["rarity_label"] = RARITY_LABELS.get(rarity, rarity)
+                    item["exchange_cost"] = EXCHANGE_COST.get(rarity, 0)
+            return self._ok(
+                themes=themes,
+                active_id=active_id,
+                mode=str(self.app.settings.core_get("ui", "theme", "light") or "light"),
+                gacha=gacha_state,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def get_active_theme(self) -> dict[str, Any]:
+        try:
+            active_id = str(
+                self.app.settings.core_get("ui", "theme_pack", "default") or "default"
+            )
+            pool = self.app.themes.gacha_pool()
+            if self.app.themes.is_gacha_theme(active_id) and not self.app.theme_gacha.is_unlocked(
+                active_id, pool=pool
+            ):
+                active_id = "default"
+            return self._ok(
+                theme=self.app.themes.get_theme(active_id),
+                mode=str(self.app.settings.core_get("ui", "theme", "light") or "light"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def set_theme_pack(self, theme_id: str) -> dict[str, Any]:
+        try:
+            target = str(theme_id or "default").strip().lower() or "default"
+            pool = self.app.themes.gacha_pool()
+            if self.app.themes.is_gacha_theme(target) and not self.app.theme_gacha.is_unlocked(
+                target, pool=pool
+            ):
+                raise ValueError("该限定主题尚未解锁，请先通过抽卡或星尘兑换获得")
+            theme = self.app.themes.get_theme(target)
+            self.app.settings.save_section("ui", {"theme_pack": theme["id"]})
+            return self._ok(theme=theme, active_id=theme["id"])
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def get_theme_gacha(self) -> dict[str, Any]:
+        try:
+            pool = self.app.themes.gacha_pool()
+            return self._ok(gacha=self.app.theme_gacha.status(self._total_tokens(), pool=pool))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def draw_theme_gacha(self, count: int = 1) -> dict[str, Any]:
+        try:
+            pool = self.app.themes.gacha_pool()
+            res = self.app.theme_gacha.draw(int(count), self._total_tokens(), pool=pool)
+            return self._ok(**res)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def exchange_theme_gacha(self, theme_id: str) -> dict[str, Any]:
+        try:
+            pool = self.app.themes.gacha_pool()
+            res = self.app.theme_gacha.exchange(theme_id, self._total_tokens(), pool=pool)
+            return self._ok(**res)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def pick_theme_file(self) -> dict[str, Any]:
+        try:
+            import webview
+
+            if not webview.windows:
+                raise RuntimeError("窗口尚未就绪")
+            result = webview.windows[0].create_file_dialog(
+                webview.OPEN_DIALOG,
+                file_types=(
+                    "主题文件 (*.json;*.css;*.zip)",
+                    "JSON 主题 (*.json)",
+                    "CSS 样式 (*.css)",
+                    "主题包 (*.zip)",
+                    "所有文件 (*.*)",
+                ),
+            )
+            if not result:
+                return self._ok(cancelled=True)
+            path = result[0] if isinstance(result, (list, tuple)) else result
+            return self._ok(path=str(path))
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def install_theme(
+        self,
+        path: str,
+        gacha_only: bool = False,
+        rarity: str = "rare",
+    ) -> dict[str, Any]:
+        try:
+            theme = self.app.themes.install_from_file(
+                Path(str(path)),
+                gacha_only=bool(gacha_only),
+                rarity=str(rarity or "rare"),
+            )
+            return self._ok(theme=theme)
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(exc)
+
+    def delete_theme(self, theme_id: str) -> dict[str, Any]:
+        try:
+            removed = self.app.themes.delete_theme(theme_id)
+            current_id = str(
+                self.app.settings.core_get("ui", "theme_pack", "default") or "default"
+            )
+            if removed and current_id == str(theme_id or "").strip().lower():
+                self.app.settings.save_section("ui", {"theme_pack": "default"})
+                current_id = "default"
+            return self._ok(
+                removed=removed,
+                active_id=current_id,
+                active_theme=self.app.themes.get_theme(current_id),
+            )
         except Exception as exc:  # noqa: BLE001
             return self._fail(exc)
