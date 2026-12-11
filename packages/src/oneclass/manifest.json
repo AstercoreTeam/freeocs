@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "oneclass",
   "name": "OneClass ",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "OneClass 精讲计划自动练习：按周进入听力、选词填空、阅读理解、段落匹配、翻译与作文，听力优先用页面原文，其余交给模型作答并回填，默认停在提交前。",
   "author": "llmFWL",
@@ -108,15 +108,6 @@
           "label": "跳过已完成的练习",
           "default": true,
           "help": "已提交过的练习会显示“重新练习”，默认跳过；关闭后可重做。"
-        },
-        {
-          "key": "max_exercises",
-          "type": "integer",
-          "label": "每次最多练习数",
-          "default": 12,
-          "min": 1,
-          "max": 100,
-          "step": 1
         },
         {
           "key": "prefer_transcript",

@@ -458,7 +458,7 @@ class OneClassModule(Module):
                 "message": self._message,
                 "progress": {
                     "current": self._exercises,
-                    "total": int(settings.get("max_exercises", 12) or 12),
+                    "total": 0,
                     "label": "已完成练习" if self._exercises else "",
                 },
                 "stats": {
@@ -483,7 +483,6 @@ class OneClassModule(Module):
                     "auto_advance": bool(settings.get("auto_advance", True)),
                     "auto_next_week": bool(settings.get("auto_next_week", True)),
                     "week_policy": str(settings.get("week_policy", "current")),
-                    "max_exercises": int(settings.get("max_exercises", 12) or 12),
                 },
             }
 
@@ -649,10 +648,6 @@ class OneClassModule(Module):
             "auto_submit": bool(settings.get("auto_submit", False)),
             "skip_finished": bool(settings.get("skip_finished", True)),
             "week_policy": str(settings.get("week_policy", "current")),
-            "max_exercises": int(settings.get("max_exercises", 12) or 12),
-            "remaining": max(
-                0, int(settings.get("max_exercises", 12) or 12) - self._exercises
-            ),
             "prefer_transcript": bool(settings.get("prefer_transcript", True)),
             "asr_fallback": bool(settings.get("asr_fallback", True)),
             "log_questions": bool(settings.get("log_questions", False)),

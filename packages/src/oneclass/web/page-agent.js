@@ -1221,10 +1221,6 @@
         log(`恢复旧答案失败：${error.message || error}`, "error");
       }
     }
-    if (Number(response.remaining) <= 0) {
-      await finish("已达到本次练习上限");
-      return;
-    }
     setStatus("正在提取题目…");
     const task = await buildTask(kind, info, title, {
       preferTranscript: response.prefer_transcript !== false,

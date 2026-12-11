@@ -139,7 +139,7 @@
           : extra.week_policy === "next_incomplete"
             ? "当前周完成后继续"
             : "只做当前周";
-      this.$("policy").textContent = `${policy} · 每次最多 ${extra.max_exercises || 12} 题`;
+      this.$("policy").textContent = `${policy} · 不限题数`;
       const stats = this.state.stats || {};
       const labels = {
         exercises: "完成练习",

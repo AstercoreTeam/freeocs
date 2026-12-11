@@ -112,7 +112,7 @@ def test_oneclass_manifest_and_settings(
         assert values["auto_next_week"] is True
         assert values["auto_enter"] is True
         assert values["week_policy"] == "current"
-        assert values["max_exercises"] == 12
+        assert "max_exercises" not in values, "练习上限已去掉，不应该再有这个设置项"
         assert values["prefer_transcript"] is True
     finally:
         host.close()
@@ -133,7 +133,7 @@ def test_oneclass_lease_and_target_tab(
         assert poll["auto_next_week"] is True
         assert poll["week_policy"] == "current"
         assert poll["prefer_transcript"] is True
-        assert poll["remaining"] == 12
+        assert "remaining" not in poll and "max_exercises" not in poll
 
         other = host.handle_agent_request(
             "oneclass",
