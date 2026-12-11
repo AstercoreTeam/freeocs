@@ -59,13 +59,21 @@
   const store = {
     data: {},
     loaded: false,
+    // 模块状态是否真的读到了：页面刚加载时扩展通道往往还没就绪，
+    // 一次失败就当成空状态会让“已处理过”的记忆失效，所以在轮询成功后重试。
+    ok: false,
     timer: null,
     async load() {
-      try {
-        const response = await request("/storage-load", {}, 1);
-        this.data = (response && response.data) || {};
-      } catch (_) {
-        this.data = {};
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (attempt) await wait(400 * attempt);
+        try {
+          const response = await request("storage-load", {}, 1);
+          this.data = (response && response.data) || {};
+          this.ok = true;
+          break;
+        } catch (_) {
+          this.data = {};
+        }
       }
       this.loaded = true;
       this.migrate();
@@ -118,7 +126,7 @@
     async save() {
       this.timer = null;
       try {
-        await request("/storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
+        await request("storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
       } catch (_) {
         // Keep the in-memory copy; the next change retries.
       }
@@ -126,6 +134,57 @@
   };
 
   const CLIENT_ID = `welearn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  // 平台每隔约半小时会把页面踢回课程主页，而播放器（InitSco）总会优先恢复
+  // sessionStorage 里的 lastscoid，于是“进入下一个未完成任务”又被拉回上一节，
+  // 同一节课被反复录音/提交（一节课攒了十几个“作品”）。这里记住已经处理过的
+  // SCO，同一次“开始”里不再重复处理；重新点开始时才清空。
+  const HANDLED_TTL = 6 * 60 * 60 * 1000;
+  const HANDLED_KEY = "handledPages";
+
+  function scoId(value) {
+    const text = String(value || location.href || "");
+    const match = /(m-\d+-\d+-\d+)/.exec(text);
+    return match ? match[1] : "";
+  }
+
+  // 课件地址带 nocache 参数，刷新一次就变；用“SCO + 文件名”做页面标识，
+  // 这样同一页重新加载还能认出来，而同一节课里的下一页不会。
+  function pageKey() {
+    const path = String(location.pathname || "").split("/").pop() || "";
+    const sco = scoId();
+    return sco || path ? `${sco}|${path}` : "";
+  }
+
+  function handledPages() {
+    const raw = store.get(HANDLED_KEY, {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  }
+
+  function alreadyHandled(key) {
+    if (!key) return false;
+    const at = Number(handledPages()[key] || 0);
+    return Boolean(at) && Date.now() - at < HANDLED_TTL;
+  }
+
+  function markHandled(key) {
+    if (!key) return;
+    const map = { ...handledPages(), [key]: Date.now() };
+    // 只留最近 40 条，避免状态文件无限增长。
+    const entries = Object.entries(map).sort((a, b) => Number(b[1]) - Number(a[1]));
+    store.set(HANDLED_KEY, Object.fromEntries(entries.slice(0, 40)));
+  }
+
+  function clearHandled() {
+    if (Object.keys(handledPages()).length) store.set(HANDLED_KEY, {});
+  }
+
+  function scoHandled(sco) {
+    if (!sco) return false;
+    return Object.keys(handledPages()).some(
+      (key) => key.startsWith(`${sco}|`) && alreadyHandled(key)
+    );
+  }
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function waitFor(predicate, timeout = 5000, interval = 250) {
@@ -847,13 +906,31 @@
       setStatus(`目录里 ${tasks.length} 个任务都已完成，没有需要进入的。`, "waiting");
       return;
     }
-    const next = pending[0];
+    const fresh = pending.filter((task) => !scoHandled(task.sco));
+    if (!fresh.length) {
+      setStatus(
+        `剩下 ${pending.length} 个未完成任务本次都处理过了，没有需要再进的。重新点“开始”可重新处理。`,
+        "waiting"
+      );
+      return;
+    }
+    if (fresh.length !== pending.length) {
+      log(`跳过本次已处理过的 ${pending.length - fresh.length} 个任务`, "info");
+    }
+    const next = fresh[0];
     log(`目录：${tasks.length} 个任务，${pending.length} 个未完成`, "info");
     if (settings.auto_enter_task === false) {
       setStatus(`下一个未完成任务：${next.label}`, "waiting");
       return;
     }
     setStatus(`正在进入 ${next.unit} · ${next.label}`, "running");
+    // 播放器的 InitSco 会优先恢复 lastscoid（上一次打开的那一节），不先清掉，
+    // 点“开始学习”还会回到上一节课，这一节永远进不去。
+    try {
+      sessionStorage.removeItem("lastscoid");
+    } catch (_) {
+      // 忽略存储限制
+    }
     next.element.scrollIntoView({ block: "center" });
     clickChoice(next.element);
     await wait(1500);
@@ -1743,6 +1820,16 @@
     if (page.kind === "none" || page.kind === "solution") return;
     const current = signature();
     if (halted && current === lastSignature) return;
+    const key = page.kind === "catalog" ? "" : pageKey();
+    if (key && alreadyHandled(key)) {
+      // 页面被平台踢回目录、又被播放器恢复成同一节之后重新加载：这一页
+      // 本次已经做过，再来一遍就会多交一份作业，直接跳过。
+      lastSignature = current;
+      halted = true;
+      setStatus(`本页本次已经处理过（${key}），跳过，避免重复提交。`, "waiting");
+      log("本页本次已经处理过，跳过，避免重复提交", "warn");
+      return;
+    }
     lastSignature = current;
     halted = false;
     running = true;
@@ -1756,6 +1843,7 @@
       else if (page.kind === "exam") await fillExam(settings);
       else if (page.kind === "generic") await fillGeneric(settings);
       const filled = metrics.filled - filledBefore;
+      if (filled > 0 && key) markHandled(key);
       if (stoppedByUser) return;
       if (submitAttempts.has(`${current}|clicked`) && !submitAttempts.has(`${current}|done`)) {
         // 已经点过提交但没确认成功：不要在这种情况下跳下一节，否则答案白填。
@@ -2004,6 +2092,7 @@
 
   // -- poll loop ----------------------------------------------------------
   let polling = false;
+  let lastRevision = null;
 
   async function pollController() {
     if (polling) return;
@@ -2029,7 +2118,19 @@
       if (response && typeof response.generic_fallback === "boolean") {
         allowGeneric = response.generic_fallback;
       }
+      if (response && typeof response.revision === "number") {
+        // revision 只在开始/停止时递增：重新点“开始”才算新的一轮，清掉
+        // “本页已处理过”的记忆；页面自己刷新不会改 revision。
+        if (lastRevision !== null && response.active && response.revision > lastRevision) {
+          clearHandled();
+        }
+        lastRevision = response.revision;
+      }
       pollFailures = 0;
+      if (!store.ok) {
+        // 通道刚就绪：补读一次模块状态，否则“已处理过”的记忆会是空的。
+        await store.load();
+      }
       if (response && response.desired_running) stoppedByUser = false;
       if (response && response.desired_running === false && running) {
         // The module asked us to stop (backend button, home page, ...).
@@ -2087,6 +2188,14 @@
     confirmControl,
     signature,
     state: () => ({ running, status, pageMode, metrics }),
+    scoId,
+    pageKey,
+    handled: () => ({
+      pages: handledPages(),
+      key: pageKey(),
+      handled: alreadyHandled(pageKey()),
+      loaded: store.loaded,
+    }),
   };
 
   if (document.readyState === "loading") {

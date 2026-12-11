@@ -22,13 +22,17 @@ scripts/e2e_ucampus.py).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-AGENT = ROOT / "packages" / "src" / "welearn" / "web" / "page-agent.js"
+AGENT = Path(
+    os.environ.get("WELEARN_AGENT")
+    or ROOT / "packages" / "src" / "welearn" / "web" / "page-agent.js"
+)
 CONSOLE = ROOT / "web" / "console.html"
 
 WAV_JS = r"""
@@ -299,6 +303,60 @@ def case_speaking(browser):
     return data.get("size", 0) > 1000 and data.get("subjective") is True, data
 
 
+def case_reload_no_repeat(browser):
+    """同一页被平台重新加载后不再作答，避免同一节反复提交。"""
+    html = """<html><body><div class="subjective">
+    <div data-controltype="choice"><ul data-itemtype="options"><li>A. one</li><li>B. two</li></ul>
+    <div><span data-itemtype="stem">Choose the right answer from the options below</span></div></div>
+    </div><script>
+    document.querySelectorAll('[data-itemtype=options] li').forEach(li=>li.addEventListener('click',()=>{
+      const n=Number(localStorage.getItem('__clicks')||0)+1;
+      localStorage.setItem('__clicks', String(n)); li.dataset.clicked='1';}));
+    </script></body></html>"""
+    stub = (
+        "window.__freeocs={request:async(p,o)=>{"
+        "if(p.endsWith('/poll')) return {active:true,lease:true,revision:7,"
+        "prefer_official_key:false,generic_fallback:true,auto_enter_task:false,"
+        "auto_advance:false,auto_speak:false,listening_asr:false,auto_submit:false,"
+        "fill_interval_ms:30,max_questions:10};"
+        "if(p.endsWith('/storage-load')) return {data:JSON.parse(localStorage.getItem('__store')||'{}')};"
+        "if(p.endsWith('/storage-save')){localStorage.setItem('__store',JSON.stringify((o.body||{}).data||{}));"
+        "return {saved:true};}"
+        "if(p.endsWith('/answer')){const n=Number(localStorage.getItem('__asks')||0)+1;"
+        "localStorage.setItem('__asks',String(n));return {answers:['B']};}"
+        "return {ok:true};}};"
+    )
+    page = browser.new_page(viewport={"width": 1100, "height": 800})
+    page.add_init_script(stub)
+    page.add_init_script(path=str(AGENT))
+    page.route(
+        "**/reload.html",
+        lambda route: route.fulfill(
+            status=200, content_type="text/html; charset=utf-8", body=html
+        ),
+    )
+    page.goto("https://centercourseware.sflep.com/test/reload.html")
+    page.wait_for_timeout(3500)
+    first = page.evaluate("""() => ({asks:localStorage.getItem('__asks'),
+      clicks:localStorage.getItem('__clicks'),
+      status:document.querySelector('[data-role=status]').textContent})""")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_timeout(4000)
+    second = page.evaluate("""() => ({asks:localStorage.getItem('__asks'),
+      clicks:localStorage.getItem('__clicks'),
+      status:document.querySelector('[data-role=status]').textContent,
+      handled:window.__WELEARN__.handled()})""")
+    page.close()
+    ok = (
+        first["asks"] == "1"
+        and first["clicks"] == "1"
+        and second["asks"] == "1"
+        and second["clicks"] == "1"
+        and "已经处理过" in second["status"]
+    )
+    return ok, {"first": first, "second": second}
+
+
 def case_panel_drag(browser):
     html = """<html><body><div class="subjective"><div class="block_white"><p>Please fill in the blank with the correct word from the reading passage.
     <input type="text"></p></div></div></body></html>"""
@@ -360,6 +418,7 @@ CASES = [
     ("无题视频页也跳过", case_media_not_skipped),
     ("听力转写材料", case_listening),
     ("口语 TTS 录音", case_speaking),
+    ("同页刷新不重复作答", case_reload_no_repeat),
     ("悬浮窗拖动", case_panel_drag),
     ("模块控制台", case_console),
 ]
