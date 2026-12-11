@@ -607,6 +607,61 @@
     return Number.isFinite(fromUrl) ? fromUrl : 0;
   }
 
+  function weekButtons() {
+    return qsa("#weekbtns a[data-week]");
+  }
+
+  function weekIndexOf(weekNumber) {
+    const target = Number(weekNumber);
+    return weekButtons().findIndex(
+      (node) => Number(node.getAttribute("data-week")) === target
+    );
+  }
+
+  /* 计划页切周是单页操作：changeWeek(index) 只重渲染 #questionTbody，不跳转。 */
+  function goToWeek(weekNumber) {
+    const buttons = weekButtons();
+    const index = weekIndexOf(weekNumber);
+    if (index < 0) return false;
+    const node = buttons[index];
+    if (!node || node.classList.contains("lock")) return false;
+    try {
+      if (typeof globalThis.changeWeek === "function") {
+        globalThis.changeWeek(index);
+        return true;
+      }
+      node.click();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function weekPendingCount(week, skipped) {
+    const items = Array.isArray(week && week.list) ? week.list : [];
+    const skip = Array.isArray(skipped) ? skipped : [];
+    return items.filter(
+      (item) => skip.indexOf(String(item.id)) < 0 && Number(item.isfinish) !== 1
+    ).length;
+  }
+
+  /* 当前周做完后，按周次顺序找下一个「未锁定且还有未完成练习」的周。 */
+  function nextWeekWithWork(plan, afterWeek, skipped) {
+    if (!Array.isArray(plan) || !plan.length) return null;
+    const weeks = plan
+      .map((item) => Number(item.week))
+      .filter((value) => Number.isFinite(value) && value > Number(afterWeek))
+      .sort((left, right) => left - right);
+    for (const weekNumber of weeks) {
+      const week = plan.find((item) => Number(item.week) === weekNumber);
+      if (!week) continue;
+      if (Number(week.isLock) === 1) continue;
+      const pending = weekPendingCount(week, skipped);
+      if (pending > 0) return { week: weekNumber, pending };
+    }
+    return null;
+  }
+
   function readPlan() {
     try {
       const value = globalThis.weekList || (typeof weekList !== "undefined" ? weekList : null);
@@ -928,19 +983,51 @@
 
   // -- page runners --------------------------------------------------------
 
-  async function runPlan(response) {
+  async function runPlan(response, depth) {
+    const level = Number(depth) || 0;
     const plan = readPlan();
     if (!plan.length) {
       await reportError("没有读到本周计划，请刷新计划页");
       return;
     }
     const target = chooseNext(plan, response);
+    if (!target && response.auto_next_week !== false && level < 12) {
+      const current = currentWeek();
+      const next = nextWeekWithWork(plan, current, readSkip());
+      if (next) {
+        const from = current + 1;
+        const to = next.week + 1;
+        setStatus(`第 ${from} 周已没有未完成的练习，自动跳到第 ${to} 周…`);
+        log(`自动跳到第 ${to} 周（还有 ${next.pending} 个未完成）`);
+        await request(
+          "event",
+          {
+            agent_id: CLIENT_ID,
+            type: "week_switch",
+            from_week: current,
+            to_week: next.week,
+            message: `跳到第 ${to} 周`,
+          },
+          1
+        ).catch(() => {});
+        if (goToWeek(next.week)) {
+          await wait(700);
+          if (stoppedByUser) return;
+          await runPlan(response, level + 1);
+          return;
+        }
+        log(`第 ${to} 周暂时无法切换（可能还没解锁），请在计划页手动选择`, "warn");
+      }
+    }
     if (!target) {
       const skipped = readSkip().length;
+      const later = nextWeekWithWork(plan, currentWeek(), readSkip());
       await finish(
         skipped
           ? "当前周未完成的练习都已跳过（刷新页面可重新选择）"
-          : "本周已没有未完成的练习"
+          : later
+            ? "当前周已完成；下一周需要手动切换（自动跳转已关闭或暂时锁定）"
+            : "所有周次都没有未完成的练习了"
       );
       return;
     }
@@ -1048,8 +1135,17 @@
       }
       const plan = readPlan();
       const target = chooseNext(plan, { week_policy: "current", skip_finished: true });
-      if (target) navigateTo(target);
-      else setStatus("当前周没有未完成的练习");
+      if (target) {
+        navigateTo(target);
+        return;
+      }
+      // 手动“下一个”也遵守自动跳周：当前周空了就切到下一个有题的周。
+      const next = nextWeekWithWork(plan, currentWeek(), readSkip());
+      if (next && goToWeek(next.week)) {
+        setStatus(`已切到第 ${next.week + 1} 周（还有 ${next.pending} 个未完成），再点“下一个”进入`);
+        return;
+      }
+      setStatus("当前周没有未完成的练习");
       return;
     }
     if (page.kind === "analysis") {
@@ -1147,6 +1243,18 @@
       polling = false;
     }
   }
+
+  /* 本地调试用（CDP 探针），不参与自动化流程。 */
+  globalThis.__ONECLASS__ = {
+    detectPage,
+    currentWeek,
+    goToWeek,
+    nextWeekWithWork,
+    weekPendingCount,
+    readPlan,
+    chooseNext,
+    readSkip,
+  };
 
   async function boot() {
     if (shouldShowPanel()) ensurePanel();

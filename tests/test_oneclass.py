@@ -99,7 +99,8 @@ def test_oneclass_manifest_and_settings(
         assert entry is not None
         assert entry.available is True
         manifest = entry.package.manifest
-        assert manifest.name == "OneClass "
+        # manifest 里写的是 "OneClass "（带尾空格），加载时会 strip 掉。
+        assert manifest.name == "OneClass"
         assert manifest.type == "module"
         assert manifest.requires == ["llm.chat", "web.bridge"]
         assert manifest.optional_requires == ["media.asr"]
@@ -108,6 +109,7 @@ def test_oneclass_manifest_and_settings(
         values = manager.settings.package_values("oneclass")
         assert values["auto_submit"] is False
         assert values["auto_advance"] is True
+        assert values["auto_next_week"] is True
         assert values["auto_enter"] is True
         assert values["week_policy"] == "current"
         assert values["max_exercises"] == 12
@@ -128,6 +130,7 @@ def test_oneclass_lease_and_target_tab(
         assert poll["lease"] is True
         assert poll["desired_running"] is True
         assert poll["auto_submit"] is False
+        assert poll["auto_next_week"] is True
         assert poll["week_policy"] == "current"
         assert poll["prefer_transcript"] is True
         assert poll["remaining"] == 12
@@ -165,6 +168,33 @@ def test_oneclass_rejects_foreign_page(
                     "__tab_id": "88",
                 },
             )
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_oneclass_week_switch_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        host.start("oneclass")
+        lease(host)
+        host.handle_agent_request(
+            "oneclass",
+            "event",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "88",
+                "type": "week_switch",
+                "from_week": 0,
+                "to_week": 1,
+            },
+        )
+        state = host.state("oneclass")
+        assert state["state"] == "running"
+        assert "第 1 周已完成" in state["message"]
+        assert "第 2 周" in state["message"]
     finally:
         host.close()
         manager.close()

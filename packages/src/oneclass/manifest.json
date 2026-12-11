@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "oneclass",
   "name": "OneClass ",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "OneClass 精讲计划自动练习：按周进入听力、选词填空、阅读理解、段落匹配、翻译与作文，听力优先用页面原文，其余交给模型作答并回填，默认停在提交前。",
   "author": "llmFWL",
@@ -66,6 +66,13 @@
           "label": "提交后自动进入下一题",
           "default": true,
           "help": "你在页面上自己点“完成”并提交后，模块会自动回到计划页并打开下一题。"
+        },
+        {
+          "key": "auto_next_week",
+          "type": "boolean",
+          "label": "自动跳转下一周",
+          "default": true,
+          "help": "当前周没有未完成的练习时，自动切到下一周（跳过未解锁的周）继续做，全部做完才停。"
         },
         {
           "key": "auto_submit",

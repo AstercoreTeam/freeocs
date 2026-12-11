@@ -481,6 +481,7 @@ class OneClassModule(Module):
                     "target_tab_id": self._target_tab_id,
                     "auto_submit": bool(settings.get("auto_submit", False)),
                     "auto_advance": bool(settings.get("auto_advance", True)),
+                    "auto_next_week": bool(settings.get("auto_next_week", True)),
                     "week_policy": str(settings.get("week_policy", "current")),
                     "max_exercises": int(settings.get("max_exercises", 12) or 12),
                 },
@@ -644,6 +645,7 @@ class OneClassModule(Module):
             "status": self._message,
             "auto_enter": bool(settings.get("auto_enter", True)),
             "auto_advance": bool(settings.get("auto_advance", True)),
+            "auto_next_week": bool(settings.get("auto_next_week", True)),
             "auto_submit": bool(settings.get("auto_submit", False)),
             "skip_finished": bool(settings.get("skip_finished", True)),
             "week_policy": str(settings.get("week_policy", "current")),
@@ -736,6 +738,17 @@ class OneClassModule(Module):
                 self._state = "running"
                 self._message = "已提交，准备进入下一个练习"
                 self._touch()
+            elif event_type == "week_switch":
+                from_week = _count(payload.get("from_week"))
+                to_week = _count(payload.get("to_week"))
+                self._message = f"第 {from_week + 1} 周已完成，继续第 {to_week + 1} 周"
+                self._state = "running"
+                self._touch()
+                self.ctx.emit(
+                    "week_switch",
+                    {"from_week": from_week, "to_week": to_week},
+                    message=self._message,
+                )
             elif event_type == "error":
                 self._errors += 1
                 self._message = str(payload.get("message", "") or "页面出错")[:500]

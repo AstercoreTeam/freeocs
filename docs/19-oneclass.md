@@ -32,19 +32,32 @@ OneClass（`stu.oneclass.cn`）精讲计划模块。本文记录实际页面结�
 ```text
 计划页
   └─ 选下一题（weekList + 跳过已提交 + 跳过本次手动“下一个”）
-       └─ 进入 /plan/exercise
-            ├─ 有 sessionStorage 缓存 → 直接恢复填写
-            ├─ 否则提取 task → 模型 /answer → 填控件
-            ├─ 发送 filled 事件（模块转“等待确认”）
-            └─ 默认停住，不点“完成”
-                 └─ 用户提交 → /plan/analysis
-                      └─ auto_advance 打开 → 回计划页 → 下一题
+       └─ 当前周没有未完成 → auto_next_week → 切到下一个未锁定的周 → 重新选题
+            └─ 进入 /plan/exercise
+                 ├─ 有 sessionStorage 缓存 → 直接恢复填写
+                 ├─ 否则提取 task → 模型 /answer → 填控件
+                 ├─ 发送 filled 事件（模块转“等待确认”）
+                 └─ 默认停住，不点“完成”
+                      └─ 用户提交 → /plan/analysis
+                           └─ auto_advance 打开 → 回计划页 → 下一题
 ```
 
 - 模块按标签页租约保证同一时刻只有一个页面 Agent 作答；页面刷新/跳转后新 Agent
   在 2 秒后接管。
 - `sessionStorage` 缓存本次填写的答案，刷新页面不重复调用模型。
 - “下一个”会把当前练习 id 加入本次会话的跳过列表，避免计划页再次选中同一题。
+
+### 3.1 自动跳转下一周
+
+计划页的周次是**单页切换**：`#weekbtns a[data-week="0..11"]` 调 `changeWeek(index)`，
+只重渲染 `#questionTbody`，URL 不变；`weekList` 里 12 周的数据一次给全。
+
+- 当前周没有未完成的练习时，`auto_next_week`（默认开）会按周次顺序找下一个
+  `isLock !== 1` 且还有未完成题目的周，调 `changeWeek` 切过去，再重新选题继续。
+- 切周只在页面上发生，随后照常 `navigateTo` 进入该周的练习（URL 带 `week=<n>`），
+  所以从练习页回到计划页时周次不会丢。
+- 跳过的周（`isLock === 1`，还没到解锁时间）不会碰；全部周都做完才真正停下。
+- 关掉 `auto_next_week` 就恢复旧行为：做完当前周就停，提示“当前周已完成”。
 
 ## 4. 安全边界
 
