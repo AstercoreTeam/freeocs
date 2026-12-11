@@ -127,8 +127,9 @@
       this.timer = null;
       try {
         await request("storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
-      } catch (_) {
-        // Keep the in-memory copy; the next change retries.
+      } catch (error) {
+        // 存不下来时“已处理过”的记忆会丢，下一次刷新会重做，所以要留痕。
+        log(`页面状态保存失败：${error && error.message ? error.message : error}`, "warn");
       }
     },
   };
@@ -339,7 +340,9 @@
       document.querySelector(
         ".normal_choice, .normal_filling, .subjective, .matching_subject, " +
           ".cmd_submit, .cmdbox, .exer_bg, .wordslist, .newwordsdetailpage, " +
-          ".wordsdetailpage"
+          ".wordsdetailpage, " +
+          // Reading Aloud 只有逐句录音控件，没有上面这些容器。
+          'div[data-controltype="record"][data-script]'
       )
     ) {
       return true;
@@ -1240,6 +1243,171 @@
     return true;
   }
 
+  // 合成一段语音，返回可以直接喂给 MediaStreamDestination 的源。
+  async function synthesize(settings, text) {
+    const speech = await request("tts", {
+      text,
+      voice: settings.tts_voice || "",
+      output_format: settings.tts_format || "mp3",
+    });
+    if (!speech || !speech.audio_base64) {
+      log("语音合成没有返回音频。", "error");
+      return null;
+    }
+    const binary = atob(speech.audio_base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      log("浏览器不支持 AudioContext，无法合成录音输入。", "error");
+      return null;
+    }
+    const context = new AudioContextClass();
+    let buffer;
+    try {
+      buffer = await context.decodeAudioData(bytes.buffer.slice(0));
+    } catch (error) {
+      log(`语音解码失败：${error.message || error}`, "error");
+      return null;
+    }
+    return { context, buffer };
+  }
+
+  // 平台录音器跑在顶层页面（welearn.sflep.com/Script/recorder/recorder.js），
+  // 用的是旧版 navigator.getUserMedia 回调接口，所以两层窗口都要换成合成音频流。
+  function installVirtualMic(stream) {
+    const targets = [window];
+    try {
+      if (window.top && window.top !== window) targets.push(window.top);
+    } catch (_) {
+      // 跨域时只能改本帧。
+    }
+    for (const target of targets) {
+      try {
+        const nav = target.navigator;
+        const factory = function (constraints, onSuccess, onError) {
+          try {
+            if (typeof onSuccess === "function") onSuccess(stream);
+          } catch (error) {
+            if (typeof onError === "function") onError(error);
+            return Promise.reject(error);
+          }
+          return Promise.resolve(stream);
+        };
+        nav.getUserMedia = factory;
+        nav.webkitGetUserMedia = factory;
+        nav.mozGetUserMedia = factory;
+        if (nav.mediaDevices) nav.mediaDevices.getUserMedia = async () => stream;
+      } catch (_) {
+        // 只读环境忽略。
+      }
+    }
+  }
+
+  // 点一次录音 → 边播合成音频边录 → 再点一次结束。返回录音时长（秒）。
+  async function recordWithSpeech(record, settings, text) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      log("浏览器没有可用的麦克风接口。", "warn");
+      return 0;
+    }
+    const speech = await synthesize(settings, text);
+    if (!speech) return 0;
+    const { context, buffer } = speech;
+    const destination = context.createMediaStreamDestination();
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(destination);
+    source.connect(context.destination);
+    installVirtualMic(destination.stream);
+    clickChoice(record);
+    await wait(700);
+    source.start();
+    await wait(Math.min(60000, buffer.duration * 1000 + 400));
+    try {
+      source.stop();
+    } catch (_) {
+      // Already stopped.
+    }
+    await wait(300);
+    clickChoice(record);
+    await wait(1200);
+    return buffer.duration;
+  }
+
+  // Reading Aloud：每句一个 data-controltype="record"，带 data-script 原文。
+  function readingAloudItems() {
+    return [...document.querySelectorAll('div[data-controltype="record"][data-script]')]
+      .filter((element) => visible(element))
+      .map((element) => ({
+        element,
+        script: (element.getAttribute("data-script") || "").replace(/\s+/g, " ").trim(),
+      }))
+      .filter((item) => item.script.length > 3);
+  }
+
+  function attemptsLeft(element) {
+    const remain = textOf(element.querySelector('[data-item="remain"]'));
+    const match = /(\d+)\s*\/\s*(\d+)/.exec(remain);
+    if (!match) return true;
+    return Number(match[1]) < Number(match[2]);
+  }
+
+  function sentenceScore(element) {
+    const row = element.closest(".lrreading");
+    const node = row && row.querySelector(".score span");
+    const value = textOf(node);
+    return /^\d+(\.\d+)?$/.test(value) ? value : "";
+  }
+
+  async function answerReadingAloud(settings) {
+    if (settings.auto_speak === false) return 0;
+    const items = readingAloudItems();
+    if (!items.length) return 0;
+    if (/请在\s*WE\s*Learn\s*APP/i.test(document.body.innerText || "")) {
+      log("该朗读题要求用 WE Learn APP 录音，网页端无法完成。", "warn");
+      return 0;
+    }
+    const limit = Math.max(1, Number(settings.max_questions) || 120);
+    let done = 0;
+    let index = 0;
+    for (const item of items.slice(0, limit)) {
+      if (!running) break;
+      index += 1;
+      if (!document.contains(item.element)) continue;
+      if (!attemptsLeft(item.element)) {
+        log(`第 ${index} 句机会已用完，跳过`, "info");
+        continue;
+      }
+      const already = item.element.hasAttribute("data-recorded");
+      const duration = await recordWithSpeech(item.element, settings, item.script);
+      if (!duration) {
+        log(`第 ${index} 句录音失败，跳过`, "warn");
+        continue;
+      }
+      // 这一版课件把讯飞评分整段注释掉了（adlcontrols_app.js 里 “讯飞单词评估”
+      // 都是 /* */），录完只会置 data-recorded 并显示回放，不产生分数。
+      const state = await waitFor(() => {
+        const score = sentenceScore(item.element);
+        if (score && score !== "0") return { score };
+        if (item.element.hasAttribute("data-recorded")) return { recorded: true };
+        return null;
+      }, 12000);
+      if (!state) {
+        log(`第 ${index} 句录制后平台没有确认，请手动检查`, "warn");
+        continue;
+      }
+      done += 1;
+      const suffix = state.score ? `（得分 ${state.score}）` : "";
+      log(
+        `第 ${index} 句已录好并上传${suffix}${already && state.recorded ? "（覆盖了上次录音）" : ""}`,
+        "success"
+      );
+      setStatus(`已朗读 ${done}/${items.length} 句…`, "running");
+      await wait(600);
+    }
+    return done;
+  }
+
   async function answerSpeaking(settings) {
     if (settings.auto_speak === false) return 0;
     const record =
@@ -1250,10 +1418,6 @@
     if (!record || !visible(record)) return 0;
     if (/请在\s*WE\s*Learn\s*APP/i.test(document.body.innerText || "")) {
       log("该口语题要求用 WE Learn APP 录音，网页端无法完成。", "warn");
-      return 0;
-    }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      log("浏览器没有可用的麦克风接口。", "warn");
       return 0;
     }
     const material = textOf(document.querySelector(".white_frame, .block_white") ||
@@ -1269,52 +1433,10 @@
     });
     const text = ((answer && answer.answers && answer.answers[0]) || "").trim();
     if (!text) return 0;
-    const speech = await request("tts", {
-      text,
-      voice: settings.tts_voice || "",
-      output_format: settings.tts_format || "mp3",
-    });
-    if (!speech || !speech.audio_base64) {
-      log("语音合成没有返回音频。", "error");
-      return 0;
-    }
-    const binary = atob(speech.audio_base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return 0;
-    const context = new AudioContextClass();
-    let buffer;
-    try {
-      buffer = await context.decodeAudioData(bytes.buffer.slice(0));
-    } catch (error) {
-      log(`语音解码失败：${error.message || error}`, "error");
-      return 0;
-    }
-    const destination = context.createMediaStreamDestination();
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(destination);
-    source.connect(context.destination);
-    const stream = destination.stream;
-    try {
-      navigator.mediaDevices.getUserMedia = async () => stream;
-    } catch (_) {
-      // Ignore read-only environments.
-    }
-    clickChoice(record);
-    await wait(700);
-    log(`开始朗读口语答案（约 ${Math.round(buffer.duration)} 秒）`, "info");
-    source.start();
-    await wait(Math.min(60000, buffer.duration * 1000 + 400));
-    try {
-      source.stop();
-    } catch (_) {
-      // Already stopped.
-    }
+    const duration = await recordWithSpeech(record, settings, text);
+    if (!duration) return 0;
+    log(`开始朗读口语答案（约 ${Math.round(duration)} 秒）`, "info");
     await wait(300);
-    clickChoice(record);
-    await wait(1500);
     log("口语录音已完成，请核对是否上传成功。", "success");
     return 1;
   }
@@ -1361,7 +1483,8 @@
           [...document.querySelectorAll(".matching_subject")].some(visible) ||
           [...document.querySelectorAll('[data-xbindclick="record"], .record_voice')].some(
             visible
-          )
+          ) ||
+          readingAloudItems().length
       );
     }
 
@@ -1538,6 +1661,7 @@
     }
 
     filled += await answerSpeaking(settings);
+    filled += await answerReadingAloud(settings);
 
     metrics.filled += filled;
     metrics.questionsAnswered += asked;
@@ -2190,6 +2314,43 @@
     state: () => ({ running, status, pageMode, metrics }),
     scoId,
     pageKey,
+    pollOnce: () =>
+      request("poll", {
+        client_id: CLIENT_ID,
+        url: location.href,
+        title: document.title,
+        frame: isTop ? "top" : "child",
+        mode: detectPage().kind,
+        has_content: ["catalog", "et", "ai", "exam", "generic"].includes(detectPage().kind),
+        running,
+        status,
+        completed: metrics.filled,
+      }).then((response) => ({
+        active: response && response.active,
+        lease: response && response.lease,
+        revision: response && response.revision,
+        status: response && response.status,
+        message: response && response.settings ? "ok" : "no-settings",
+      })),
+    readingAloud: readingAloudItems,
+    readSentence: async (index, options) => {
+      const items = readingAloudItems();
+      const item = items[Number(index) || 0];
+      if (!item) return { ok: false, reason: "本页没有朗读句" };
+      const settings = Object.assign(
+        { auto_speak: true, tts_format: "mp3", tts_voice: "", max_questions: 120 },
+        options || {}
+      );
+      const duration = await recordWithSpeech(item.element, settings, item.script);
+      const score = duration ? await waitFor(() => sentenceScore(item.element), 15000) : "";
+      return {
+        ok: Boolean(duration),
+        duration,
+        score,
+        script: item.script.slice(0, 60),
+        remain: textOf(item.element.querySelector('[data-item="remain"]')),
+      };
+    },
     handled: () => ({
       pages: handledPages(),
       key: pageKey(),

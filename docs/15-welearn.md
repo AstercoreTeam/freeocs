@@ -1,6 +1,6 @@
 # 15 · WE Learn 模块
 
-> 状态：v0.3.5（目录、课件、听力转写、口语合成、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交）
+> 状态：v0.3.6（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交）
 >
 > 模块包：[`packages/src/welearn`](../packages/src/welearn)（`id: welearn`）
 
@@ -46,6 +46,7 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 | `/student/course_info.aspx` | `catalog` | 展开单元，进入第一个未完成任务 |
 | 存在可见的 `et-*` 元素 | `et` | 读取答案数据并回填 |
 | 课件含 `.normal_choice` / `.normal_filling` / `.subjective` | `ai` | AI 增强版课件，用模型回填 |
+| 课件含 `div[data-controltype="record"][data-script]` | `ai` | Reading Aloud，逐句朗读（见 §10.1） |
 | 存在 `.itemDiv` | `exam` | 用模型逐题作答 |
 | 存在按 `name` 分组的单选/多选 | `generic` | 用模型逐组作答 |
 | 存在 `[data-solution]` | `solution` | 暂不自动回填 |
@@ -201,6 +202,28 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 6. 点击录音 → 播放合成音频 → 再点一次结束，录音控件会正常拿到波形并上传。
 
 该流程只对“网页可录音”的题目有效；要求 APP 录音的页面无法在浏览器里完成。
+
+### 10.1 Reading Aloud（逐句朗读）
+
+`Reading & Interacting > Reading Aloud` 是另一种录音题：一句一个
+`div[data-controltype="record"][data-script]`，总共 6 句，每句允许 3 次。
+
+- `data-script` 就是这一句原文，直接交给 TTS 合成，不需要问模型写稿；
+- 点一次开始录 → 播完合成音频 → 再点一次结束，平台上传后给控件加 `data-recorded`；
+- 这一版课件把讯飞评分整段注释掉了（`adlcontrols_app.js` 里“讯飞单词评估”都在
+  `/* */` 里），所以录完只会置 `data-recorded` 并显示回放，**不会出分**，`0/3`
+  是历史遗留的计数器、不会变。Agent 以 `data-recorded` 作为成功信号，不再等分数。
+
+两个踩过的坑：
+
+1. 这个录音器不在课件 iframe 里，而是顶层页面的 `Script/recorder/recorder.js`
+   （`InitRecord`/`StopRecord`/`StartSCO` 都在 `window.top`），所以只改 iframe 的
+   `navigator.mediaDevices.getUserMedia` 没用——它走的是旧版回调接口
+   `navigator.getUserMedia(constraints, success, fail)`。现在两层窗口都替换，
+   并且同时覆盖 `mediaDevices.getUserMedia`。
+2. 实测录音确实上传成功（`/app/record.aspx` 的 FormData 里是一个 20+ KB 的
+   `13446104_4395_m-1-1-5_0.mp3`），但控制台那句 `MP3 data size 269` 很小，
+   别被它误导——那是收尾 flush 的另一条消息。
 
 ## 11. 匹配题
 

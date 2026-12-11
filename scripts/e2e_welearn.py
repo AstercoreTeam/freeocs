@@ -303,6 +303,44 @@ def case_speaking(browser):
     return data.get("size", 0) > 1000 and data.get("subjective") is True, data
 
 
+def case_reading_aloud(browser):
+    """Reading Aloud：每句一个 record 控件，逐句录音并回填评分。"""
+    html = """<html><body><style>[data-controltype=record]{width:40px;height:40px;background:#eee}</style>
+    <div class="lrreading"><div data-controltype="record" data-maxcount="3" data-script="I e-mailed DJ Shiftee when I was 25.">
+      <div></div><span data-item="remain">0/3</span></div>
+      <div class="score"><div><span style="display:none">0</span></div></div></div>
+    <div class="lrreading"><div data-controltype="record" data-maxcount="3" data-script="He wrote back the next day: challenge accepted.">
+      <div></div><span data-item="remain">0/3</span></div>
+      <div class="score"><div><span style="display:none">0</span></div></div></div>
+    <script>
+    document.querySelectorAll('[data-controltype=record]').forEach((el)=>{
+      el.addEventListener('click',()=>{
+        el.dataset.clicks=String(Number(el.dataset.clicks||0)+1);
+        if(!el.hasAttribute('data-recording')){el.setAttribute('data-recording','');return;}
+        el.removeAttribute('data-recording');
+        setTimeout(()=>{
+          const row=el.closest('.lrreading');
+          const span=row.querySelector('.score span');span.textContent='85';span.style.display='';
+          el.querySelector('[data-item=remain]').textContent='1/3';
+        },800);
+      });
+    });
+    </script></body></html>"""
+    page = open_page(browser, "readaloud.html", html, poll_stub(extra=WAV_JS))
+    page.wait_for_timeout(14000)
+    data = page.evaluate("""() => ({
+      clicks:[...document.querySelectorAll('[data-controltype=record]')].map(e=>e.dataset.clicks||'0'),
+      scores:[...document.querySelectorAll('.score span')].map(e=>e.textContent),
+      logs:[...document.querySelectorAll('.foc-log-row')].map(r=>r.textContent).join(' | ')})""")
+    page.close()
+    ok = (
+        data["clicks"] == ["2", "2"]
+        and data["scores"] == ["85", "85"]
+        and "已录好并上传" in data["logs"]
+    )
+    return ok, data
+
+
 def case_reload_no_repeat(browser):
     """同一页被平台重新加载后不再作答，避免同一节反复提交。"""
     html = """<html><body><div class="subjective">
@@ -418,6 +456,7 @@ CASES = [
     ("无题视频页也跳过", case_media_not_skipped),
     ("听力转写材料", case_listening),
     ("口语 TTS 录音", case_speaking),
+    ("逐句朗读录音", case_reading_aloud),
     ("同页刷新不重复作答", case_reload_no_repeat),
     ("悬浮窗拖动", case_panel_drag),
     ("模块控制台", case_console),
