@@ -34,6 +34,9 @@
     gacha: null,
     lastDrops: [],
     busy: false,
+    filterRarity: "all", // all | legendary | epic | rare | sp
+    filterOwned: "all",  // all | unlocked | locked
+    searchQuery: "",
   };
 
   function host() {
@@ -72,11 +75,82 @@
 
   function sortByRarity(list) {
     return list.slice().sort((a, b) => {
+      if (Boolean(a.sp) !== Boolean(b.sp)) return a.sp ? -1 : 1;
       const ra = RARITY_ORDER[a.rarity || ""] ?? 3;
       const rb = RARITY_ORDER[b.rarity || ""] ?? 3;
       if (ra !== rb) return ra - rb;
       return String(a.name || a.id).localeCompare(String(b.name || b.id), "zh-CN");
     });
+  }
+
+  function applyFilters(list, { allowOwnedFilter = false } = {}) {
+    const q = String(state.searchQuery || "").trim().toLowerCase();
+    return list.filter((t) => {
+      if (state.filterRarity === "sp") {
+        if (!t.sp) return false;
+      } else if (state.filterRarity !== "all") {
+        if ((t.rarity || "") !== state.filterRarity) return false;
+      }
+      if (allowOwnedFilter) {
+        const unlocked = t.unlocked !== false;
+        if (state.filterOwned === "unlocked" && !unlocked) return false;
+        if (state.filterOwned === "locked" && unlocked) return false;
+      }
+      if (q) {
+        const hay = `${t.name || ""} ${t.description || ""} ${t.id || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderFilterBar(sourceList, { allowOwnedFilter = false } = {}) {
+    const counts = {
+      all: sourceList.length,
+      sp: sourceList.filter((t) => Boolean(t.sp)).length,
+      legendary: sourceList.filter((t) => t.rarity === "legendary").length,
+      epic: sourceList.filter((t) => t.rarity === "epic").length,
+      rare: sourceList.filter((t) => t.rarity === "rare").length,
+    };
+    const chips = [
+      { id: "all", label: `全部 (${counts.all})`, cls: "" },
+      { id: "sp", label: `SP (${counts.sp})`, cls: "chip-sp" },
+      { id: "legendary", label: `金色 (${counts.legendary})`, cls: "chip-legendary" },
+      { id: "epic", label: `紫色 (${counts.epic})`, cls: "chip-epic" },
+      { id: "rare", label: `蓝色 (${counts.rare})`, cls: "chip-rare" },
+    ];
+    const ownedHtml = allowOwnedFilter
+      ? `
+        <div class="themes-filter-chips">
+          ${[
+            { id: "all", label: "全部状态" },
+            { id: "unlocked", label: "已拥有" },
+            { id: "locked", label: "未解锁" },
+          ]
+            .map(
+              (o) =>
+                `<button type="button" class="themes-chip ${state.filterOwned === o.id ? "active" : ""}" data-filter-owned="${o.id}">${o.label}</button>`
+            )
+            .join("")}
+        </div>`
+      : "";
+
+    return `
+      <div class="themes-filter-bar">
+        <div class="themes-filter-chips">
+          ${chips
+            .map(
+              (c) =>
+                `<button type="button" class="themes-chip ${c.cls} ${state.filterRarity === c.id ? "active" : ""}" data-filter-rarity="${c.id}">${c.label}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="themes-filter-right">
+          ${ownedHtml}
+          <input type="search" class="input themes-search" id="themes-search-input" placeholder="搜索主题名…" value="${UI.escapeHtml(state.searchQuery)}" />
+        </div>
+      </div>
+    `;
   }
 
   function renderSubnav() {
@@ -165,8 +239,10 @@
     }
 
     const rarityCls = rarity ? `rarity-${UI.escapeHtml(rarity)}` : "";
+    const spCorner = theme.sp ? '<span class="theme-sp-corner">SP</span>' : "";
     return `
       <article class="theme-card ${rarityCls} ${unlocked ? "" : "locked"} ${isActive && unlocked ? "active" : ""}" data-theme-id="${UI.escapeHtml(theme.id)}">
+        ${spCorner}
         <div class="theme-preview-split">
           ${lightPreview}
           ${darkPreview}
@@ -195,8 +271,16 @@
       )
       .join("");
 
-    const unlockedGacha = sortByRarity(state.themes.filter((t) => t.gacha_only && t.unlocked !== false));
-    const regular = state.themes.filter((t) => !t.gacha_only);
+    const unlockedGachaAll = sortByRarity(state.themes.filter((t) => t.gacha_only && t.unlocked !== false));
+    const unlockedGacha = applyFilters(unlockedGachaAll);
+    const regularAll = state.themes.filter((t) => !t.gacha_only);
+    const regular = state.searchQuery.trim()
+      ? regularAll.filter((t) =>
+          `${t.name || ""} ${t.description || ""} ${t.id || ""}`
+            .toLowerCase()
+            .includes(state.searchQuery.trim().toLowerCase())
+        )
+      : regularAll;
 
     return `
       <section class="card">
@@ -214,16 +298,20 @@
         </div>
       </section>
 
+      ${unlockedGachaAll.length ? renderFilterBar(unlockedGachaAll, { allowOwnedFilter: false }) : ""}
+
       ${
-        unlockedGacha.length
+        unlockedGachaAll.length
           ? `
         <div class="themes-section-head">
-          <h2 class="themes-section-title">已解锁的限定主题（${unlockedGacha.length}）</h2>
-          <p class="themes-section-sub">通过祈愿抽卡或星尘兑换获得，点击即可切换</p>
+          <h2 class="themes-section-title">已解锁的限定主题（${unlockedGacha.length} / ${unlockedGachaAll.length}）</h2>
+          <p class="themes-section-sub">支持按 SP / 金色 / 紫色 / 蓝色筛选，点击即可切换</p>
         </div>
-        <section class="themes-grid">
-          ${unlockedGacha.map((t) => renderThemeCard(t)).join("")}
-        </section>`
+        ${
+          unlockedGacha.length
+            ? `<section class="themes-grid">${unlockedGacha.map((t) => renderThemeCard(t)).join("")}</section>`
+            : `<section class="card" style="margin-top:10px;">${UI.empty("当前筛选条件下没有匹配的已解锁限定主题", "∅")}</section>`
+        }`
           : `
         <div class="themes-section-head">
           <h2 class="themes-section-title">已解锁的限定主题（0）</h2>
@@ -262,6 +350,7 @@
         .map(
           (drop, idx) => `
           <div class="gacha-drop rarity-${UI.escapeHtml(drop.rarity)}" style="animation-delay:${idx * 45}ms">
+            ${drop.sp ? '<span class="theme-sp-corner">SP</span>' : ""}
             <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
               ${rarityBadge(drop.rarity, drop.rarity_label)}
               ${drop.is_new ? '<span class="badge ok">NEW</span>' : `<span class="badge">+${Number(drop.stardust_gained || 0)} 星尘</span>`}
@@ -284,7 +373,8 @@
       `;
     }
 
-    const poolThemes = sortByRarity(state.themes.filter((t) => t.gacha_only));
+    const poolThemesAll = sortByRarity(state.themes.filter((t) => t.gacha_only));
+    const poolThemes = applyFilters(poolThemesAll, { allowOwnedFilter: true });
 
     return `
       <section class="card gacha-card">
@@ -329,25 +419,29 @@
         </div>
 
         <p class="gacha-rules">
-          基础概率：金色品质 3% · 紫色品质 17% · 蓝色品质 80%｜十连保底至少 1 紫｜90 抽大保底必出金。
+          基础概率：金色品质 0.6% · 紫色品质 9.4% · 蓝色品质 90%｜十连保底至少 1 紫｜90 抽大保底必出金。
         </p>
         ${resultsHtml}
       </section>
 
       <div class="themes-section-head">
-        <h2 class="themes-section-title">当前卡池内容预览（${poolThemes.length}）</h2>
-        <p class="themes-section-sub">包含内置限定主题与你手动加入卡池的本地主题</p>
+        <h2 class="themes-section-title">当前卡池内容预览（${poolThemes.length} / ${poolThemesAll.length}）</h2>
+        <p class="themes-section-sub">可按 SP / 品质等级 / 已拥有状态筛选</p>
       </div>
-      <section class="themes-grid">
-        ${poolThemes.map((t) => renderThemeCard(t, { mode: "pool-preview" })).join("")}
-      </section>
+      ${renderFilterBar(poolThemesAll, { allowOwnedFilter: true })}
+      ${
+        poolThemes.length
+          ? `<section class="themes-grid">${poolThemes.map((t) => renderThemeCard(t, { mode: "pool-preview" })).join("")}</section>`
+          : `<section class="card" style="margin-top:10px;">${UI.empty("当前筛选条件下没有匹配的卡池主题", "∅")}</section>`
+      }
     `;
   }
 
   function renderExchangeTab() {
     const g = state.gacha || {};
     const stardust = Number(g.stardust || 0);
-    const locked = sortByRarity(state.themes.filter((t) => t.gacha_only && t.unlocked === false));
+    const lockedAll = sortByRarity(state.themes.filter((t) => t.gacha_only && t.unlocked === false));
+    const locked = applyFilters(lockedAll);
 
     return `
       <section class="card exchange-banner">
@@ -362,15 +456,18 @@
       </section>
 
       ${
-        locked.length
+        lockedAll.length
           ? `
         <div class="themes-section-head">
-          <h2 class="themes-section-title">可兑换的未解锁主题（${locked.length}）</h2>
+          <h2 class="themes-section-title">可兑换的未解锁主题（${locked.length} / ${lockedAll.length}）</h2>
           <p class="themes-section-sub">蓝色 10 星尘 · 紫色 40 星尘 · 金色 120 星尘</p>
         </div>
-        <section class="themes-grid">
-          ${locked.map((t) => renderThemeCard(t, { mode: "exchange" })).join("")}
-        </section>`
+        ${renderFilterBar(lockedAll, { allowOwnedFilter: false })}
+        ${
+          locked.length
+            ? `<section class="themes-grid">${locked.map((t) => renderThemeCard(t, { mode: "exchange" })).join("")}</section>`
+            : `<section class="card" style="margin-top:10px;">${UI.empty("当前筛选条件下没有可兑换的主题", "∅")}</section>`
+        }`
           : `
         <section class="card" style="margin-top:14px;">
           ${UI.empty("全部限定主题均已解锁收集完成！你也可以在「我的主题」中导入本地主题并加入卡池。", "★")}
@@ -419,6 +516,31 @@
       state.lastDrops = [];
       render();
     });
+    root.querySelectorAll("[data-filter-rarity]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.filterRarity = btn.dataset.filterRarity || "all";
+        render();
+      });
+    });
+    root.querySelectorAll("[data-filter-owned]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.filterOwned = btn.dataset.filterOwned || "all";
+        render();
+      });
+    });
+    const searchInput = document.getElementById("themes-search-input");
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        const pos = searchInput.selectionStart;
+        state.searchQuery = searchInput.value;
+        render();
+        const nextInput = document.getElementById("themes-search-input");
+        if (nextInput) {
+          nextInput.focus();
+          if (typeof pos === "number") nextInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
     root.querySelectorAll('[data-action="apply"]').forEach((btn) => {
       btn.addEventListener("click", () => void applyPack(btn.dataset.id));
     });

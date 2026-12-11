@@ -10,7 +10,7 @@
   "use strict";
 
   // Bump when web/js or web/pages change so WebView drops its cached copies.
-  const ASSET_VERSION = "20261211-3";
+  const ASSET_VERSION = "20261211-7";
 
   const state = {
     bootstrap: null,

@@ -558,6 +558,232 @@ _BG_CYBER_DARK = _svg_data_uri(
     '</svg>'
 )
 
+_SP_GLITCH_CSS = (
+    _GOLD_SHIMMER_CSS
+    + "\n"
+    ".page-title, .card-title, .focs-brand-text strong, .nav-text {\n"
+    "  text-shadow: -2.5px 0 rgba(0, 240, 255, 0.88), 2.5px 0 rgba(255, 0, 85, 0.88);\n"
+    "}\n"
+    "@keyframes focs-sp-glitch-jitter {\n"
+    "  0%, 76%, 100% { transform: none; filter: none; }\n"
+    "  77% { transform: translate(5px, -2px) skewX(3.5deg); filter: hue-rotate(35deg) contrast(1.18); }\n"
+    "  79% { transform: translate(-6px, 2px) skewX(-4deg); filter: invert(0.08) hue-rotate(-40deg); }\n"
+    "  81% { transform: translate(3px, 1px) skewX(1.5deg); filter: none; }\n"
+    "  89% { transform: none; }\n"
+    "  90% { transform: translate(-4px, -1px) skewX(-2.5deg); filter: saturate(1.8); }\n"
+    "  92% { transform: none; filter: none; }\n"
+    "}\n"
+    "@keyframes focs-sp-header-glitch {\n"
+    "  0%, 88%, 100% { transform: none; }\n"
+    "  89% { transform: translateX(4px) skewX(2deg); }\n"
+    "  91% { transform: translateX(-5px) skewX(-2deg); }\n"
+    "  93% { transform: none; }\n"
+    "}\n"
+    ".card, .theme-card {\n"
+    "  animation: focs-sp-glitch-jitter 2.6s steps(1, end) infinite;\n"
+    "  box-shadow: -3px 0 0 rgba(0, 240, 255, 0.42), 3px 0 0 rgba(255, 0, 85, 0.42), var(--shadow-sm) !important;\n"
+    "}\n"
+    ".card:nth-of-type(even), .theme-card:nth-of-type(even) {\n"
+    "  animation-delay: -1.1s;\n"
+    "}\n"
+    ".focs-header, .focs-nav {\n"
+    "  animation: focs-sp-header-glitch 3.8s steps(1, end) infinite;\n"
+    "}\n"
+    "@media (prefers-reduced-motion: reduce) {\n"
+    "  .card, .theme-card, .focs-header, .focs-nav { animation: none !important; }\n"
+    "}"
+)
+
+_SP_SKETCH_CSS = (
+    "body, button, input, select, textarea {\n"
+    "  font-family: \"KaiTi\", \"STKaiti\", \"Comic Sans MS\", \"FangSong\", cursive !important;\n"
+    "}\n"
+    "@keyframes focs-sp-boil {\n"
+    "  0% { transform: rotate(var(--sk-rot, -3deg)) translate(0px, 0px) skewX(var(--sk-skew, -1deg)); }\n"
+    "  25% { transform: rotate(calc(var(--sk-rot, -3deg) + 1.1deg)) translate(1.6px, -1.2px) skewX(calc(var(--sk-skew, -1deg) + 1deg)); }\n"
+    "  50% { transform: rotate(calc(var(--sk-rot, -3deg) - 1.0deg)) translate(-1.4px, 1.4px) skewX(calc(var(--sk-skew, -1deg) - 0.8deg)); }\n"
+    "  75% { transform: rotate(calc(var(--sk-rot, -3deg) + 0.8deg)) translate(1px, 1px) skewX(var(--sk-skew, -1deg)); }\n"
+    "  100% { transform: rotate(var(--sk-rot, -3deg)) translate(0px, 0px) skewX(var(--sk-skew, -1deg)); }\n"
+    "}\n"
+    ".focs-header, .focs-nav {\n"
+    "  background: transparent !important;\n"
+    "  backdrop-filter: none !important;\n"
+    "  border-style: dashed !important;\n"
+    "  border-width: 2px !important;\n"
+    "}\n"
+    ".card, .theme-card, .gacha-stat, .themes-subnav {\n"
+    "  --sk-rot: -2.8deg;\n"
+    "  --sk-skew: -1.4deg;\n"
+    "  background: var(--surface) !important;\n"
+    "  border: 2.5px solid var(--text) !important;\n"
+    "  outline: 1.5px dashed color-mix(in srgb, var(--primary) 65%, var(--text)) !important;\n"
+    "  outline-offset: 3px;\n"
+    "  border-radius: 26px 5px 30px 7px / 7px 30px 5px 26px !important;\n"
+    "  box-shadow: 7px 7px 0 color-mix(in srgb, var(--text) 18%, transparent) !important;\n"
+    "  animation: focs-sp-boil 0.48s steps(1, end) infinite;\n"
+    "}\n"
+    ".card:nth-of-type(even), .theme-card:nth-of-type(even), .gacha-stat:nth-of-type(even) {\n"
+    "  --sk-rot: 3.1deg;\n"
+    "  --sk-skew: 1.6deg;\n"
+    "  animation-delay: -0.18s;\n"
+    "}\n"
+    ".theme-card:nth-of-type(3n) {\n"
+    "  --sk-rot: -3.9deg;\n"
+    "  --sk-skew: -2deg;\n"
+    "}\n"
+    ".btn:not(.btn-icon):not(.sp-rescue-btn) {\n"
+    "  --sk-rot: -3.5deg;\n"
+    "  --sk-skew: -2deg;\n"
+    "  background: transparent !important;\n"
+    "  color: var(--text) !important;\n"
+    "  border: 2.2px solid var(--text) !important;\n"
+    "  outline: 1.5px dashed var(--primary) !important;\n"
+    "  outline-offset: 2px;\n"
+    "  border-radius: 18px 3px 20px 4px / 4px 20px 3px 18px !important;\n"
+    "  box-shadow: 4px 4px 0 var(--primary) !important;\n"
+    "  animation: focs-sp-boil 0.42s steps(1, end) infinite;\n"
+    "}\n"
+    ".btn:not(.btn-icon):not(.sp-rescue-btn):nth-of-type(even) {\n"
+    "  --sk-rot: 3.8deg;\n"
+    "  --sk-skew: 2.2deg;\n"
+    "}\n"
+    ".page-title, .card-title {\n"
+    "  text-decoration: underline wavy color-mix(in srgb, var(--primary) 75%, transparent);\n"
+    "  text-underline-offset: 4px;\n"
+    "}\n"
+    ".nav-item {\n"
+    "  transform: rotate(-2.4deg);\n"
+    "  border: 1.5px dashed transparent;\n"
+    "}\n"
+    ".nav-item:nth-of-type(even) {\n"
+    "  transform: rotate(2.6deg);\n"
+    "}\n"
+    ".nav-item.active {\n"
+    "  border: 2px solid var(--text) !important;\n"
+    "  border-radius: 16px 4px 18px 5px / 5px 18px 4px 16px !important;\n"
+    "}\n"
+    "@media (prefers-reduced-motion: reduce) {\n"
+    "  .card, .theme-card, .gacha-stat, .themes-subnav, .btn { animation: none !important; }\n"
+    "}"
+)
+
+_SP_RUNAWAY_CSS = (
+    _GOLD_SHIMMER_CSS
+    + "\n"
+    "html[data-theme-pack=\"sp-runaway-ui\"]:not([data-sp-paused=\"true\"]) .focs-main {\n"
+    "  overflow: visible;\n"
+    "}\n"
+    "html[data-theme-pack=\"sp-runaway-ui\"] .focs-main .card,\n"
+    "html[data-theme-pack=\"sp-runaway-ui\"] .focs-main .theme-card,\n"
+    "html[data-theme-pack=\"sp-runaway-ui\"] .focs-main .gacha-stat,\n"
+    "html[data-theme-pack=\"sp-runaway-ui\"] .focs-main .btn:not(.sp-rescue-btn) {\n"
+    "  will-change: transform;\n"
+    "}"
+)
+
+_SP_BSOD_CSS = (
+    "body, button, input, select, textarea {\n"
+    "  font-family: \"Segoe UI\", \"Microsoft YaHei\", Consolas, sans-serif !important;\n"
+    "}\n"
+    ".focs-header, .focs-nav, .focs-footer {\n"
+    "  background: transparent !important;\n"
+    "  backdrop-filter: none !important;\n"
+    "  border-color: rgba(255, 255, 255, 0.22) !important;\n"
+    "}\n"
+    ".card, .theme-card, .gacha-stat, .themes-subnav {\n"
+    "  background: rgba(0, 66, 122, 0.38) !important;\n"
+    "  border: 1px solid rgba(255, 255, 255, 0.28) !important;\n"
+    "  border-radius: 0 !important;\n"
+    "  box-shadow: none !important;\n"
+    "}\n"
+    ".btn:not(.btn-icon) {\n"
+    "  border-radius: 0 !important;\n"
+    "  background: transparent !important;\n"
+    "  color: #ffffff !important;\n"
+    "  border: 1.5px solid rgba(255, 255, 255, 0.72) !important;\n"
+    "  box-shadow: none !important;\n"
+    "}\n"
+    ".btn:not(.btn-icon):hover {\n"
+    "  background: rgba(255, 255, 255, 0.16) !important;\n"
+    "}"
+)
+
+_BG_GLITCH_LIGHT = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<rect width="1200" height="720" fill="#f6f7fb"/>'
+    '<rect x="0" y="130" width="1200" height="12" fill="#06b6d4" fill-opacity="0.10"/>'
+    '<rect x="180" y="136" width="540" height="8" fill="#f43f5e" fill-opacity="0.12"/>'
+    '<rect x="0" y="470" width="1200" height="9" fill="#a855f7" fill-opacity="0.10"/>'
+    '<rect x="640" y="476" width="460" height="7" fill="#06b6d4" fill-opacity="0.14"/>'
+    '<text x="860" y="190" font-family="monospace" font-size="24" fill="#f43f5e" fill-opacity="0.18">ERR_GPU_GLITCH_0x5P</text>'
+    '</svg>'
+)
+
+_BG_GLITCH_DARK = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<rect width="1200" height="720" fill="#09070f"/>'
+    '<rect x="0" y="130" width="1200" height="12" fill="#00f0ff" fill-opacity="0.10"/>'
+    '<rect x="180" y="136" width="540" height="8" fill="#ff0055" fill-opacity="0.14"/>'
+    '<rect x="0" y="470" width="1200" height="9" fill="#c084fc" fill-opacity="0.11"/>'
+    '<rect x="640" y="476" width="460" height="7" fill="#00f0ff" fill-opacity="0.14"/>'
+    '<text x="840" y="190" font-family="monospace" font-size="24" fill="#ff0055" fill-opacity="0.24">ERR_GPU_GLITCH_0x5P</text>'
+    '</svg>'
+)
+
+_BG_SKETCH_LIGHT = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<defs><pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">'
+    '<path d="M 32 0 L 0 0 0 32" fill="none" stroke="#60a5fa" stroke-opacity="0.18" stroke-width="1"/></pattern></defs>'
+    '<rect width="1200" height="720" fill="#fffdf5"/>'
+    '<rect width="1200" height="720" fill="url(#grid)"/>'
+    '<line x1="92" y1="0" x2="92" y2="720" stroke="#f87171" stroke-opacity="0.30" stroke-width="2"/>'
+    '</svg>'
+)
+
+_BG_SKETCH_DARK = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<defs><pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">'
+    '<path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94a3b8" stroke-opacity="0.14" stroke-width="1"/></pattern></defs>'
+    '<rect width="1200" height="720" fill="#131c18"/>'
+    '<rect width="1200" height="720" fill="url(#grid)"/>'
+    '<line x1="92" y1="0" x2="92" y2="720" stroke="#fbbf24" stroke-opacity="0.22" stroke-width="2"/>'
+    '</svg>'
+)
+
+_BG_RUNAWAY_LIGHT = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<rect width="1200" height="720" fill="#fff9f2"/>'
+    '<path d="M120 560 Q 340 200 620 420 T 1080 180" fill="none" stroke="#f97316" stroke-opacity="0.20" stroke-width="3" stroke-dasharray="10 10"/>'
+    '<circle cx="1080" cy="180" r="14" fill="#f97316" fill-opacity="0.24"/>'
+    '<circle cx="620" cy="420" r="9" fill="#ec4899" fill-opacity="0.22"/>'
+    '</svg>'
+)
+
+_BG_RUNAWAY_DARK = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<rect width="1200" height="720" fill="#120a14"/>'
+    '<path d="M120 560 Q 340 200 620 420 T 1080 180" fill="none" stroke="#fb923c" stroke-opacity="0.24" stroke-width="3" stroke-dasharray="10 10"/>'
+    '<circle cx="1080" cy="180" r="14" fill="#fb923c" fill-opacity="0.30"/>'
+    '<circle cx="620" cy="420" r="9" fill="#f472b6" fill-opacity="0.28"/>'
+    '</svg>'
+)
+
+_BG_BSOD_LIGHT = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<rect width="1200" height="720" fill="#e6f2ff"/>'
+    '<text x="860" y="290" font-family="Segoe UI, sans-serif" font-size="180" font-weight="300" fill="#0078d7" fill-opacity="0.14">:(</text>'
+    '<text x="790" y="360" font-family="monospace" font-size="18" fill="#0078d7" fill-opacity="0.22">STOP_CODE: WATER_LESSON_OVERFLOW</text>'
+    '</svg>'
+)
+
+_BG_BSOD_DARK = _svg_data_uri(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
+    '<rect width="1200" height="720" fill="#005a9e"/>'
+    '<text x="860" y="290" font-family="Segoe UI, sans-serif" font-size="180" font-weight="300" fill="#ffffff" fill-opacity="0.16">:(</text>'
+    '<text x="790" y="360" font-family="monospace" font-size="18" fill="#ffffff" fill-opacity="0.24">STOP_CODE: WATER_LESSON_OVERFLOW</text>'
+    '</svg>'
+)
+
 _BG_BA_LIGHT = _svg_data_uri(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720">'
     '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
@@ -1947,6 +2173,223 @@ GACHA_THEMES: list[dict[str, Any]] = [
                 },
                 "css": _CYBER_SHAPE_CSS,
                 "background_image": _BG_CYBER_DARK,
+            },
+        },
+    },
+    # ---- SP 特殊金色主题（均为金色品质，带 SP 角标）----
+    {
+        "id": "sp-glitch-collapse",
+        "name": "系统崩坏 · 0xDEAD",
+        "description": "图形管线异常：RGB 通道分离，帧缓冲持续撕裂与随机错位。",
+        "author": "AstercoreTeam",
+        "version": "1.0.0",
+        "builtin": True,
+        "gacha_only": True,
+        "rarity": "legendary",
+        "sp": True,
+        "modes": {
+            "light": {
+                "vars": {
+                    "--bg": "#f6f7fb",
+                    "--bg-soft": "#ebedf5",
+                    "--surface": "#ffffff",
+                    "--surface-2": "rgba(250, 250, 255, 0.90)",
+                    "--surface-glass": "rgba(255, 255, 255, 0.84)",
+                    "--surface-elevated": "rgba(252, 252, 255, 0.90)",
+                    "--primary": "#e11d48",
+                    "--primary-hover": "#be123c",
+                    "--primary-soft": "rgba(225, 29, 72, 0.14)",
+                    "--primary-text": "#be123c",
+                    "--primary-gradient": "linear-gradient(135deg, #06b6d4 0%, #e11d48 55%, #9333ea 100%)",
+                    "--focus-ring": "rgba(225, 29, 72, 0.28)",
+                    "--nav-active-border": "rgba(6, 182, 212, 0.48)",
+                },
+                "css": _SP_GLITCH_CSS,
+                "background_image": _BG_GLITCH_LIGHT,
+            },
+            "dark": {
+                "vars": {
+                    "--bg": "#09070f",
+                    "--bg-soft": "#130f1f",
+                    "--surface": "#191329",
+                    "--surface-2": "rgba(31, 23, 52, 0.84)",
+                    "--surface-glass": "rgba(25, 19, 41, 0.84)",
+                    "--surface-elevated": "rgba(19, 15, 31, 0.90)",
+                    "--primary": "#ff0055",
+                    "--primary-hover": "#e11d48",
+                    "--primary-soft": "rgba(255, 0, 85, 0.20)",
+                    "--primary-text": "#00f0ff",
+                    "--primary-gradient": "linear-gradient(135deg, #00f0ff 0%, #ff0055 55%, #c084fc 100%)",
+                    "--focus-ring": "rgba(0, 240, 255, 0.34)",
+                    "--nav-active-border": "rgba(255, 0, 85, 0.55)",
+                },
+                "css": _SP_GLITCH_CSS,
+                "background_image": _BG_GLITCH_DARK,
+            },
+        },
+    },
+    {
+        "id": "sp-sketch-notebook",
+        "name": "草稿本 · 未完稿",
+        "description": "页面尚未定稿：所有组件大幅错落歪斜，线条处于持续手绘沸腾状态。",
+        "author": "AstercoreTeam",
+        "version": "1.0.0",
+        "builtin": True,
+        "gacha_only": True,
+        "rarity": "legendary",
+        "sp": True,
+        "modes": {
+            "light": {
+                "vars": {
+                    "--bg": "#fffdf5",
+                    "--bg-soft": "#f5f0dc",
+                    "--surface": "#ffffff",
+                    "--surface-2": "rgba(255, 253, 245, 0.90)",
+                    "--surface-glass": "rgba(255, 255, 255, 0.86)",
+                    "--surface-elevated": "rgba(255, 253, 245, 0.92)",
+                    "--text": "#1e293b",
+                    "--primary": "#2563eb",
+                    "--primary-hover": "#1d4ed8",
+                    "--primary-soft": "rgba(37, 99, 235, 0.14)",
+                    "--primary-text": "#1d4ed8",
+                    "--primary-gradient": "linear-gradient(135deg, #3b82f6 0%, #ef4444 100%)",
+                    "--focus-ring": "rgba(37, 99, 235, 0.24)",
+                    "--nav-active-border": "rgba(37, 99, 235, 0.45)",
+                },
+                "css": _SP_SKETCH_CSS,
+                "background_image": _BG_SKETCH_LIGHT,
+            },
+            "dark": {
+                "vars": {
+                    "--bg": "#131c18",
+                    "--bg-soft": "#1b2822",
+                    "--surface": "#203029",
+                    "--surface-2": "rgba(37, 56, 48, 0.84)",
+                    "--surface-glass": "rgba(32, 48, 41, 0.86)",
+                    "--surface-elevated": "rgba(27, 40, 34, 0.92)",
+                    "--text": "#f1f5f9",
+                    "--primary": "#fbbf24",
+                    "--primary-hover": "#f59e0b",
+                    "--primary-soft": "rgba(251, 191, 36, 0.20)",
+                    "--primary-text": "#fde68a",
+                    "--primary-gradient": "linear-gradient(135deg, #fde047 0%, #38bdf8 100%)",
+                    "--focus-ring": "rgba(251, 191, 36, 0.32)",
+                    "--nav-active-border": "rgba(251, 191, 36, 0.48)",
+                },
+                "css": _SP_SKETCH_CSS,
+                "background_image": _BG_SKETCH_DARK,
+            },
+        },
+    },
+    {
+        "id": "sp-runaway-ui",
+        "name": "失重 · 协议失效",
+        "description": "布局引擎已失去重力约束，页面内所有子模块正在自由漂移与逃逸。",
+        "author": "AstercoreTeam",
+        "version": "1.0.0",
+        "builtin": True,
+        "gacha_only": True,
+        "rarity": "legendary",
+        "sp": True,
+        "modes": {
+            "light": {
+                "vars": {
+                    "--bg": "#fff9f2",
+                    "--bg-soft": "#ffedd5",
+                    "--surface": "#ffffff",
+                    "--surface-2": "rgba(255, 250, 245, 0.90)",
+                    "--surface-glass": "rgba(255, 255, 255, 0.84)",
+                    "--surface-elevated": "rgba(255, 251, 247, 0.90)",
+                    "--primary": "#f97316",
+                    "--primary-hover": "#ea580c",
+                    "--primary-soft": "rgba(249, 115, 22, 0.15)",
+                    "--primary-text": "#c2410c",
+                    "--primary-gradient": "linear-gradient(135deg, #fb923c 0%, #ec4899 100%)",
+                    "--focus-ring": "rgba(249, 115, 22, 0.26)",
+                    "--nav-active-border": "rgba(249, 115, 22, 0.45)",
+                },
+                "css": _SP_RUNAWAY_CSS,
+                "background_image": _BG_RUNAWAY_LIGHT,
+            },
+            "dark": {
+                "vars": {
+                    "--bg": "#120a14",
+                    "--bg-soft": "#1f1224",
+                    "--surface": "#27162e",
+                    "--surface-2": "rgba(48, 27, 56, 0.82)",
+                    "--surface-glass": "rgba(39, 22, 46, 0.84)",
+                    "--surface-elevated": "rgba(31, 18, 36, 0.90)",
+                    "--primary": "#fb923c",
+                    "--primary-hover": "#f97316",
+                    "--primary-soft": "rgba(251, 146, 60, 0.20)",
+                    "--primary-text": "#fed7aa",
+                    "--primary-gradient": "linear-gradient(135deg, #fb923c 0%, #f472b6 100%)",
+                    "--focus-ring": "rgba(251, 146, 60, 0.34)",
+                    "--nav-active-border": "rgba(251, 146, 60, 0.50)",
+                },
+                "css": _SP_RUNAWAY_CSS,
+                "background_image": _BG_RUNAWAY_DARK,
+            },
+        },
+    },
+    {
+        "id": "sp-bsod-panic",
+        "name": "致命异常 · BSOD",
+        "description": "你的设备遇到问题，需要重新启动。我们只收集某些错误信息（99%）。",
+        "author": "AstercoreTeam",
+        "version": "1.0.0",
+        "builtin": True,
+        "gacha_only": True,
+        "rarity": "legendary",
+        "sp": True,
+        "modes": {
+            "light": {
+                "vars": {
+                    "--bg": "#0078d7",
+                    "--bg-soft": "#006cbe",
+                    "--surface": "#006cbe",
+                    "--surface-2": "rgba(0, 90, 158, 0.82)",
+                    "--surface-glass": "rgba(0, 108, 190, 0.80)",
+                    "--surface-elevated": "rgba(0, 95, 168, 0.88)",
+                    "--border": "rgba(255, 255, 255, 0.24)",
+                    "--border-strong": "rgba(255, 255, 255, 0.45)",
+                    "--text": "#ffffff",
+                    "--text-soft": "#e0f2fe",
+                    "--muted": "#bae6fd",
+                    "--primary": "#ffffff",
+                    "--primary-hover": "#e0f2fe",
+                    "--primary-soft": "rgba(255, 255, 255, 0.18)",
+                    "--primary-text": "#ffffff",
+                    "--primary-gradient": "linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)",
+                    "--focus-ring": "rgba(255, 255, 255, 0.40)",
+                    "--nav-active-border": "rgba(255, 255, 255, 0.70)",
+                },
+                "css": _SP_BSOD_CSS,
+                "background_image": _BG_BSOD_DARK,
+            },
+            "dark": {
+                "vars": {
+                    "--bg": "#005a9e",
+                    "--bg-soft": "#004c87",
+                    "--surface": "#005291",
+                    "--surface-2": "rgba(0, 68, 122, 0.86)",
+                    "--surface-glass": "rgba(0, 82, 145, 0.84)",
+                    "--surface-elevated": "rgba(0, 66, 118, 0.92)",
+                    "--border": "rgba(255, 255, 255, 0.22)",
+                    "--border-strong": "rgba(255, 255, 255, 0.42)",
+                    "--text": "#ffffff",
+                    "--text-soft": "#e0f2fe",
+                    "--muted": "#bae6fd",
+                    "--primary": "#ffffff",
+                    "--primary-hover": "#e0f2fe",
+                    "--primary-soft": "rgba(255, 255, 255, 0.20)",
+                    "--primary-text": "#ffffff",
+                    "--primary-gradient": "linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)",
+                    "--focus-ring": "rgba(255, 255, 255, 0.40)",
+                    "--nav-active-border": "rgba(255, 255, 255, 0.65)",
+                },
+                "css": _SP_BSOD_CSS,
+                "background_image": _BG_BSOD_DARK,
             },
         },
     },

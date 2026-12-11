@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -75,6 +76,90 @@ PRESETS: dict[str, dict[str, object]] = {
 }
 PRESET_ORDER = ("full", "ota", "app", "slim", "packages", "custom")
 
+VERSION_MODES: tuple[tuple[str, str], ...] = (
+    ("keep", "不更新"),
+    ("patch", "修订号 +1 (patch)"),
+    ("minor", "次版本 +1 (minor)"),
+    ("custom", "手动输入版本号"),
+)
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def read_current_version(root: Path = ROOT) -> str:
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        match = re.search(
+            r'^version\s*=\s*"([^"]+)"',
+            pyproject.read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        if match:
+            return match.group(1).strip()
+    init_py = root / "freeocs" / "__init__.py"
+    if init_py.is_file():
+        match = re.search(
+            r'^__version__\s*=\s*"([^"]+)"',
+            init_py.read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        if match:
+            return match.group(1).strip()
+    return "1.0.0"
+
+
+def bump_semver(version: str, mode: str) -> str:
+    match = _SEMVER_RE.match(version.strip())
+    if not match:
+        raise ValueError(f"当前版本号格式不支持自动递增：{version}")
+    major, minor, patch = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    if mode == "patch":
+        return f"{major}.{minor}.{patch + 1}"
+    if mode == "minor":
+        return f"{major}.{minor + 1}.0"
+    return version
+
+
+def update_project_version(new_version: str, root: Path = ROOT) -> None:
+    cleaned = new_version.strip()
+    if not cleaned or any(ch in cleaned for ch in ('"', "\n", "\r")):
+        raise ValueError(f"无效版本号：{new_version!r}")
+
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        text = pyproject.read_text(encoding="utf-8")
+        updated, count = re.subn(
+            r'^(version\s*=\s*)"[^"]+"',
+            rf'\1"{cleaned}"',
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if count:
+            pyproject.write_text(updated, encoding="utf-8")
+
+    init_py = root / "freeocs" / "__init__.py"
+    if init_py.is_file():
+        text = init_py.read_text(encoding="utf-8")
+        updated, count = re.subn(
+            r'^(__version__\s*=\s*)"[^"]+"',
+            rf'\1"{cleaned}"',
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if count:
+            init_py.write_text(updated, encoding="utf-8")
+
+
+def clean_build_outputs(output_dir: Path, build_dir: Path | None = None) -> list[Path]:
+    removed: list[Path] = []
+    targets = [output_dir, build_dir or (ROOT / "build")]
+    for target in targets:
+        if target.exists():
+            shutil.rmtree(target)
+            removed.append(target)
+    return removed
+
 
 
 @dataclass
@@ -102,6 +187,9 @@ class MenuState:
     preset: str = "custom"
     only_ota: bool = False
     only_packages: bool = False
+    clean_old: bool = False
+    version_action: str = "keep"
+    current_version: str = field(default_factory=read_current_version)
     cursor: int = 0
     message: str = ""
     _custom_snapshot: dict[str, object] | None = field(default=None, init=False, repr=False)
@@ -148,6 +236,28 @@ class MenuState:
                 and all(self.model_selected.get(str(item["id"])) for item in self.complete_models)
             )
         return bool(checks) and all(checks)
+
+    @property
+    def version_label(self) -> str:
+        label = dict(VERSION_MODES).get(self.version_action, "不更新")
+        if self.version_action in ("patch", "minor"):
+            try:
+                nxt = bump_semver(self.current_version, self.version_action)
+                return f"版本号（当前 {self.current_version}）：{label} -> {nxt}"
+            except ValueError:
+                pass
+        return f"版本号（当前 {self.current_version}）：{label}"
+
+    def cycle_version(self, delta: int) -> None:
+        keys = [item[0] for item in VERSION_MODES]
+        idx = keys.index(self.version_action) if self.version_action in keys else 0
+        self.version_action = keys[(idx + delta) % len(keys)]
+
+    def cycle_choice(self, row: Row, delta: int) -> None:
+        if row.key == "version_action":
+            self.cycle_version(delta)
+        else:
+            self.cycle_preset(delta)
 
     @property
     def preset_label(self) -> str:
@@ -304,6 +414,15 @@ class MenuState:
                 checked=self.ota,
             )
         )
+        rows.append(Row("_prep", "打包前准备", kind="header"))
+        rows.append(
+            Row(
+                "clean_old",
+                "清理旧打包产物（dist/ 和 build/，保留 data/ 与 models/）",
+                checked=self.clean_old,
+            )
+        )
+        rows.append(Row("version_action", self.version_label, kind="choice"))
         rows.append(Row("_actions", "操作", kind="header"))
         rows.append(Row("start", "[ 开始打包 ]", kind="action"))
         rows.append(Row("quit", "[ 退出 ]", kind="action"))
@@ -583,7 +702,7 @@ def _interactive(state: MenuState) -> bool:
                                 return False
                         continue
                     if row.kind == "choice":
-                        state.cycle_preset(-1 if key == "left" else 1)
+                        state.cycle_choice(row, -1 if key == "left" else 1)
                         continue
                     state.set_row(row, key == "right" if key != "space" else not row.checked)
                 elif key == "enter":
@@ -594,7 +713,7 @@ def _interactive(state: MenuState) -> bool:
                     elif row.key == "quit":
                         return False
                     elif row.kind == "choice":
-                        state.cycle_preset(1)
+                        state.cycle_choice(row, 1)
                     elif row.kind == "toggle":
                         state.toggle(row)
                 elif key == "all":
@@ -606,11 +725,21 @@ def _interactive(state: MenuState) -> bool:
             sys.stdout.flush()
 
 
-def run_build(state: MenuState) -> int:
+def run_build(state: MenuState, *, assume_yes: bool = False) -> int:
     if not state.validate():
         print(state.message)
         return 2
     sys.stdout.write(CLEAR)
+
+    target_version = state.current_version
+    if state.version_action in ("patch", "minor"):
+        target_version = bump_semver(state.current_version, state.version_action)
+    elif state.version_action == "custom":
+        entered = input(f"请输入新版本号（当前 {state.current_version}，留空取消更新）：").strip()
+        if entered:
+            target_version = entered
+
+    version_changed = target_version != state.current_version
     command = build_release.release_command(
         chromium=state.chromium,
         model_ids=state.selected_model_ids,
@@ -624,8 +753,14 @@ def run_build(state: MenuState) -> int:
         only_packages=state.only_packages,
     )
     print()
-    print(f"{BOLD}开始打包{RESET}")
+    print(f"{BOLD}本次打包清单{RESET}")
     print(f"  预设：{state.preset_label}")
+    print(
+        f"  版本号：{state.current_version} -> {target_version}"
+        if version_changed
+        else f"  版本号：{state.current_version}（不更新）"
+    )
+    print(f"  清理旧打包：{'是（dist/ 与 build/）' if state.clean_old else '否'}")
     print(f"  Chromium：{'是' if state.chromium else '否'}")
     print(f"  模型：{', '.join(state.selected_model_ids) if state.selected_model_ids else '不打包'}")
     print(f"  生成 zip：{'是' if state.make_zip and not state.onefile else '否'}")
@@ -634,12 +769,31 @@ def run_build(state: MenuState) -> int:
     print(f"  单文件 exe：{'是' if state.onefile else '否'}")
     print(f"  输出目录：{state.output_dir}")
     print()
+
+    if not assume_yes:
+        confirm = input("确认开始打包？[Y/n] ").strip().lower()
+        if confirm not in ("", "y", "yes"):
+            print("已取消打包。")
+            return 0
+
+    if version_changed:
+        update_project_version(target_version)
+        print(f"{GREEN}已更新版本号至 {target_version}（pyproject.toml & freeocs/__init__.py）{RESET}")
+
+    if state.clean_old:
+        removed = clean_build_outputs(state.output_dir, ROOT / "build")
+        if removed:
+            print(f"{CYAN}已清理旧打包目录：{', '.join(str(p) for p in removed)}{RESET}")
+        else:
+            print(f"{DIM}未发现需要清理的旧打包目录。{RESET}")
+
     return subprocess.run(command, cwd=ROOT, check=False).returncode
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="llmFWL 终端打包工具")
     parser.add_argument("--demo", action="store_true", help="只打印菜单，不进入交互")
+    parser.add_argument("--yes", "-y", action="store_true", help="跳过打包前二次确认")
     parser.add_argument(
         "--preset",
         choices=list(PRESET_ORDER),
@@ -665,7 +819,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not _interactive(state):
         return 0
-    return run_build(state)
+    return run_build(state, assume_yes=args.yes)
 
 
 if __name__ == "__main__":

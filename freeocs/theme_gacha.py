@@ -22,9 +22,9 @@ TOKENS_PER_DRAW = 1000
 PITY_GOLD_MAX = 90
 
 RATES: dict[str, float] = {
-    "legendary": 0.03,
-    "epic": 0.17,
-    "rare": 0.80,
+    "legendary": 0.006,
+    "epic": 0.094,
+    "rare": 0.900,
 }
 
 RARITY_LABELS: dict[str, str] = {
@@ -249,6 +249,7 @@ class ThemeGachaStore:
                     "description": theme.get("description", ""),
                     "rarity": rarity,
                     "rarity_label": RARITY_LABELS[rarity],
+                    "sp": bool(theme.get("sp", False)),
                     "is_new": is_new,
                     "stardust_gained": stardust_gained,
                     "ts": now_ts,

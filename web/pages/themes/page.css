@@ -670,10 +670,110 @@
 /* ---------------- Section Titles & Theme Cards ---------------- */
 .themes-section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
   margin: 18px 0 4px;
+}
+
+.themes-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border);
+}
+
+.themes-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.themes-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.themes-chip:hover {
+  color: var(--text);
+  border-color: var(--primary);
+}
+
+.themes-chip.active {
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  border-color: var(--primary);
+}
+
+.themes-chip.chip-legendary.active {
+  background: rgba(245, 158, 11, 0.22);
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.65);
+}
+
+html[data-theme="dark"] .themes-chip.chip-legendary.active {
+  color: #fde047;
+}
+
+.themes-chip.chip-epic.active {
+  background: rgba(168, 85, 247, 0.20);
+  color: #9333ea;
+  border-color: rgba(168, 85, 247, 0.55);
+}
+
+html[data-theme="dark"] .themes-chip.chip-epic.active {
+  color: #d8b4fe;
+}
+
+.themes-chip.chip-rare.active {
+  background: rgba(59, 130, 246, 0.18);
+  color: #2563eb;
+  border-color: rgba(59, 130, 246, 0.50);
+}
+
+html[data-theme="dark"] .themes-chip.chip-rare.active {
+  color: #93c5fd;
+}
+
+.themes-chip.chip-sp.active {
+  background: linear-gradient(135deg, rgba(254, 240, 138, 0.35), rgba(249, 115, 22, 0.28));
+  color: #c2410c;
+  border-color: rgba(249, 115, 22, 0.70);
+}
+
+html[data-theme="dark"] .themes-chip.chip-sp.active {
+  color: #fef08a;
+}
+
+.themes-filter-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.themes-search {
+  width: 175px;
+  padding: 5px 10px;
+  font-size: 12.5px;
 }
 
 .themes-section-title {
@@ -696,6 +796,7 @@
 }
 
 .theme-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -705,6 +806,29 @@
   border: 1.5px solid var(--border);
   box-shadow: var(--shadow-sm);
   transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+
+.theme-sp-corner {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #1c1002;
+  background: linear-gradient(135deg, #fef08a 0%, #facc15 52%, #f97316 100%);
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  pointer-events: none;
+}
+
+.gacha-drop .theme-sp-corner {
+  top: 6px;
+  right: 6px;
+  padding: 1px 6px;
+  font-size: 10px;
 }
 
 .theme-card:hover {

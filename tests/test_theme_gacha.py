@@ -16,6 +16,7 @@ from freeocs.theme_gacha import (
     DUPLICATE_STARDUST,
     EXCHANGE_COST,
     PITY_GOLD_MAX,
+    RATES,
     TOKENS_PER_DRAW,
     ThemeGachaStore,
 )
@@ -35,6 +36,10 @@ class _HighRollRandom(random.Random):
 def test_gacha_themes_cover_three_rarities_and_dual_modes() -> None:
     rarities = {item["rarity"] for item in GACHA_THEMES}
     assert rarities == {"rare", "epic", "legendary"}
+    assert RATES == {"legendary": 0.006, "epic": 0.094, "rare": 0.900}
+    sp_themes = [item for item in GACHA_THEMES if item.get("sp")]
+    assert len(sp_themes) >= 4
+    assert all(item["rarity"] == "legendary" for item in sp_themes)
     for item in GACHA_THEMES:
         assert item["gacha_only"] is True
         assert "light" in item["modes"]
