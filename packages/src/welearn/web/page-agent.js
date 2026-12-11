@@ -62,6 +62,8 @@
     // 模块状态是否真的读到了：页面刚加载时扩展通道往往还没就绪，
     // 一次失败就当成空状态会让“已处理过”的记忆失效，所以在轮询成功后重试。
     ok: false,
+    // 写入失败时（例如租约刚好被别的标签页拿走）留个标记，拿到租约后再补存一次。
+    dirty: false,
     timer: null,
     async load() {
       for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -127,7 +129,9 @@
       this.timer = null;
       try {
         await request("storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
+        this.dirty = false;
       } catch (error) {
+        this.dirty = true;
         // 存不下来时“已处理过”的记忆会丢，下一次刷新会重做，所以要留痕。
         log(`页面状态保存失败：${error && error.message ? error.message : error}`, "warn");
       }
@@ -1243,6 +1247,17 @@
     return true;
   }
 
+  // 作品列表（Speaking / 录音题每交一次就多一条）——用来判断“这一节已经交过了”。
+  // 平台只允许交一次作业，重复录音只会多出几个 0 分的作品。
+  // 列表末尾那条“录音n”是空模板（没有 data-audiofile），不能算一次提交。
+  function existingSubmissions() {
+    return [...document.querySelectorAll(".xcontainer_audio_item")].filter((element) => {
+      const icon = element.querySelector("[data-audiofile]");
+      if (icon && (icon.getAttribute("data-audiofile") || "").trim()) return true;
+      return /^作品\s*\d/.test(textOf(element.querySelector(".my_audio_name")));
+    }).length;
+  }
+
   // 合成一段语音，返回可以直接喂给 MediaStreamDestination 的源。
   async function synthesize(settings, text) {
     const speech = await request("tts", {
@@ -1363,6 +1378,10 @@
     if (settings.auto_speak === false) return 0;
     const items = readingAloudItems();
     if (!items.length) return 0;
+    if (items.every((item) => item.element.hasAttribute("data-recorded"))) {
+      log("这一节的朗读都已经录过了，不再重复录音", "warn");
+      return 0;
+    }
     if (/请在\s*WE\s*Learn\s*APP/i.test(document.body.innerText || "")) {
       log("该朗读题要求用 WE Learn APP 录音，网页端无法完成。", "warn");
       return 0;
@@ -1410,6 +1429,10 @@
 
   async function answerSpeaking(settings) {
     if (settings.auto_speak === false) return 0;
+    if (existingSubmissions() > 0) {
+      // 这一节已经有作品了：只允许交一次，不再录音。
+      return 0;
+    }
     const record =
       document.querySelector('[data-xbindclick="record"], .record_voice') ||
       [...document.querySelectorAll("button, a, span")].find(
@@ -1470,6 +1493,26 @@
     if (resultPanel && visible(resultPanel) && textOf(resultPanel).length > 20) {
       setStatus("当前页是结果页，不再改动答案。", "waiting");
       return;
+    }
+    const submittedCount = existingSubmissions();
+    if (submittedCount > 0) {
+      // 平台只允许交一次：作品列表已经有内容就当作已提交，绝不再录一遍。
+      const otherWork = Boolean(
+        aiChoiceQuestions().length ||
+          aiBlankGroups().length ||
+          [...document.querySelectorAll("textarea")].some(visible) ||
+          [...document.querySelectorAll(".matching_subject")].some(visible)
+      );
+      if (!otherWork) {
+        log(`本节已有 ${submittedCount} 个作品，视为已提交，不再重复录音`, "warn");
+        setStatus(`本节已提交过（${submittedCount} 个作品），不再重复提交。`, "waiting");
+        if (settings.auto_advance !== false && (await advanceNext(settings))) {
+          setStatus("本节已提交过，已进入下一节。", "waiting");
+        }
+        // 这页就是没有新东西可做，避免 run() 再报“无法填写”。
+        lastAdvanceHandled = true;
+        return;
+      }
     }
     if (!allowGeneric) {
       setStatus("已关闭模型作答，未填写 AI 课件。", "waiting");
@@ -2254,6 +2297,9 @@
       if (!store.ok) {
         // 通道刚就绪：补读一次模块状态，否则“已处理过”的记忆会是空的。
         await store.load();
+      } else if (store.dirty && response && response.lease) {
+        // 上次写入被租约挡了，现在拿到租约了再存一次。
+        await store.save();
       }
       if (response && response.desired_running) stoppedByUser = false;
       if (response && response.desired_running === false && running) {
@@ -2333,6 +2379,7 @@
         message: response && response.settings ? "ok" : "no-settings",
       })),
     readingAloud: readingAloudItems,
+    submittedCount: existingSubmissions,
     readSentence: async (index, options) => {
       const items = readingAloudItems();
       const item = items[Number(index) || 0];

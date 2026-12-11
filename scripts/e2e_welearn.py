@@ -303,6 +303,27 @@ def case_speaking(browser):
     return data.get("size", 0) > 1000 and data.get("subjective") is True, data
 
 
+def case_submitted_once(browser):
+    """作品列表里已经有内容时，不再重复录音/提交。"""
+    html = """<html><body>
+    <div class="xcontainer_audio_item"><span class="my_audio_name">作品 1</span>
+      <div data-audiofile="https://courserec.sflep.com/a.mp3"></div></div>
+    <div class="subjective"><button class="record_voice">录制语音</button></div>
+    <script>window.__recClicks=0;
+    document.querySelector('.record_voice').addEventListener('click',()=>{window.__recClicks+=1;});</script>
+    </body></html>"""
+    page = open_page(browser, "submitted.html", html, poll_stub(auto_advance=False, extra=WAV_JS))
+    page.wait_for_timeout(6000)
+    data = page.evaluate(
+        """() => ({clicks: window.__recClicks || 0,
+          logs: [...document.querySelectorAll('.foc-log-row')].map((r) => r.textContent).join(' | '),
+          status: (document.querySelector('[data-role=status]') || {}).textContent || ''})"""
+    )
+    page.close()
+    ok = data["clicks"] == 0 and "已有 1 个作品" in data["logs"]
+    return ok, data
+
+
 def case_reading_aloud(browser):
     """Reading Aloud：每句一个 record 控件，逐句录音并回填评分。"""
     html = """<html><body><style>[data-controltype=record]{width:40px;height:40px;background:#eee}</style>
@@ -457,6 +478,7 @@ CASES = [
     ("听力转写材料", case_listening),
     ("口语 TTS 录音", case_speaking),
     ("逐句朗读录音", case_reading_aloud),
+    ("已交过就不再提交", case_submitted_once),
     ("同页刷新不重复作答", case_reload_no_repeat),
     ("悬浮窗拖动", case_panel_drag),
     ("模块控制台", case_console),
