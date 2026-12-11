@@ -81,7 +81,8 @@ def agent(host: ModuleHost, module_id: str, method: str, payload: dict | None = 
 def test_ucampus_stop_reaches_a_reloaded_page(host: ModuleHost) -> None:
     host.start("ucampus")
     first = agent(host, "ucampus", "poll", poll("ucampus"))
-    assert first["command"] == {"action": "start"}
+    assert first["command"]["action"] == "start"
+    assert first["command"]["run_id"]
     assert first["active"] is True
 
     host.stop("ucampus")
@@ -146,7 +147,8 @@ def test_ucampus_start_after_stop_rearms(host: ModuleHost) -> None:
     response = agent(host, "ucampus", "poll", poll("ucampus", "client-new"))
     assert response["active"] is True
     assert response["stopping"] is False
-    assert response["command"] == {"action": "start"}
+    assert response["command"]["action"] == "start"
+    assert response["command"]["run_id"]
     assert host.state("ucampus")["state"] == "running"
 
 

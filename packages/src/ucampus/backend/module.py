@@ -106,8 +106,26 @@ class UcampusModule(Module):
         candidates = [tab for tab in tabs if "unipus.cn" in str(tab.get("url", ""))]
         if not candidates:
             return ""
+        # 门户页（ucloud）也匹配 *.unipus.cn，但页面 Agent 在门户里直接退出，
+        # 把运行捆到门户上等于“点了开始什么也不发生”。优先绑真正有课程内容的页。
+        def is_content(tab: dict[str, Any]) -> bool:
+            url = str(tab.get("url", ""))
+            if "ucloud.unipus.cn" in url:
+                return False
+            return any(
+                marker in url
+                for marker in ("ucontent.unipus.cn", "ipub.unipus.cn", "publish", "unipus.cn/course")
+            )
+
+        content = [tab for tab in candidates if is_content(tab)]
+        active_content = [tab for tab in content if tab.get("active")]
         active = [tab for tab in candidates if tab.get("active")]
-        chosen = active[0] if active else candidates[0]
+        chosen = (
+            active_content[0] if active_content
+            else content[0] if content
+            else active[0] if active
+            else candidates[0]
+        )
         tab_id = str(chosen.get("id", "") or "")
         if tab_id:
             try:
@@ -128,7 +146,9 @@ class UcampusModule(Module):
             self._stop_pending = False
             self._stopped_at = 0.0
             self._commands.clear()
-            self._commands.append({"action": "start"})
+            # run_id 让页面区分“新的一次开始”和“上一次停止后残留的指令”，
+            # 否则手动停止后的 5 分钟内，主界面点开始会被当成自动启动忽略。
+            self._commands.append({"action": "start", "run_id": self._run_id})
             self._state = "running"
             self._message = (
                 f"正在连接 U校园标签页（{self._target_tab_id}）…"
@@ -383,7 +403,7 @@ class UcampusModule(Module):
                 self._lease_seen = 0.0
                 self._activated_at = now
                 self._commands.clear()
-                self._commands.append({"action": "start"})
+                self._commands.append({"action": "start", "run_id": self._run_id})
                 self._state = "running"
                 self._message = f"检测到课程页，自动开始（标签页 {tab_id or '未知'}）"
                 self._completed = 0

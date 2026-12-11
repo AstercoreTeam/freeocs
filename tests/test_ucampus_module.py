@@ -114,9 +114,37 @@ def test_ucampus_loads_and_starts(ucampus_host) -> None:
     )
     assert poll["active"] is True
     assert poll["lease"] is True
-    assert poll["command"] == {"action": "start"}
+    assert poll["command"]["action"] == "start"
+    assert poll["command"]["run_id"]
     state = host.state("ucampus")
     assert state["running"] is True
+
+
+def test_ucampus_skips_portal_tab_when_binding(ucampus_host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """门户页也匹配 *.unipus.cn，但它不跑 Agent：绑上去等于点了开始没反应。"""
+    host, _registry, _manager = ucampus_host
+    module = host.get("ucampus").module
+
+    class FakeWeb:
+        connected = True
+
+        def __init__(self) -> None:
+            self.target = ""
+
+        def list_tabs(self, *, timeout: float = 3.0) -> list[dict[str, object]]:
+            return [
+                {"id": 1, "url": "https://ucloud.unipus.cn/portal", "active": True},
+                {"id": 2, "url": "https://ucontent.unipus.cn/pc.html#/course", "active": False},
+            ]
+
+        def set_target(self, tab_id, *, timeout: float = 3.0) -> dict[str, object]:
+            self.target = str(tab_id)
+            return {}
+
+    fake = FakeWeb()
+    monkeypatch.setattr(module.ctx, "web", fake, raising=False)
+    assert module._choose_target_tab() == "2"
+    assert fake.target == "2"
 
 
 def test_ucampus_binds_target_tab(ucampus_host) -> None:
@@ -134,7 +162,8 @@ def test_ucampus_binds_target_tab(ucampus_host) -> None:
         },
     )
     assert first["lease"] is True
-    assert first["command"] == {"action": "start"}
+    assert first["command"]["action"] == "start"
+    assert first["command"]["run_id"]
     second = host.handle_agent_request(
         "ucampus",
         "poll",
@@ -166,7 +195,8 @@ def test_ucampus_auto_start_on_course(ucampus_host) -> None:
         },
     )
     assert poll["active"] is True
-    assert poll["command"] == {"action": "start"}
+    assert poll["command"]["action"] == "start"
+    assert poll["command"]["run_id"]
     assert "自动开始" in poll["status"]
 
 
@@ -363,7 +393,8 @@ def test_ucampus_publish_shell_waits_for_content_frame(ucampus_host) -> None:
         },
     )
     assert frame["lease"] is True
-    assert frame["command"] == {"action": "start"}
+    assert frame["command"]["action"] == "start"
+    assert frame["command"]["run_id"]
 
     again = host.handle_agent_request("ucampus", "poll", shell_payload)
     assert again["lease"] is False
@@ -388,7 +419,8 @@ def test_ucampus_publish_shell_falls_back_after_timeout(ucampus_host) -> None:
     second = host.handle_agent_request("ucampus", "poll", payload)
 
     assert second["lease"] is True
-    assert second["command"] == {"action": "start"}
+    assert second["command"]["action"] == "start"
+    assert second["command"]["run_id"]
 
 
 def test_page_agent_has_no_auto_submit() -> None:

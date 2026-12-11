@@ -40,6 +40,7 @@ U校园 题型契约部分移植自 AGPL-3.0 兼容的 [UnipusAI-Helper](13-unip
 | [17-ota-update.md](17-ota-update.md) | 最小 OTA 更新包格式、构建、安装、回滚与安装版限制 | 开发者/用户 |
 | [18-packaging.md](18-packaging.md) | Windows 安装包/离线包的命名、变体与构建流程 | 开发者 |
 | [19-oneclass.md](19-oneclass.md) | OneClass ：页面结构、题型矩阵、状态机与安全边界 | 模块开发者 |
+| [20-ucampus-agent.md](20-ucampus-agent.md) | U校园页面 Agent：目录导航、点击命中、跳过策略与「开始」语义 | 模块开发者 |
 | [09-decisions.md](09-decisions.md) | 关键架构决策记录（ADR） | 所有人 |
 
 建议阅读顺序：`README → 01 → 02 → 03 → 04 → 05/06 → mods → plugins → 08 → 10 → 11 → 12`。

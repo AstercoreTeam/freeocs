@@ -161,6 +161,7 @@
   let controllerPolling = false;
   let manualStop = false;
   let currentRunId = "";
+  let lastStoppedRunId = "";
   let stopAckSent = false;
   // 匹配题一旦用虚拟鼠标拖拽成功，提交前就不再按“需要手动确认”拦截。
   let matchingDragged = false;
@@ -181,7 +182,8 @@
   let autoSubmitEnabled = autoSubmitParam;
   // "直接生成"：允许模型跳过缺失的视频/材料上下文，直接给出最可能的答案。
   let directAnswerEnabled = false;
-  const moduleSettings = { autoRecordSpeaking: true, videoRate: 1 };
+  // 认不出来的页默认跳过继续跑；用户可以在设置里改成“遇到无法识别就停”。
+  const moduleSettings = { autoRecordSpeaking: true, videoRate: 1, stopOnUnknown: false };
   function applyAgentSettings(settings) {
     if (!settings || typeof settings !== "object") return;
     if ("auto_record_speaking" in settings) {
@@ -196,6 +198,9 @@
     }
     if ("direct_answer" in settings) {
       directAnswerEnabled = settings.direct_answer === true;
+    }
+    if ("stop_on_unknown" in settings) {
+      moduleSettings.stopOnUnknown = settings.stop_on_unknown === true;
     }
   }
   function loadRunState() {
@@ -3321,8 +3326,9 @@
           element,
           label: element.querySelector(".pc-menu-node-name")?.getAttribute("title") ||
             element.innerText?.trim() || "",
+          // 只认节点自己（或它内部）的高亮：closest 会让整个“单元”里的每一项
+          // 都算 active，findIndex 取到的就是该单元的第一个节点。
           active: element.classList.contains("pc-menu-activity") ||
-            Boolean(element.closest(".pc-menu-activity")) ||
             Boolean(element.querySelector(".pc-menu-activity")),
         }))
         .filter((item) => item.label);
@@ -3330,26 +3336,48 @@
         // The catalog does not always mark the current node; the breadcrumb
         // still names the activity, so use it to find where we are.  Without
         // this the run ends on the last sub-tab ("未找到目录下一项").
+        // 目录里同名条目很多（每个单元都有一个 Warming up / Interview），
+        // 直接 findIndex 会命中第 1 单元的旧节点，于是“下一项”跳回前面的单元。
+        // 优先选滚动容器里看得见的那个同名条目。
         const crumbs = [...doc.querySelectorAll(".ant-breadcrumb li")];
         const current = (crumbs[crumbs.length - 1]?.innerText || "").trim();
         if (current) {
-          const match = sections.findIndex((item) => item.label === current);
-          if (match >= 0) sections[match].active = true;
+          const matches = [];
+          sections.forEach((item, index) => {
+            if (item.label === current) matches.push(index);
+          });
+          if (matches.length) {
+            const scroller = nodes[0].closest(
+              "[class*='slider'], [class*='sider'], aside, .ant-layout-sider"
+            );
+            const box = (scroller || doc.documentElement).getBoundingClientRect();
+            const onScreen = matches.find((index) => {
+              const rect = sections[index].element.getBoundingClientRect();
+              return rect.top >= box.top - 10 && rect.bottom <= box.bottom + 10;
+            });
+            sections[onScreen ?? matches[0]].active = true;
+          }
         }
       }
       return sections;
     }
     return [];
   }
-  function nextCatalogSection() {
+  function nextCatalogSection(skipped = null) {
     const sections = catalogSections();
     const index = sections.findIndex((item) => item.active);
     if (index < 0 || index + 1 >= sections.length) return null;
-    const next = sections[index + 1];
-    return {
-      ...next,
-      element: next.element.querySelector(".pc-menu-node-name") || next.element,
-    };
+    // Labels repeat across units ("Warming up" appears twice per unit), so the
+    // skip set holds elements, never labels.
+    for (let cursor = index + 1; cursor < sections.length; cursor += 1) {
+      const next = sections[cursor];
+      if (skipped && skipped.has(next.element)) continue;
+      return {
+        ...next,
+        element: next.element.querySelector(".pc-menu-node-name") || next.element,
+      };
+    }
+    return null;
   }
   // Course-v2 discussion activity ("Warming up"): the board is
   // <div class="ds-discussion-recordList">, the editor sits in
@@ -3602,7 +3630,15 @@
     const y = Math.round(rect.top + rect.height / 2);
     if (!(rect.width > 0 && rect.height > 0)) return false;
     const doc = element.ownerDocument || document;
-    const hit = doc.elementFromPoint(x, y) || element;
+    const raw = doc.elementFromPoint(x, y);
+    // 侧栏目录下半部分经常被我们自己的悬浮面板盖住（面板 fixed 在右下角）。
+    // 这时 elementFromPoint 拿到的是面板里的节点，照那个坐标派发事件等于
+    // “点自己”：目标页永远不会跳转，函数却返回 true，把后面的 element.click()
+    // 兜底整个跳过了——现场表现就是“点了没反应，然后自动流程停止”。
+    // 只在命中点确实落在目标元素内部时才相信坐标派发，否则把事件直接派发到
+    // 元素本身（照样冒泡到 React 挂在父节点上的 onClick）。
+    const trusted = raw && (raw === element || element.contains(raw));
+    const hit = trusted ? raw : element;
     const fire = (target, type, Ctor, buttons) => {
       try {
         target.dispatchEvent(new Ctor(type, {
@@ -3656,6 +3692,38 @@
     } catch (error) {
       return false;
     }
+  }
+  // 统一的“点这个元素”入口：React 回调 → 元素级完整鼠标事件 → click()。
+  // 三条路都收敛到元素本身，不再按屏幕坐标赌一次命中（见 nativeClick）。
+  function clickTarget(element) {
+    if (!element) return false;
+    if (reactClick(element)) return true;
+    if (nativeClick(element)) return true;
+    try {
+      element.click();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  // 当前目标进不去时，按目录顺序往后找下一个还没被跳过的板块。
+  // 返回成功进入的那个板块；全都进不去时返回 null（由调用方决定是否收尾）。
+  async function advanceSkipped(skipped) {
+    const before = currentStepKey();
+    for (let attempt = 0; attempt < 6 && automationRunning; attempt += 1) {
+      const fallback = nextCatalogSection(skipped);
+      if (!fallback) return null;
+      setStatus(`跳过当前页，正在进入：${fallback.label}`);
+      updateRunLog(`改跳目录下一节：${fallback.label}`, "info");
+      clickTarget(fallback.element);
+      for (let retry = 0; retry < 24 && automationRunning; retry += 1) {
+        await wait(500);
+        if (currentStepKey() !== before) return fallback;
+      }
+      skipped.add(fallback.element);
+      updateRunLog(`“${fallback.label}”也进不去，继续往后跳`, "warn");
+    }
+    return null;
   }
   function pageActionButton() {
     const labels = ["下一题", "下一步", "继续", "继续学习", "完成并继续"];
@@ -6534,6 +6602,13 @@
         const noQuestion = !question || !looksLikeQuestion(question);
         const label = noQuestion ? "无题目页面" : "未识别题型";
         showAiButton(true, question || "", controls.reason || label);
+        if (!moduleSettings.stopOnUnknown) {
+          // 默认行为：认不出来的题型只记一行日志，直接跳过去做下一节，
+          // 不能因为一页卡住就停掉整门课。
+          updateRunLog(`${label}，已跳过（可点“生成兼容性报告”反馈）`, "warn");
+          setStatus(`${label}，已跳过。`);
+          return { type: "unsupported" };
+        }
         setStatus(`${label}；可点面板“生成兼容性报告”向开发者反馈（会消耗较多 token）`);
         updateRunLog(`${label}，已显示“生成兼容性报告”按钮`, "warn");
         return { type: "unsupported" };
@@ -6543,6 +6618,11 @@
         return { type: "content" };
       }
       const reason = !question ? "无法从页面提取当前题目文本。" : controls.reason;
+      if (!moduleSettings.stopOnUnknown) {
+        updateRunLog(`跳过一个无法处理的页面：${reason}`, "warn");
+        setStatus("该页无法处理，已跳过。");
+        return { type: "unsupported" };
+      }
       await reportUnknown(question, reason);
       return false;
     }
@@ -6805,6 +6885,9 @@
     const visited = new Set();
     const visitCounts = new Map();
     let lastJump = null;
+    // 点不动/做不了的板块记在这里：本轮直接跳过，不回头重试，也不停整个流程。
+    const skippedElements = new Set();
+    let skippedCount = 0;
     updateRunLog("开始自动学习");
     if (automationIntro) {
       updateRunLog(automationIntro);
@@ -6848,7 +6931,11 @@
         }
         const allAnswered = pendingControls.type === "unsupported" &&
           /已全部作答/.test(pendingControls.reason || "");
-        const next = nextLearningTarget(outcome.type === "content" || allAnswered);
+        let next = nextLearningTarget(outcome.type === "content" || allAnswered);
+        if (next && skippedElements.has(next.element)) {
+          // 这个板块本轮已经确定进不去，别在原地打转。
+          next = nextCatalogSection(skippedElements);
+        }
         if (!next) {
           const message = outcome.type === "video"
             ? "视频已完成，未找到可识别的下一学习页，流程结束。"
@@ -6863,20 +6950,19 @@
           // U校园 re-mounts the whole question component on every tab click.
           // Clicking the same target again while that render is still running
           // queues another re-mount, so the tab ends up at 100% CPU and looks
-          // frozen.  Treat a repeated target as "no progress" instead.
-          const fallback = nextCatalogSection();
-          if (fallback && fallback.label && fallback.label !== next.label) {
-            updateRunLog(`“${next.label}”重复无变化，改跳目录下一节：${fallback.label}`, "warn");
-            lastJump = { key: `${stepKey}|${fallback.label}`, at: Date.now() };
-            fallback.element.click();
-            await wait(2500);
-            if (currentStepKey() !== stepKey) {
-              pendingNavigation = true;
-              continue;
-            }
+          // frozen.  Treat a repeated target as "no progress": mark it skipped
+          // and walk on instead of stopping the whole run.
+          skippedElements.add(next.element);
+          skippedCount += 1;
+          updateRunLog(`“${next.label}”重复无变化，已跳过`, "warn");
+          lastJump = null;
+          const jumped = await advanceSkipped(skippedElements);
+          if (jumped) {
+            pendingNavigation = true;
+            continue;
           }
-          updateRunLog("同一目标反复无变化，已停止自动学习以避免页面卡死", "warn");
-          setStatus("同一目标反复无变化，已停止。");
+          updateRunLog("同一目标反复无变化，已跳过并结束本次自动学习", "warn");
+          setStatus("目录里后续板块都进不去，已结束。");
           break;
         }
         lastJump = { key: jumpKey, at: Date.now() };
@@ -6904,7 +6990,7 @@
               changed = true;
               break;
             }
-            if (retry === 8) next.element.click();
+            if (retry === 8) clickTarget(next.element);
           }
         } else {
           for (let retry = 0; retry < 40 && automationRunning; retry += 1) {
@@ -6919,29 +7005,23 @@
         }
         if (changed) pendingNavigation = true;
         if (automationRunning && !changed) {
-          const fallback = nextCatalogSection();
-          if (fallback && fallback.element !== next.element) {
-            const fallbackKey = currentStepKey();
-            setStatus(`“${next.label}”无变化，改跳下一节：${fallback.label}`);
-            updateRunLog(`“${next.label}”无变化，改跳下一节：${fallback.label}`, "info");
-            fallback.element.click();
-            for (let retry = 0; retry < 30 && automationRunning; retry += 1) {
-              await wait(500);
-              if (currentStepKey() !== fallbackKey) {
-                changed = true;
-                break;
-              }
-            }
-            if (changed) {
-              pendingNavigation = true;
-              continue;
-            }
+          // 点不动不等于本页做错了：记一行日志跳过这一节，继续往后走。
+          skippedElements.add(next.element);
+          skippedCount += 1;
+          updateRunLog(`“${next.label}”点不动，已跳过`, "warn");
+          const jumped = await advanceSkipped(skippedElements);
+          if (jumped) {
+            lastJump = null;
+            pendingNavigation = true;
+            continue;
           }
-          const message = `点击“${next.label}”后页面没有变化，自动流程已停止。`;
-          await reportUnknown(currentQuestion(), message);
-          updateRunLog(message, "error");
+          updateRunLog("目录里后续板块都进不去，已跳过并结束本次自动学习", "warn");
+          setStatus("后续板块都点不动，已结束。");
           break;
         }
+      }
+      if (skippedCount) {
+        updateRunLog(`本次跳过 ${skippedCount} 个进不去的板块`, "info");
       }
       if (!automationRunning && !manualStop) updateRunLog("已手动停止自动学习");
     } catch (error) {
@@ -7082,6 +7162,7 @@
     manualStop = true;
     runHalted = true;
     automationRunning = false;
+    lastStoppedRunId = currentRunId || lastStoppedRunId;
     manualAnswerMode = false;
     abortActiveRequests();
     pausePageMedia();
@@ -7102,10 +7183,13 @@
     if (command.action === "start") {
       if (automationRunning) return;
       // 用户手动停止后，页面跳转/轮询触发的自动启动必须被忽略，否则一换页
-      // 就会自己跑起来；只有面板里的“开始”会写入 explicitStartAt。
+      // 就会自己跑起来。判断依据是 run_id：新的一次开始一定带着新的
+      // run_id（主界面和面板都会生成），只有上次停止残留的指令才会被忽略。
+      const commandRunId = String(command.run_id || "");
+      const freshRun = Boolean(commandRunId) && commandRunId !== lastStoppedRunId;
       const stopAt = Number(gmGet("manualStopAt", 0) || 0);
       const explicitAt = Number(gmGet("explicitStartAt", 0) || 0);
-      if (stopAt && Date.now() - stopAt < 300000 &&
+      if (!freshRun && stopAt && Date.now() - stopAt < 300000 &&
         Date.now() - explicitAt > 15000) {
         updateRunLog("已手动停止，忽略本页的自动启动", "info");
         setStatus("已手动停止（点“开始”可重新启动）");
@@ -7114,9 +7198,11 @@
       clearSubmitHandoff();
       manualStop = false;
       runHalted = false;
+      lastStoppedRunId = "";
       showAiButton(true);
       runState = { completed: 0, entries: [] };
       gmSet(RUN_STATE_KEY, runState);
+      if (commandRunId) currentRunId = commandRunId;
       if (isCourseDetailPage()) await startFromCourseDetail();
       else await runAutomation();
       return;
@@ -7515,15 +7601,17 @@
         : (response?.status || (active ? "运行中" : "未开始"));
     }
     if (hintEl) {
-      if (active && !lease) hintEl.textContent = "其他标签页正在受控；点“接管本页”切换。";
-      else if (active && lease) hintEl.textContent = "本标签页正在受控。";
+      // 开始按钮不再有第二个形态（旧版的“接管本页”）：点开始就是“从本标签页
+      // 开始跑”，别的标签页在跑会被这一步停掉（后端负责收尾）。
+      if (active && !lease) hintEl.textContent = "另一个标签页正在运行；点“开始”把运行切到本页。";
+      else if (active && lease) hintEl.textContent = "本标签页正在运行。";
       else if (isCourseDetailPage()) hintEl.textContent = "目录页：开始后自动扫描未完成任务并进入。";
-      else hintEl.textContent = "在目标标签页点击开始，避免操作错页。";
+      else hintEl.textContent = "开始后从当前这一页往下做。";
     }
     if (pageEl) pageEl.textContent = isCourseDetailPage() ? "目录页" : "学习页";
     if (start) {
-      start.disabled = active && lease;
-      start.textContent = active && !lease ? "接管本页" : "开始";
+      start.disabled = automationRunning;
+      start.textContent = "开始";
     }
     if (stop) stop.disabled = !active;
   }
@@ -7735,6 +7823,23 @@
   }
 
   installSubmitWatcher();
+  // 调试入口：控制台里可以直接查“下一个目标是哪个、点上去落在谁身上”。
+  // 只暴露只读查询和单次点击，不提供整轮自动化。
+  try {
+    globalThis.__UCAMPUS__ = {
+      catalogSections,
+      nextCatalogSection,
+      nextLearningTarget,
+      currentStepKey,
+      pageSignature,
+      nativeClick,
+      clickTarget,
+      answerControls,
+      currentQuestion,
+    };
+  } catch (_) {
+    // Ignore diagnostic failures.
+  }
   try {
     document.documentElement.dataset.freeocsPanelInit = "1";
   } catch (_) {

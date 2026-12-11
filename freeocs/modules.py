@@ -156,6 +156,9 @@ class ModuleHost:
             raise ModuleError(
                 "模块不可用，缺少能力：" + (", ".join(entry.missing) or "未知")
             )
+        # 应用主界面的“开始”和页面面板的“开始”是同一件事：让目标标签页跑起来、
+        # 别的标签页停下，否则主界面点了开始，用户所在的标签页还在跑旧流程。
+        self._halt_other_instances(entry, entry.module)
         try:
             entry.module.start()
         except Exception as exc:  # noqa: BLE001 - module boundary
@@ -236,6 +239,15 @@ class ModuleHost:
             with self._lock:
                 self._bind_tab(entry, target, module)
         return result
+
+    def _halt_other_instances(self, entry: RegisteredModule, keep: Module) -> None:
+        for item in self._all_instances(entry):
+            if item is keep or not getattr(item, "_active", False):
+                continue
+            try:
+                item.stop()
+            except Exception:  # noqa: BLE001 - one run must not block another
+                logger.exception("停止上一个运行实例失败 %s", entry.module.id)
 
     # -- per-page sessions -------------------------------------------------
     MAX_TAB_SESSIONS = 8
