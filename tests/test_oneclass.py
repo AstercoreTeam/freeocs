@@ -187,6 +187,8 @@ def test_oneclass_cloze_uses_selects_or_virtual_drag() -> None:
     assert 'Object.defineProperty(event, "which"' in agent
     # 拖不动时退回写 .txt，保证 submit() 读得到
     assert '<div class="txt">' in agent
+    # 拖拽构建没有 .blank_select，读取题目时两种空位都要认
+    assert "!selects.length && !blanks.length" in agent
 
 
 def test_oneclass_week_switch_event(

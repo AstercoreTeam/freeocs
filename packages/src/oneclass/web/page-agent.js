@@ -380,14 +380,17 @@
     }
     if (kind === "cloze") {
       const selects = qsa("#blankDropzone .blank_select");
+      const blanks = qsa("#blankDropzone .under_line");
       const words = clozeWords();
-      if (!selects.length || !words.length) throw new Error("没有读到选词填空的空位或词库");
+      if ((!selects.length && !blanks.length) || !words.length) {
+        throw new Error("没有读到选词填空的空位或词库");
+      }
       return {
         kind,
         title: title || "选词填空",
         material: clozePassage(),
         words,
-        blanks: selects.length,
+        blanks: selects.length || blanks.length,
       };
     }
     if (kind === "matching") {
@@ -526,9 +529,15 @@
       }
       await virtualDrag(chip, blank);
       if (blankText(blank) !== word) {
-        // 拖动没落地（比如元素被遮挡）：直接写 DOM，保证能提交。
+        // 第一次没落地（元素被遮挡、词条还没启用）时再拖一次。
+        await wait(120);
+        await virtualDrag(chip, blank);
+      }
+      if (blankText(blank) !== word) {
+        // 还是不行就直接写 DOM，保证 submit() 能读到；同时把词条标成已用。
         blank.innerHTML = `<div class="txt">${escapeHtml(word)}</div>`;
         blank.classList.add("fill", "clearfix");
+        markChipUsed(chip);
         fellBack += 1;
       }
       filled += 1;
@@ -553,6 +562,17 @@
     return (
       chips.find((chip) => String(chip.getAttribute("data-word") || "") === word) || null
     );
+  }
+
+  /* 页面的 drop 回调会把词条禁用；走 DOM 兜底时手动补上，避免词条还能再拖。 */
+  function markChipUsed(chip) {
+    if (!chip) return;
+    chip.classList.add("no-drag");
+    try {
+      if (globalThis.jQuery) globalThis.jQuery(chip).draggable("disable");
+    } catch (_) {
+      // 没有 jQuery UI 时只加 class。
+    }
   }
 
   /* 点掉空位里的“×”，页面会把词条重新启用。 */
@@ -1394,6 +1414,8 @@
     fillCloze,
     virtualDrag,
     blankText,
+    buildTask,
+    clozeWords,
   };
 
   async function boot() {
