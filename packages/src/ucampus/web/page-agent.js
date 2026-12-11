@@ -3621,6 +3621,62 @@
     setStatus("讨论答案已填入，等待手动发布");
     return true;
   }
+  function controlPanelElement() {
+    const host = document.getElementById("freeocs-ucampus-panel");
+    return host && host.isConnected ? host : null;
+  }
+  // 目标被控制面板压住时，把面板挪到不挡它的位置，让坐标点击真的落到目标上。
+  // 面板固定在右下角，侧栏目录的下半部分正好在它下面；不挪开就只能“点自己”。
+  function revealFromPanel(element) {
+    const host = controlPanelElement();
+    if (!host) return false;
+    // 面板在顶层文档里；iframe 内的元素坐标和它不在一个空间，不参与判断。
+    if ((element.ownerDocument || document) !== document) return false;
+    const rect = element.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const box = host.getBoundingClientRect();
+    if (!(cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom)) {
+      return false;
+    }
+    const hit = document.elementFromPoint(cx, cy);
+    if (!hit || !host.contains(hit)) return false;
+
+    const width = box.width || host.offsetWidth || 292;
+    const height = box.height || host.offsetHeight || 220;
+    const margin = 14;
+    const viewportWidth = window.innerWidth || 1200;
+    const viewportHeight = window.innerHeight || 800;
+    const lefts = [margin, viewportWidth - width - margin, (viewportWidth - width) / 2];
+    const tops = [
+      (viewportHeight - height) / 2,
+      margin,
+      viewportHeight - height - margin,
+      box.top,
+    ];
+    let chosen = null;
+    for (const left of lefts) {
+      for (const top of tops) {
+        const fitsLeft = left >= 0 && left + width <= viewportWidth;
+        const fitsTop = top >= 0 && top + height <= viewportHeight;
+        if (!fitsLeft || !fitsTop) continue;
+        const overlaps = cx >= left && cx <= left + width && cy >= top && cy <= top + height;
+        if (overlaps) continue;
+        chosen = { left, top };
+        break;
+      }
+      if (chosen) break;
+    }
+    if (!chosen) return false;
+    const applied = positionControlPanel(host, chosen.left, chosen.top);
+    const stillCovers = cx >= applied.left && cx <= applied.left + width &&
+      cy >= applied.top && cy <= applied.top + height;
+    if (stillCovers) return false;
+    saveControlPanelPosition(host);
+    updateRunLog("面板挡住了要点的位置，已自动让开", "info");
+    return true;
+  }
   function nativeClick(element) {
     // 实测：录音环的暂停按钮只有点它内部真实命中的 <path>（坐标 + 完整
     // 鼠标事件）才生效，直接调 React onClick 或点 svg 外层都无效。
@@ -3630,6 +3686,8 @@
     const y = Math.round(rect.top + rect.height / 2);
     if (!(rect.width > 0 && rect.height > 0)) return false;
     const doc = element.ownerDocument || document;
+    // 先让面板让开（它自己挡住目标时），再取命中点。
+    revealFromPanel(element);
     const raw = doc.elementFromPoint(x, y);
     // 侧栏目录下半部分经常被我们自己的悬浮面板盖住（面板 fixed 在右下角）。
     // 这时 elementFromPoint 拿到的是面板里的节点，照那个坐标派发事件等于
@@ -7834,6 +7892,7 @@
       pageSignature,
       nativeClick,
       clickTarget,
+      revealFromPanel,
       answerControls,
       currentQuestion,
     };
