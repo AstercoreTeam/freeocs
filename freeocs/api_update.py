@@ -121,13 +121,21 @@ class UpdateApiMixin:
                     f"{package.get('version') or preview['version']}"
                 )
             else:
+                install_root = ota.resolve_install_root(app.paths.repo, app.paths.data_dir)
                 result = ota.install(
                     archive,
-                    root=app.paths.repo,
+                    root=install_root,
                     data_dir=app.paths.data_dir,
                     app_version=__version__,
                     allow_core=not ota.is_frozen(),
                 )
+                if install_root != app.paths.repo.resolve():
+                    if (install_root / "web").is_dir():
+                        app.paths.web_dir = install_root / "web"
+                    if (install_root / "packages" / "dist").is_dir():
+                        app.paths.packages_dist_dir = install_root / "packages" / "dist"
+                    if (install_root / "extension" / "dist").is_dir():
+                        app.paths.extension_dist_dir = install_root / "extension" / "dist"
                 message = f"已应用更新包 v{result['version']}（{result['files']} 个文件）"
                 if result.get("restart_required"):
                     message += "；核心代码已替换，请重启应用。"
@@ -163,7 +171,10 @@ class UpdateApiMixin:
         try:
             app = self.app
             self._stop_modules()
-            result = ota.rollback(root=app.paths.repo, data_dir=app.paths.data_dir)
+            install_root = ota.resolve_install_root(
+                app.paths.repo, app.paths.data_dir, seed=False
+            )
+            result = ota.rollback(root=install_root, data_dir=app.paths.data_dir)
             reloaded = self._reload_runtime(stop_modules=False)
             app.events.emit("", "log", "warn", f"已回滚更新 v{result['version']}")
             return self._ok(

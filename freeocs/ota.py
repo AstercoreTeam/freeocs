@@ -80,6 +80,37 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".ota-write-{uuid.uuid4().hex[:8]}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def ota_overlay_root(data_dir: Path) -> Path:
+    return Path(data_dir) / "ota-root"
+
+
+def resolve_install_root(repo: Path, data_dir: Path, *, seed: bool = True) -> Path:
+    """Return ``repo`` when writable, otherwise a seeded overlay under ``data_dir``."""
+    repo_path = Path(repo).resolve()
+    if _dir_writable(repo_path):
+        return repo_path
+    overlay = ota_overlay_root(data_dir).resolve()
+    overlay.mkdir(parents=True, exist_ok=True)
+    if seed:
+        for rel in ("web", "packages/dist", "extension/dist", "assets"):
+            src = repo_path.joinpath(*rel.split("/"))
+            dst = overlay.joinpath(*rel.split("/"))
+            if src.is_dir() and not dst.exists():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+    return overlay
+
+
 def updates_dir(data_dir: Path) -> Path:
     return Path(data_dir) / "updates"
 
@@ -435,7 +466,14 @@ def install(
             target.parent.mkdir(parents=True, exist_ok=True)
             temp = target.with_name(target.name + ".ota-new")
             shutil.copy2(source, temp)
-            os.replace(temp, target)
+            for attempt in range(5):
+                try:
+                    os.replace(temp, target)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
             applied.append(item.path)
     except Exception as exc:  # noqa: BLE001 - restore on any failure
         if applied:

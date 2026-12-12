@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import build_release  # noqa: E402
+from scripts.packaging_common import ASR_MODELS, find_iscc  # noqa: E402
 
 BOLD = "\x1b[1m"
 DIM = "\x1b[2m"
@@ -40,41 +41,56 @@ SHOW_CURSOR = "\x1b[?25h"
 # One-click presets shown at the top of the menu.  ``custom`` is the default
 # and keeps the historical per-toggle behaviour.
 PRESETS: dict[str, dict[str, object]] = {
-    "full": {
-        "label": "全量发布（模型 + Chromium + 便携 zip + 安装包 + 离线包 + OTA）",
-        "models": True,
-        "chromium": True,
-        "zip": True,
-        "installer": True,
-        "ota": True,
-    },
-    "ota": {
-        "label": "仅 OTA 更新包（重建内置包 + 扩展，再打 OTA）",
-        "only_ota": True,
-    },
-    "app": {
-        "label": "仅桌面应用（模型 + 便携 zip，不含安装包/OTA）",
-        "models": True,
-        "chromium": False,
-        "zip": True,
-        "installer": False,
-        "ota": False,
-    },
-    "slim": {
-        "label": "精简应用（无模型 / 无 Chromium，含便携 zip）",
+    "zip": {
+        "label": "便携 zip（默认快速：仅应用 + zip，不含模型/Chromium）",
         "models": False,
         "chromium": False,
         "zip": True,
         "installer": False,
         "ota": False,
     },
-    "packages": {
-        "label": "仅内置包（packages/dist/*.focpkg）",
-        "only_packages": True,
+    "installer": {
+        "label": "Windows 安装包 (.exe)（目录版 + Inno Setup 安装包，快速启动）",
+        "models": False,
+        "chromium": False,
+        "zip": False,
+        "installer": True,
+        "ota": False,
+    },
+    "ota": {
+        "label": "仅 OTA 更新包（重建内置包 + 扩展，再打 OTA）",
+        "only_ota": True,
+    },
+    "clean_only": {
+        "label": "仅清理打包残留（只清理 dist/ 和 build/，不打包）",
+        "clean_only": True,
+    },
+    "full": {
+        "label": "全量发布（Chromium + 全部模型 + 便携 zip + 安装包家族 + OTA）",
+        "models": True,
+        "chromium": True,
+        "zip": True,
+        "installer": True,
+        "ota": True,
     },
     "custom": {"label": "自定义（逐项开关）"},
 }
-PRESET_ORDER = ("full", "ota", "app", "slim", "packages", "custom")
+PRESET_ORDER = ("zip", "installer", "ota", "clean_only", "full", "custom")
+
+
+def infer_setup_variant(model_ids: list[str]) -> str:
+    """Pick the single matching Inno Setup variant for the selected model IDs."""
+    selected = {str(item).strip().lower() for item in model_ids if str(item).strip()}
+    if not selected:
+        return "models-none"
+    asr_set = {m.lower() for m in ASR_MODELS}
+    has_asr = any(m in asr_set or "whisper" in m for m in selected)
+    has_tts = any(m not in asr_set and "whisper" not in m for m in selected)
+    if has_asr and not has_tts:
+        return "models-asr"
+    if has_tts and not has_asr:
+        return "models-tts"
+    return "models-asr-tts"
 
 VERSION_MODES: tuple[tuple[str, str], ...] = (
     ("keep", "不更新"),
@@ -187,6 +203,7 @@ class MenuState:
     preset: str = "custom"
     only_ota: bool = False
     only_packages: bool = False
+    clean_only: bool = False
     clean_old: bool = False
     version_action: str = "keep"
     current_version: str = field(default_factory=read_current_version)
@@ -196,15 +213,18 @@ class MenuState:
 
     def __post_init__(self) -> None:
         complete = [item for item in self.models if item.get("complete")]
-        # Default delivery is source + exe (+ models); browser is opt-in.
+        # Default to fast single-output portable zip (no models/Chromium/installer/OTA).
         self.chromium = False
-        self.models_enabled = bool(complete)
-        self.model_selected = {str(item["id"]): True for item in complete}
-        self.preset = "custom"
-        self.installer = True
-        self.ota = True
+        self.models_enabled = False
+        self.model_selected = {str(item["id"]): False for item in complete}
+        self.preset = "zip"
+        self.onefile = False
+        self.make_zip = True
+        self.installer = False
+        self.ota = False
         self.only_ota = False
         self.only_packages = False
+        self.clean_only = False
         self.cursor = self._first_enabled()
 
     @property
@@ -226,10 +246,10 @@ class MenuState:
         if self.only_ota or self.only_packages:
             return False
         checks: list[bool] = [self.ota]
+        if self.chromium_available:
+            checks.append(self.chromium)
         if not self.onefile:
             checks.extend([self.make_zip, self.installer])
-            if self.chromium_available:
-                checks.append(self.chromium)
         if self.complete_models:
             checks.append(
                 self.models_enabled
@@ -253,9 +273,30 @@ class MenuState:
         idx = keys.index(self.version_action) if self.version_action in keys else 0
         self.version_action = keys[(idx + delta) % len(keys)]
 
+    @property
+    def format_label(self) -> str:
+        if self.installer and self.make_zip:
+            mode = "便携 zip + 安装包 (.exe)"
+        elif self.installer:
+            mode = "Windows 安装包 (.exe)"
+        else:
+            mode = "便携 zip 压缩包"
+        return f"打包格式（←/→ 切换）：{mode}"
+
+    def cycle_format(self, delta: int = 1) -> None:
+        self._mark_custom()
+        if self.installer and not self.make_zip:
+            self.installer = False
+            self.make_zip = True
+        else:
+            self.installer = True
+            self.make_zip = False
+
     def cycle_choice(self, row: Row, delta: int) -> None:
         if row.key == "version_action":
             self.cycle_version(delta)
+        elif row.key == "package_format":
+            self.cycle_format(delta)
         else:
             self.cycle_preset(delta)
 
@@ -301,6 +342,7 @@ class MenuState:
             self.preset = "custom"
             self.only_ota = False
             self.only_packages = False
+            self.clean_only = False
         else:
             if self.preset == "custom":
                 self._custom_snapshot = self._snapshot()
@@ -308,7 +350,8 @@ class MenuState:
             self.preset = name
             self.only_ota = bool(spec.get("only_ota", False))
             self.only_packages = bool(spec.get("only_packages", False))
-            self.onefile = False
+            self.clean_only = bool(spec.get("clean_only", False))
+            self.onefile = bool(spec.get("onefile", False))
             self.models_enabled = bool(spec.get("models", False)) and bool(self.complete_models)
             for item in self.complete_models:
                 self.model_selected[str(item["id"])] = self.models_enabled
@@ -324,12 +367,20 @@ class MenuState:
         self.set_preset(PRESET_ORDER[(index + delta) % len(PRESET_ORDER)])
 
     def rows(self) -> list[Row]:
-        editable = not (self.only_ota or self.only_packages)
+        editable = not (self.only_ota or self.only_packages or self.clean_only)
         rows = [
             Row("_presets", "打包预设（←/→ 切换）", kind="header"),
             Row("preset", self.preset_label, kind="choice"),
         ]
-        if self.only_ota:
+        if self.clean_only:
+            rows.append(
+                Row(
+                    "_mode",
+                    "仅清理：只删除 dist/ 与 build/ 中的旧打包残留，不执行打包",
+                    kind="note",
+                )
+            )
+        elif self.only_ota:
             rows.append(
                 Row(
                     "_mode",
@@ -348,10 +399,8 @@ class MenuState:
         rows.append(
             Row(
                 "chromium",
-                "Chromium 浏览器（约 470 MB）"
-                if not self.onefile
-                else "Chromium 浏览器（单文件模式不打包）",
-                enabled=editable and self.chromium_available and not self.onefile,
+                "Chromium 浏览器（约 470 MB）",
+                enabled=editable and self.chromium_available,
                 checked=self.chromium,
             )
         )
@@ -381,35 +430,19 @@ class MenuState:
                         checked=bool(self.model_selected.get(model_id)),
                     )
                 )
-        rows.append(Row("_output", "输出", kind="header"))
+        rows.append(Row("_output", "输出（←/→ 切换格式）", kind="header"))
         rows.append(
             Row(
-                "onefile",
-                "单文件 exe（可选，源码 + 模型）",
+                "package_format",
+                self.format_label,
+                kind="choice",
                 enabled=editable,
-                checked=self.onefile,
-            )
-        )
-        rows.append(
-            Row(
-                "zip",
-                "生成 llmFWL.zip 发布压缩包" if not self.onefile else "zip（单文件模式不生成）",
-                enabled=editable and not self.onefile,
-                checked=self.make_zip,
-            )
-        )
-        rows.append(
-            Row(
-                "installer",
-                "生成安装包与离线包（需要 Inno Setup / 7-Zip）",
-                enabled=editable,
-                checked=self.installer,
             )
         )
         rows.append(
             Row(
                 "ota",
-                "生成 OTA 更新包",
+                "额外生成 OTA 更新包",
                 enabled=editable,
                 checked=self.ota,
             )
@@ -461,16 +494,14 @@ class MenuState:
                 return
 
     def set_all(self, value: bool) -> None:
-        if self.only_ota or self.only_packages:
+        if self.only_ota or self.only_packages or self.clean_only:
             return
         self.models_enabled = bool(value and self.complete_models)
         for item in self.complete_models:
             self.model_selected[str(item["id"])] = bool(value)
-        if not self.onefile:
-            self.chromium = bool(value and self.chromium_available)
-            self.make_zip = bool(value)
-            self.installer = bool(value)
-            self.ota = bool(value)
+        self.chromium = bool(value and self.chromium_available)
+        if value and not (self.make_zip or self.installer):
+            self.make_zip = True
         self._mark_custom()
         self.message = ""
         self._normalize_cursor()
@@ -500,7 +531,6 @@ class MenuState:
         elif row.key == "onefile":
             self.onefile = value
             if value:
-                self.chromium = False
                 self.make_zip = False
                 self.installer = False
         elif row.key == "zip":
@@ -523,7 +553,7 @@ class MenuState:
         self.set_row(row, not row.checked)
 
     def validate(self) -> bool:
-        if self.only_ota or self.only_packages:
+        if self.only_ota or self.only_packages or self.clean_only:
             self.message = ""
             return True
         if self.models_enabled and not self.selected_model_ids:
@@ -731,6 +761,23 @@ def run_build(state: MenuState, *, assume_yes: bool = False) -> int:
         return 2
     sys.stdout.write(CLEAR)
 
+    if state.clean_only:
+        print()
+        print(f"{BOLD}仅清理打包残留{RESET}")
+        print(f"  将清理：{state.output_dir} 与 {ROOT / 'build'}（保留 data/、models/ 与 .venv/）")
+        print()
+        if not assume_yes:
+            confirm = input("确认清理以上目录？[Y/n] ").strip().lower()
+            if confirm not in ("", "y", "yes"):
+                print("已取消清理。")
+                return 0
+        removed = clean_build_outputs(state.output_dir, ROOT / "build")
+        if removed:
+            print(f"{GREEN}已清理：{', '.join(str(p) for p in removed)}{RESET}")
+        else:
+            print(f"{DIM}未发现需要清理的旧打包目录。{RESET}")
+        return 0
+
     target_version = state.current_version
     if state.version_action in ("patch", "minor"):
         target_version = bump_semver(state.current_version, state.version_action)
@@ -739,15 +786,37 @@ def run_build(state: MenuState, *, assume_yes: bool = False) -> int:
         if entered:
             target_version = entered
 
+    use_installer = state.installer and not state.only_ota and not state.only_packages
+    use_zip = state.make_zip and not state.only_ota and not state.only_packages
+    if use_installer and find_iscc() is None:
+        print()
+        print(f"{RED}未检测到 Inno Setup 编译器（ISCC.exe），无法生成 Windows 安装包 (.exe)。{RESET}")
+        print("安装命令：winget install JRSoftware.InnoSetup")
+        print("或前往官网下载：https://jrsoftware.org/isdl.php")
+        if assume_yes:
+            return 2
+        fallback = input("是否改打「便携 zip 压缩包」？[Y/n] ").strip().lower()
+        if fallback not in ("", "y", "yes"):
+            print("已取消打包。")
+            return 0
+        use_installer = False
+        use_zip = True
+
+    is_full_family = state.preset == "full"
+    setup_list = None if is_full_family or not use_installer else [infer_setup_variant(state.selected_model_ids)]
+    no_packs = use_installer and not is_full_family
+
     version_changed = target_version != state.current_version
     command = build_release.release_command(
         chromium=state.chromium,
         model_ids=state.selected_model_ids,
         output_dir=str(state.output_dir),
-        make_zip=state.make_zip,
-        onefile=state.onefile,
+        make_zip=use_zip,
+        onefile=False,
         executable=sys.executable,
-        installer=state.installer,
+        installer=use_installer,
+        setups=setup_list,
+        no_packs=no_packs,
         ota=state.ota,
         only_ota=state.only_ota,
         only_packages=state.only_packages,
@@ -763,10 +832,13 @@ def run_build(state: MenuState, *, assume_yes: bool = False) -> int:
     print(f"  清理旧打包：{'是（dist/ 与 build/）' if state.clean_old else '否'}")
     print(f"  Chromium：{'是' if state.chromium else '否'}")
     print(f"  模型：{', '.join(state.selected_model_ids) if state.selected_model_ids else '不打包'}")
-    print(f"  生成 zip：{'是' if state.make_zip and not state.onefile else '否'}")
-    print(f"  安装包/离线包：{'是' if state.installer and not state.only_ota and not state.only_packages else '否'}")
+    print(f"  生成 zip：{'是' if use_zip else '否'}")
+    if use_installer:
+        setup_desc = "完整安装包家族 + 离线包" if is_full_family else f"单安装包（{setup_list[0]}）"
+    else:
+        setup_desc = "否"
+    print(f"  Windows 安装包 (.exe)：{setup_desc}")
     print(f"  OTA 更新包：{'是' if state.ota and not state.only_packages else '否'}")
-    print(f"  单文件 exe：{'是' if state.onefile else '否'}")
     print(f"  输出目录：{state.output_dir}")
     print()
 

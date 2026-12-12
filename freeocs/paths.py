@@ -154,6 +154,7 @@ def build_paths(
     if portable:
         base = portable_root or (repo if repo is not None else app_root())
         data_root = Path(base).resolve() / "data"
+        ota_root = data_root / "ota-root"
         return AppPaths(
             repo=root,
             config_dir=data_root / "config",
@@ -166,10 +167,18 @@ def build_paths(
             models_dir=resolved_models_dir,
             audio_dir=data_root / "audio",
             extension_dir=data_root / "extension",
-            web_dir=root / "web",
+            web_dir=ota_root / "web" if (ota_root / "web").is_dir() else root / "web",
             packages_src_dir=root / "packages" / "src",
-            packages_dist_dir=root / "packages" / "dist",
-            extension_dist_dir=root / "extension" / "dist",
+            packages_dist_dir=(
+                ota_root / "packages" / "dist"
+                if (ota_root / "packages" / "dist").is_dir()
+                else root / "packages" / "dist"
+            ),
+            extension_dist_dir=(
+                ota_root / "extension" / "dist"
+                if (ota_root / "extension" / "dist").is_dir()
+                else root / "extension" / "dist"
+            ),
             portable=True,
         )
 
@@ -195,6 +204,7 @@ def build_paths(
         cache = _xdg("XDG_CACHE_HOME", ".cache") / APP_NAME
         public_extension_dir = Path.home() / "llmFWL" / "extensions"
 
+    ota_root = data / "ota-root"
     return AppPaths(
         repo=root,
         config_dir=config,
@@ -207,9 +217,17 @@ def build_paths(
         models_dir=resolved_models_dir,
         audio_dir=data / "audio",
         extension_dir=public_extension_dir,
-        web_dir=root / "web",
+        web_dir=ota_root / "web" if (ota_root / "web").is_dir() else root / "web",
         packages_src_dir=root / "packages" / "src",
-        packages_dist_dir=root / "packages" / "dist",
-        extension_dist_dir=root / "extension" / "dist",
+        packages_dist_dir=(
+            ota_root / "packages" / "dist"
+            if (ota_root / "packages" / "dist").is_dir()
+            else root / "packages" / "dist"
+        ),
+        extension_dist_dir=(
+            ota_root / "extension" / "dist"
+            if (ota_root / "extension" / "dist").is_dir()
+            else root / "extension" / "dist"
+        ),
         portable=False,
     )

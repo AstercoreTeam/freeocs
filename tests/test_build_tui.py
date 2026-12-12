@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts import build_tui
+from scripts import build_release, build_tui
 
 
 def test_bump_semver() -> None:
@@ -57,3 +57,75 @@ def test_menu_state_includes_clean_and_version_rows() -> None:
     assert "version_action" in keys
     state.cycle_version(1)
     assert state.version_action == "patch"
+
+
+def test_presets_zip_default_installer_full_and_clean_only(tmp_path: Path) -> None:
+    models = [{"id": "kokoro-zh", "name": "Kokoro 中文", "size_bytes": 100, "complete": True}]
+    state = build_tui.MenuState(chromium_available=True, models=models, output_dir=tmp_path / "dist")
+
+    # Default is fast portable zip without models, Chromium, installer, or OTA.
+    assert state.preset == "zip"
+    assert state.onefile is False
+    assert state.make_zip is True
+    assert state.models_enabled is False
+    assert state.chromium is False
+    assert state.installer is False
+    assert state.ota is False
+
+    # Format switch toggles mutually between portable zip and Windows installer (.exe).
+    state.cycle_format(1)
+    assert state.installer is True
+    assert state.make_zip is False
+    assert state.onefile is False
+    assert state.preset == "custom"
+
+    state.set_preset("installer")
+    assert state.installer is True
+    assert state.make_zip is False
+    assert state.onefile is False
+    assert state.models_enabled is False
+    # Installer mode allows bundling Chromium and all models without zip or OTA.
+    state.set_all(True)
+    assert state.installer is True
+    assert state.chromium is True
+    assert state.models_enabled is True
+    assert state.make_zip is False
+    state.ota = False
+    assert state.ota is False
+
+    state.set_preset("full")
+    assert state.chromium is True
+    assert state.models_enabled is True
+    assert state.make_zip is True
+    assert state.installer is True
+    assert state.ota is True
+    assert state.onefile is False
+
+    state.set_preset("clean_only")
+    assert state.clean_only is True
+    (tmp_path / "dist").mkdir()
+    assert build_tui.run_build(state, assume_yes=True) == 0
+    assert not (tmp_path / "dist").exists()
+
+
+def test_infer_setup_variant_and_release_command() -> None:
+    assert build_tui.infer_setup_variant([]) == "models-none"
+    assert build_tui.infer_setup_variant(["faster-whisper-base"]) == "models-asr"
+    assert build_tui.infer_setup_variant(["kokoro-zh"]) == "models-tts"
+    assert build_tui.infer_setup_variant(["faster-whisper-base", "kokoro-zh"]) == "models-asr-tts"
+
+    cmd = build_release.release_command(
+        chromium=False,
+        model_ids=[],
+        make_zip=False,
+        onefile=False,
+        installer=True,
+        setups=["models-none"],
+        no_packs=True,
+        ota=False,
+    )
+    assert "--no-zip" in cmd
+    assert "--setup" in cmd and "models-none" in cmd
+    assert "--no-packs" in cmd
+    assert "--no-ota" in cmd
+    assert "--onefile" not in cmd

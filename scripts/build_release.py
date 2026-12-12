@@ -323,6 +323,8 @@ def release_command(
     onefile: bool = False,
     executable: str | None = None,
     installer: bool = True,
+    setups: list[str] | None = None,
+    no_packs: bool = False,
     ota: bool = True,
     only_ota: bool = False,
     only_packages: bool = False,
@@ -353,6 +355,11 @@ def release_command(
         command.append("--no-models")
     if not installer:
         command.append("--no-installer")
+    else:
+        for setup_variant in setups or []:
+            command.extend(["--setup", setup_variant])
+        if no_packs:
+            command.append("--no-packs")
     if not ota:
         command.append("--no-ota")
     if output_dir.strip():
@@ -516,10 +523,15 @@ def build_release(args: argparse.Namespace) -> Path | None:
             from scripts.packaging_common import expand_packs, expand_setups
 
             print("\n[release] 构建安装包与离线包")
+            packs = (
+                []
+                if getattr(args, "no_packs", False)
+                else expand_packs(getattr(args, "packs", None))
+            )
             try:
                 build_installer.build_all(
                     expand_setups(getattr(args, "setups", None)),
-                    expand_packs(getattr(args, "packs", None)),
+                    packs,
                     version=version,
                     app_dir=output,
                     output_dir=output_dir,
@@ -594,6 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=[*PACK_VARIANTS, "all"],
         help="离线包变体，可重复；默认 all",
     )
+    parser.add_argument("--no-packs", action="store_true", help="不构建离线包")
     parser.add_argument("--skip-packages", action="store_true", help="跳过内置包构建")
     parser.add_argument("--skip-extension", action="store_true", help="跳过扩展构建")
     parser.add_argument(

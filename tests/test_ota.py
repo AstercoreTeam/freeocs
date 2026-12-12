@@ -286,3 +286,15 @@ def test_build_package_writes_manifest(tmp_path: Path) -> None:
     assert manifest["notes"] == "hello"
     assert {item["path"] for item in manifest["files"]} >= {"web/index.html"}
     shutil.rmtree(tmp_path / "source", ignore_errors=True)
+
+
+def test_resolve_install_root_falls_back_to_data_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _write_tree(tmp_path / "readonly-repo", marker="v1")
+    data_dir = tmp_path / "data"
+    monkeypatch.setattr(ota, "_dir_writable", lambda _p: False)
+
+    overlay = ota.resolve_install_root(repo, data_dir)
+    assert overlay == (data_dir / "ota-root").resolve()
+    assert (overlay / "web" / "index.html").read_text(encoding="utf-8") == "<html>v1</html>"
