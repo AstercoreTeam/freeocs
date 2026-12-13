@@ -405,6 +405,7 @@ answerDubbing() → dialogFollowReference(item) → rule.text[index]
   → 日志“第 N 句按题目原文朗读：Well, you tell me!”
   → 语音合成 → 模拟麦克风录音 → 读 .score-wrapper / .sentence-result-score-detail
   → 低于 60 分补录
+  → 全部 ≥60 且开了“自动提交”时点整页“提交”（之前只点“下一题”，录音分数在、页却没交）
 ```
 
 实机验证（Unit 4 Everyday English / Oral practice 2，2026-12-13 18:00）：
@@ -418,7 +419,7 @@ answerDubbing() → dialogFollowReference(item) → rule.text[index]
 
 同一个空位在修复前是 `准确度 7 / 流利度 38 / 完整度 0`（念的是页面上缺词的 `Well, !`）。
 
-回归：`scripts/e2e_ucampus_pages.py` 的 `oral-practice-dialog-follow`（fixture 用假的 `__reactFiber$` 挂 `rule.text`，断言送进 `/tts` 的是 `Well, you tell me!` 而不是 `Well, !`）；`tests/test_ucampus_module.py::test_page_agent_reads_dialog_follow_full_sentence` 锁住关键代码路径。
+回归：`scripts/e2e_ucampus_pages.py` 的 `oral-practice-dialog-follow`（fixture 用假的 `__reactFiber$` 挂 `rule.text`，断言送进 `/tts` 的是 `Well, you tell me!` 而不是 `Well, !`，分数过线后自动点“提交”）；`tests/test_ucampus_module.py::test_page_agent_reads_dialog_follow_full_sentence` 锁住关键代码路径。
 
 ## 14. 控件晚挂载与“通解”边界
 

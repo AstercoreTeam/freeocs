@@ -4607,6 +4607,12 @@
       return false;
     }
     if (!automationRunning) return false;
+    // 逐句跟读页也要交：分数已经落在这几行上，但整页仍需点一次“提交”
+    // （dialog-follow 的口语题尤其如此，不提交就不算完成）。
+    if (autoSubmitEnabled && hasSubmitAction() &&
+      await autoSubmitPage("朗读完成")) {
+      return true;
+    }
     await clickPageAction();
     return true;
   }

@@ -50,7 +50,11 @@ STUB = r"""
         const stayActive = /(^|[?&])active=1/.test(location.search);
         return ok({
           ok: true,
-          settings: { auto_record_speaking: true, video_rate: "2" },
+          settings: {
+            auto_record_speaking: true,
+            video_rate: "2",
+            auto_submit: /(^|[?&])autosubmit=1/.test(location.search),
+          },
           command: state.commands.shift() || null,
           active: stayActive,
           lease: stayActive ? { id: "fixture" } : null,
@@ -657,7 +661,12 @@ DIALOG_FOLLOW = r"""<!doctype html>
     </div>
   </div>
 </div>
+<button class="cmd_submit" id="submit">提交</button>
 <script>
+  window.__submitted = 0;
+  document.getElementById("submit").addEventListener("click", () => {
+    window.__submitted += 1;
+  });
   // 真实页面把题目原文放在 React fiber 的 props.rule 上：练习状态下 .fe-scoop 里的
   // input 是 readOnly，页面上看不到要填的词，只有 rule.text 才有完整整句。
   const dialog = document.getElementById("dialog1");
@@ -1071,7 +1080,7 @@ def scenario_self_eval(page, base: str) -> tuple[bool, str]:
 
 def scenario_dialog_follow(page, base: str) -> tuple[bool, str]:
     """口语对话补全：必须念 rule.text 的完整整句，而不是页面上露出的那半句。"""
-    open_fixture(page, f"{base}/dialog-follow?active=1")
+    open_fixture(page, f"{base}/dialog-follow?active=1&autosubmit=1")
     deadline = time.time() + 75
     logs: list[str] = []
     while time.time() < deadline:
@@ -1079,9 +1088,15 @@ def scenario_dialog_follow(page, base: str) -> tuple[bool, str]:
         if any("句录制完成" in item or "录音异常" in item for item in logs):
             break
         time.sleep(1)
+    # 分数都过线后还要把整页交掉（自动提交开着时）。
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if page.evaluate("() => window.__submitted || 0"):
+            break
+        time.sleep(1)
     state = page.evaluate(
         "() => ({tts: window.__focTest.tts, logs: window.__focTest.logs,"
-        " recorded: window.__recorded || 0})"
+        " recorded: window.__recorded || 0, submitted: window.__submitted || 0})"
     )
     logs = state["logs"]
     tts = state["tts"]
@@ -1089,8 +1104,10 @@ def scenario_dialog_follow(page, base: str) -> tuple[bool, str]:
     no_short = not any(text.strip() == "Well, !" for text in tts)
     reference_logged = any("按题目原文朗读" in item for item in logs)
     scored_log = any("句录制完成" in item for item in logs)
-    ok = bool(state["recorded"]) and spoke_full and no_short and reference_logged and scored_log
-    return ok, f"tts={tts[:2]!r} ref={reference_logged} scored={scored_log}"
+    submitted = state["submitted"] > 0
+    ok = (bool(state["recorded"]) and spoke_full and no_short and
+          reference_logged and scored_log and submitted)
+    return ok, f"tts={tts[:2]!r} ref={reference_logged} scored={scored_log} sub={submitted}"
 
 
 def main() -> int:
