@@ -620,6 +620,20 @@ def test_page_agent_retries_dubbing_below_sixty_and_cleans_text() -> None:
     assert "听写已填入" in code
 
 
+def test_page_agent_reads_dialog_follow_full_sentence() -> None:
+    """口语对话补全：练习状态下 scoop 只读，原文只能从 React props.rule 取。"""
+    code = AGENT.read_text(encoding="utf-8")
+    assert "function dialogFollowRuleFor(" in code
+    # 真实页面上这个组件没有 type === "dialog-follow" 这个 prop，按它过滤会永远取不到原文。
+    assert 'props.type !== "dialog-follow"' not in code
+    assert "rule.lines[role.index]" in code
+    assert "function dialogFollowRole(" in code
+    # 分数在 .role-wrapper 的 .score-wrapper 上，条目不能停在 .question-reply-content。
+    assert 'button.closest(".dialog-follow-question-wrapper .role-wrapper")' in code
+    assert 'querySelector?.(".score-wrapper")' in code
+    assert "按题目原文朗读" in code
+
+
 def test_page_agent_batches_table_dropdowns_with_cell_context() -> None:
     code = AGENT.read_text(encoding="utf-8")
     assert 'const cell = wrapper.closest("td, th");' in code

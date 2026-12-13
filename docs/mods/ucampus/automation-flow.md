@@ -364,6 +364,62 @@ Practice 最后一题的底部按钮通常不再是“下一题”，而是“�
 
 回归：`tests/test_ucampus_module.py` 覆盖“direct 时 refusal 会重试并成功”“未开启 direct 时 refusal 直接报错”“设置里开了 direct_answer、payload 不带 direct 也一样重试”；`tests/test_ucampus_prompts.py` 校验 direct 时 prompt 不含“绝对不要猜测”且含“不要返回 error”。
 
+### 13.3 口语对话补全（Oral practice：选句填空 + 逐句跟读）
+
+Unit 4 Everyday English 的 `Oral practice 2` 是这个题型：
+
+```text
+Directions: Complete the short conversations using the sentences in the box,
+then record the lines with missing words.
+词库：kind of / sound / you tell me / in that way / Go on
+1. A: You know, I've never seen you get stressed out by anything!
+   B: Yes, I'm rather happy-go-lucky. I'm a lot like my mom ___[0]___ .   ▶ 🎤 92
+2. A: Would you say you're an outgoing person?
+   B: Well, ___[0]___ !                                                  ▶ 🎤 0
+```
+
+DOM 与平台实现（`question-common-*.js` 的 `AbsDialogFollow`）：
+
+| 结构 | 说明 |
+| --- | --- |
+| `.dialog-follow-question-wrapper` | 一道对话；内部每个 `.role-wrapper` 是一行 |
+| `.role-wrapper > .score-wrapper` | 该行最终分，录音结束前 `visibility:hidden` |
+| `.question-reply-content > .sentence-result-score-detail` | 准确度/流利度/完整度明细 |
+| `.fe-scoop > .comp-abs-input > input[readonly]` | 空位。**练习状态下 `readOnly` 且 `value` 永远为空**，只有 review 才显示答案 |
+| `.ucomp-recorder > .record-icon.button-record` | 麦克风；圆环 `circle[stroke-dasharray]` 的 `stroke-dashoffset` 表示进度 |
+
+关键结论：
+
+- **空位不用填**：`renderScoop` 在非 review 分支渲染的是 `readOnly` 空输入，页面上没有拖拽/下拉入口，平台也不校验它。
+- **打分只认 `rule.text`**：`getRecordConfig()` 取 `props.rule.text[e]` 作为这句的评分原文（`EN_SENT_REC`）。页面上露出来的文字是缺词的（`Well, !`），照它录音完整度直接 0。
+- `rule` 挂在 React fiber 的 `memoizedProps` 上，从 `.button-record` 的 `__reactFiber$*` 往上走即可拿到；**不能**用 `props.type === "dialog-follow"` 过滤（真实组件没有这个 prop，v0.13.22 及以前因此永远取不到原文）。
+- 角色序号 = `.role-wrapper` 在该 `.dialog-follow-question-wrapper` 内的下标，对应 `rule.text[index]`。
+
+Agent 现在的做法：
+
+```text
+answerControls() → 有 .button-record 且没有“可填的”输入框 → type: "dubbing"
+  （strongBlankFields 会跳过 readOnly 的 scoop，所以不会误判成填空题）
+每条 item 取 .role-wrapper（分数在它上面），index = 行序号
+answerDubbing() → dialogFollowReference(item) → rule.text[index]
+  → 日志“第 N 句按题目原文朗读：Well, you tell me!”
+  → 语音合成 → 模拟麦克风录音 → 读 .score-wrapper / .sentence-result-score-detail
+  → 低于 60 分补录
+```
+
+实机验证（Unit 4 Everyday English / Oral practice 2，2026-12-13 18:00）：
+
+```text
+18:00:55 第 2 句按题目原文朗读：Well, you tell me!
+18:00:55 第 4 句按题目原文朗读：Go on. In what way?
+18:01:10 第 2 句录制完成，准确度：81 流利度：90 完整度：75
+18:01:20 开始录制第 4 句：Go on. In what way?
+```
+
+同一个空位在修复前是 `准确度 7 / 流利度 38 / 完整度 0`（念的是页面上缺词的 `Well, !`）。
+
+回归：`scripts/e2e_ucampus_pages.py` 的 `oral-practice-dialog-follow`（fixture 用假的 `__reactFiber$` 挂 `rule.text`，断言送进 `/tts` 的是 `Well, you tell me!` 而不是 `Well, !`）；`tests/test_ucampus_module.py::test_page_agent_reads_dialog_follow_full_sentence` 锁住关键代码路径。
+
 ## 14. 控件晚挂载与“通解”边界
 
 U校园的部分 Practice 页面会先渲染题目外壳，再异步填充下拉选项。典型 DOM 是：

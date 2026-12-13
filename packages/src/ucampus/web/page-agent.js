@@ -1883,7 +1883,12 @@
           let text = dubbingItemText(item);
           if (!text) text = cleanDubbingText(item?.innerText);
           if (text.length > 1500) text = text.slice(0, 1500);
-          return { button, item, text, index };
+          // 口语对话补全（dialog-follow）：评分挂在 .role-wrapper 的 .score-wrapper 上，
+          // 而 .question-reply-content 只是它的子节点。条目取 role-wrapper，
+          // 否则 dubbingScore 永远读不到分数（现场表现就是“录制后未返回评分”）。
+          const roleWrapper = button.closest(".dialog-follow-question-wrapper .role-wrapper");
+          if (roleWrapper) item = roleWrapper;
+          return { button, item, roleWrapper, text, index };
         });
         if (items.every((item) => !item.text || /^第 \d+ 句$/.test(item.text))) {
           const passage = passageTextForReadAloud(doc);
@@ -4179,6 +4184,15 @@
         detailText.match(/\d+/);
       if (detailMatch) return Number(detailMatch[1]);
     }
+    // dialog-follow：最终分渲染在 role-wrapper 顶部的 .score-wrapper，
+    // 录音结束前是 visibility:hidden + 空文本。
+    const wrapper = (item.roleWrapper || root).querySelector?.(".score-wrapper");
+    if (wrapper) {
+      const hidden = /visibility\s*:\s*hidden/i.test(wrapper.getAttribute("style") || "");
+      const text = (wrapper.innerText || "").trim();
+      const match = !hidden && text.match(/\d+/);
+      if (match) return Number(match[0]);
+    }
     const candidates = [
       ...root.querySelectorAll(
         ".score_layout, .score, [class*='score']"
@@ -4301,32 +4315,54 @@
     }
     return clicked;
   }
-  function dialogFollowReference(item) {
-    // 口语对话补全（dialog-follow）：题目数据挂在 React fiber 的 props 上，
-    // rule.text 给出该角色的完整整句（已含要填的部分）。只念可见文字会缺词，
-    // 语音评分里的准确度/完整度就上不去。
+  // 口语对话补全（dialog-follow）的题目数据只挂在 React fiber 的 props 上：
+  // rule.text[角色序号] 是这一行的完整整句（含要填进空里的词）。
+  // 注意：这里不能用 props.type === "dialog-follow" 过滤——真实页面上这个组件
+  // 的 props 里根本没有 type 字段，过滤掉就永远取不到原文。
+  function dialogFollowRuleFor(element) {
+    if (!element) return null;
     try {
-      const root = item.root ||
-        item.item?.closest?.(".dialog-follow-question-wrapper") ||
-        item.button?.closest?.(".role-wrapper")?.closest?.(".dialog-follow-question-wrapper");
-      if (!root) return "";
-      const input = root.querySelector(".comp-abs-input input");
-      if (!input) return "";
-      const key = Object.keys(input).find((name) => name.startsWith("__reactFiber$"));
-      let fiber = key ? input[key] : null;
-      for (let depth = 0; fiber && depth < 24; depth += 1, fiber = fiber.return) {
+      const key = Object.keys(element).find((name) => name.startsWith("__reactFiber$"));
+      let fiber = key ? element[key] : null;
+      for (let depth = 0; fiber && depth < 40; depth += 1, fiber = fiber.return) {
         const props = fiber.memoizedProps;
-        if (!props || props.type !== "dialog-follow" || !props.rule) continue;
-        const lines = (props.rule.text || [])
-          .flat()
-          .map((line) => String(line || "").replace(/<[^>]+>/g, "").trim())
-          .filter(Boolean);
-        if (lines.length) return lines.sort((left, right) => right.length - left.length)[0];
+        if (!props || !props.rule) continue;
+        const raw = props.rule.text;
+        if (!Array.isArray(raw) || !raw.length) continue;
+        const lines = raw.map((line) =>
+          Array.isArray(line) ? line.join(" ") : String(line || "")
+        );
+        if (!lines.some((line) => line.trim())) continue;
+        return {
+          lines,
+          words: Array.isArray(props.rule.words) ? props.rule.words : [],
+        };
       }
     } catch (error) {
-      // Fall back to the visible text.
+      // Ignore: fall back to the visible text.
     }
-    return "";
+    return null;
+  }
+  function dialogFollowRole(item) {
+    const wrapper = item?.roleWrapper || item?.button?.closest?.(".role-wrapper") || null;
+    const dialog = wrapper?.closest?.(".dialog-follow-question-wrapper") || null;
+    if (!wrapper || !dialog) return null;
+    const roles = [...dialog.querySelectorAll(".role-wrapper")];
+    return { wrapper, dialog, index: roles.indexOf(wrapper) };
+  }
+  function stripMarkup(value) {
+    return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+  function dialogFollowReference(item) {
+    // 练习状态下 .fe-scoop 里的 input 是 readOnly，页面上根本不显示要填的词，
+    // 直接念可见文字会漏词：平台按 rule.text 打分时完整度会掉到 0。
+    const role = dialogFollowRole(item);
+    if (!role || role.index < 0) return "";
+    const rule = dialogFollowRuleFor(
+      role.wrapper.querySelector(".button-record") || role.wrapper
+    );
+    if (!rule) return "";
+    return stripMarkup(rule.lines[role.index]);
   }
   function splitSpeechChunks(text, limit = 280) {
     const sentences = String(text || "")

@@ -37,7 +37,7 @@ THORIUM = ROOT / "data" / "chromium" / "thorium.exe"
 
 STUB = r"""
 (() => {
-  const state = { logs: [], commands: [{ action: "start" }], requests: [], answerBodies: [] };
+  const state = { logs: [], commands: [{ action: "start" }], requests: [], answerBodies: [], tts: [] };
   window.__focTest = state;
   const ok = (value) => Promise.resolve(value);
   window.__freeocs = {
@@ -45,12 +45,15 @@ STUB = r"""
       state.requests.push(path);
       const body = (options && options.body) || {};
       if (path.endsWith("/poll")) {
+        // 默认 active:false（各用例只跑一轮就结束）；需要连续跑的用例（逐句录音）
+        // 用 ?active=1 打开，否则第一轮 poll 就会把自动流程按“已停止”打断。
+        const stayActive = /(^|[?&])active=1/.test(location.search);
         return ok({
           ok: true,
           settings: { auto_record_speaking: true, video_rate: "2" },
           command: state.commands.shift() || null,
-          active: false,
-          lease: null,
+          active: stayActive,
+          lease: stayActive ? { id: "fixture" } : null,
           status: "",
         });
       }
@@ -61,6 +64,11 @@ STUB = r"""
       if (path.endsWith("/transcribe-url")) {
         return ok({ text: "VIDEO TRANSCRIPT: GRANDAD BROKE HIS ARM, NOT HIS LEG." });
       }
+      if (path.endsWith("/tts")) {
+        // 逐句跟读：记下送进语音合成的原文，供“念的是不是完整整句”断言。
+        state.tts.push(String(body.text || ""));
+        return ok({ audio_base64: "@@WAV@@", mime: "audio/wav" });
+      }
       if (path.endsWith("/answer")) {
         state.answerBodies.push(body);
         return ok({ answer: window.__answerText || "B", question_type: "choice" });
@@ -70,6 +78,24 @@ STUB = r"""
   };
 })();
 """
+
+def _tiny_wav_base64() -> str:
+    """0.3 s of silence so the dubbing fixtures get a decodable TTS blob."""
+    import base64
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(8000)
+        handle.writeframes(b"\x00\x00" * 2400)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+STUB_JS = STUB.replace("@@WAV@@", _tiny_wav_base64())
+
 
 MINI_LECTURE = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Mini-lecture fixture</title>
@@ -567,8 +593,131 @@ SELF_EVAL = r"""<!doctype html>
 </body></html>"""
 
 
+DIALOG_FOLLOW = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Oral practice fixture</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+  .role-wrapper { display: flex; gap: 8px; margin: 10px 0; }
+  .score-wrapper { width: 34px; color: #16a34a; font-weight: 600; }
+  .button-record { cursor: pointer; display: inline-block; }
+  .button-record circle[stroke-dasharray] { transition: none; }
+</style></head>
+<body>
+<div class="question-wrap">
+  <div class="layout-container">
+    <div class="layout-direction-container">
+      <div class="abs-direction"><span class="title">Directions:</span>
+        <div class="component-htmlview content">
+          <p>Complete the short conversations using the sentences in the box, and then record the lines with missing words.</p>
+        </div>
+      </div>
+    </div>
+    <div class="layoutBody-container has-material has-reply">
+      <div class="layout-material-container">
+        <div class="question-common-abs-material"><div class="text-material-wrapper">
+          <div class="component-htmlview"><div autodiv="already"><table><tbody><tr><td>
+            <p>kind of</p><p>sound</p><p>you tell me</p><p>in that way</p><p>Go on</p>
+          </td></tr></tbody></table></div></div>
+        </div></div>
+      </div>
+      <div class="layout-reply-container"><div class="reply-wrap">
+        <div class="question-common-abs-reply">
+          <div class="dialog-follow-question-wrapper" id="dialog1">1.
+            <div class="role-wrapper">
+              <div class="score-wrapper" style="visibility: hidden;"></div>
+              <div class="question-reply-content">
+                <span class="role-name">A:</span>
+                <div class="component-htmlview"><p>Would you say you're an outgoing person?</p></div>
+                <div class="reply-buttons"><div class="sample-audio"></div></div>
+              </div>
+            </div>
+            <div class="role-wrapper" id="role-b">
+              <div class="score-wrapper" style="visibility: hidden;"></div>
+              <div class="question-reply-content">
+                <span class="role-name">B:</span>
+                <div class="component-htmlview">
+                  <p>Well, <span class="fe-scoop" data-scoop-index="0"><div class="comp-abs-input scoop-input"><div class="placeholder"></div><input readonly value=""></div></span>!</p>
+                </div>
+                <div class="reply-buttons"><div class="record-button-group"><div class="record-button-wrap">
+                  <div class="ucomp-recorder">
+                    <span class="record-icon button-record">
+                      <svg width="1em" height="1em" viewBox="0 0 1024 1024">
+                        <circle stroke="#EFEFEF" stroke-width="54" cx="520" cy="520" r="448"></circle>
+                        <circle stroke="currentColor" stroke-width="54" cx="520" cy="520" r="448"
+                          stroke-dasharray="2814" stroke-dashoffset="0"></circle>
+                      </svg>
+                    </span>
+                  </div>
+                </div></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+    </div>
+  </div>
+</div>
+<script>
+  // 真实页面把题目原文放在 React fiber 的 props.rule 上：练习状态下 .fe-scoop 里的
+  // input 是 readOnly，页面上看不到要填的词，只有 rule.text 才有完整整句。
+  const dialog = document.getElementById("dialog1");
+  const button = dialog.querySelector(".button-record");
+  button.__reactFiber$fixture = {
+    memoizedProps: {},
+    return: {
+      memoizedProps: {
+        rule: {
+          text: ["Would you say you're an outgoing person?", "Well, you tell me!"],
+          words: [["kind of"], ["you tell me"]],
+        },
+        contents: [{ text: "A" }, { text: "B" }],
+      },
+      return: null,
+    },
+  };
+  const role = button.closest(".role-wrapper");
+  const circle = button.querySelector("circle[stroke-dasharray]");
+  let timer = null;
+  function finish() {
+    circle.setAttribute("stroke-dashoffset", "2814");
+    const wrapper = role.querySelector(".score-wrapper");
+    wrapper.style.visibility = "visible";
+    wrapper.innerHTML = '<span class="score-color-2">88</span>';
+    let detail = role.querySelector(".sentence-result-score-detail");
+    if (!detail) {
+      detail = document.createElement("div");
+      detail.className = "sentence-result-score-detail";
+      detail.innerHTML =
+        '<span class="detail-correctness">准确度：88</span>' +
+        '<span class="detail-smooth">流利度：86</span>' +
+        '<span class="detail-completed">完整度：100</span>';
+      role.querySelector(".question-reply-content").appendChild(detail);
+    }
+    window.__recorded = (window.__recorded || 0) + 1;
+  }
+  button.addEventListener("click", () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+      finish();
+      return;
+    }
+    let offset = 2814;
+    timer = setInterval(() => {
+      offset = Math.max(0, offset - 90);
+      circle.setAttribute("stroke-dashoffset", String(offset));
+      if (!offset) {
+        clearInterval(timer);
+        timer = null;
+        finish();
+      }
+    }, 100);
+  });
+</script>
+</body></html>"""
+
+
 class FixtureHandler(BaseHTTPRequestHandler):
-    """Serve the fixture pages and the generated test video."""
 
     video_path: Path = Path("test.webm")
 
@@ -597,6 +746,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return self._send(PRONUNCIATION, "text/html; charset=utf-8")
         if path == "/activity-pager":
             return self._send(ACTIVITY_PAGER, "text/html; charset=utf-8")
+        if path == "/dialog-follow":
+            return self._send(DIALOG_FOLLOW, "text/html; charset=utf-8")
         if path == "/media/test.webm" and self.video_path.exists():
             data = self.video_path.read_bytes()
             self.send_response(200)
@@ -643,7 +794,7 @@ def start_server(video: Path) -> ThreadingHTTPServer:
 
 def open_fixture(page, url: str) -> None:
     page.goto(url, wait_until="load")
-    page.evaluate(STUB)
+    page.evaluate(STUB_JS)
     page.add_script_tag(path=str(AGENT))
     page.wait_for_selector("#freeocs-ucampus-panel", timeout=15000)
 
@@ -918,9 +1069,32 @@ def scenario_self_eval(page, base: str) -> tuple[bool, str]:
     return ok, f"rows={rows} scored={scored} log={scored_log} manual={manual}"
 
 
+def scenario_dialog_follow(page, base: str) -> tuple[bool, str]:
+    """口语对话补全：必须念 rule.text 的完整整句，而不是页面上露出的那半句。"""
+    open_fixture(page, f"{base}/dialog-follow?active=1")
+    deadline = time.time() + 75
+    logs: list[str] = []
+    while time.time() < deadline:
+        logs = page.evaluate("() => window.__focTest.logs.slice(-20)")
+        if any("句录制完成" in item or "录音异常" in item for item in logs):
+            break
+        time.sleep(1)
+    state = page.evaluate(
+        "() => ({tts: window.__focTest.tts, logs: window.__focTest.logs,"
+        " recorded: window.__recorded || 0})"
+    )
+    logs = state["logs"]
+    tts = state["tts"]
+    spoke_full = any("you tell me" in text for text in tts)
+    no_short = not any(text.strip() == "Well, !" for text in tts)
+    reference_logged = any("按题目原文朗读" in item for item in logs)
+    scored_log = any("句录制完成" in item for item in logs)
+    ok = bool(state["recorded"]) and spoke_full and no_short and reference_logged and scored_log
+    return ok, f"tts={tts[:2]!r} ref={reference_logged} scored={scored_log}"
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
-
     work = Path(tempfile.mkdtemp(prefix="ucampus-pages-"))
     video = work / "test.webm"
     if not build_video(video):
@@ -964,6 +1138,7 @@ def main() -> int:
                     ("activity-item-pager", scenario_activity_pager, {}),
                     ("self-evaluation-scored", scenario_self_eval, {}),
                     ("numeric-blank-answers", scenario_blank_numbers, {}),
+                    ("oral-practice-dialog-follow", scenario_dialog_follow, {}),
                 ):
                     context = browser.new_context(viewport={"width": 1280, "height": 800})
                     page = context.new_page()
