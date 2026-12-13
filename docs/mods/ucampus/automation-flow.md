@@ -347,18 +347,22 @@ Practice 最后一题的底部按钮通常不再是“下一题”，而是“�
 
 ```text
 勾选“直接生成”
-  → 页面在每次 /api/answer 请求里带 direct: true
-  → 模块在 context 末尾追加“直接生成”指令：
-      可跳过缺失的视频/材料上下文；不要输出 error；不要要求补充材料
-  → 若模型仍返回 error，模块再用更强硬的系统提示重试一次
+  → POST /api/module/ucampus/set-option {key:"direct_answer"}（写进模块设置，跨标签页/刷新都保留）
+  → 页面在 /api/answer 请求里带 direct: true
+  → 模块把 prompt 末尾那条“材料不足就返回 error”整条替换成“材料不足也要作答”
+    （口语题额外要求自拟主题，写 80-100 词）
+  → 若模型仍返回 error，再用更硬系统提示重试一次
   → 仍失败才抛错（保留页面）
 ```
 
-状态保存在 `localStorage` 的 `freeocs:ucampus:ucaDirectAnswer`，切换时写执行日志（`已开启直接生成（缺少上下文也作答）`）。关闭后恢复原有的“缺少上下文就停页”行为。
+关键点：
 
-> 注意：`direct` 的二次请求在**模块后端**实现（`module.py`），换新版后需要重启应用/重新加载模块才会生效；页面上的开关只负责把 `direct: true` 带进请求。
+- **以模块设置为准**：`_answer()` 里 `direct = payload.direct or settings.direct_answer`，页面版本旧、或某个调用点漏传 `direct` 时也照样生效。
+- **prompt 级替换，而不是追加**：只在 context 末尾追加一句“可以直接作答”，前面的 `绝对不要猜测；请返回 {"error":…}` 仍然生效，模型会照最后进它眼的强规则返回 error——这正是 v0.13.21 及以前“勾了直接生成也不管用”的原因。
+- **面板开关真的能存**：`modulePath()` 之前只映射 `/api/answer`、`/api/automation/*`，`/set-option`、`/storage-save`、`/storage-load` 这类裸路径原样发出，被扩展以“只允许访问模块接口”拒掉，`.catch(() => {})` 又吞掉了错误。结果是复选框只是画了个勾，设置没写进去，而下一轮 poll 推回的旧设置又把内存里的 `directAnswerEnabled` 改回 false。现在裸路径统一补 `/api/module/ucampus` 前缀，保存失败会在执行日志里报错并回滚勾选。
+- 设置每次 poll 都会回推，`applyAgentSettings()` 会同步面板复选框，不会再出现“看起来勾着、实际没开”。
 
-回归：`tests/test_ucampus_module.py` 覆盖“direct 时 refusal 会重试并成功”“未开启 direct 时 refusal 直接报错”；页面级 E2E `direct-toggle-answer-flag` 校验勾选后 answer 请求体带 `direct: true`。
+回归：`tests/test_ucampus_module.py` 覆盖“direct 时 refusal 会重试并成功”“未开启 direct 时 refusal 直接报错”“设置里开了 direct_answer、payload 不带 direct 也一样重试”；`tests/test_ucampus_prompts.py` 校验 direct 时 prompt 不含“绝对不要猜测”且含“不要返回 error”。
 
 ## 14. 控件晚挂载与“通解”边界
 

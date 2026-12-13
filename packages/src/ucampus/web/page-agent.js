@@ -202,6 +202,17 @@
     if ("stop_on_unknown" in settings) {
       moduleSettings.stopOnUnknown = settings.stop_on_unknown === true;
     }
+    syncPanelToggles();
+  }
+  // 面板复选框必须跟着模块设置走：设置从别处改了（设置页/另一个标签页）
+  // 也要在面板上看到，不能只靠首次渲染时的快照。
+  function syncPanelToggles() {
+    const host = document.getElementById("freeocs-ucampus-panel");
+    if (!host) return;
+    const auto = host.querySelector('[data-foc="auto-submit"]');
+    if (auto) auto.checked = autoSubmitEnabled;
+    const direct = host.querySelector('[data-foc="direct"]');
+    if (direct) direct.checked = directAnswerEnabled;
   }
   function loadRunState() {
     const saved = store.get("runState", {});
@@ -267,6 +278,9 @@
     if (path.startsWith("/api/automation/")) {
       return `/api/module/ucampus/${path.slice("/api/automation/".length)}`;
     }
+    // 面板开关和状态读写用的是模块方法名（/set-option、/storage-save…）。
+    // 扩展只放行 /api/module/ 前缀，裸路径会被静默拒绝，导致“勾了不生效”。
+    if (!path.startsWith("/api/")) return `/api/module/ucampus${path}`;
     return path;
   }
   function base64ToBlob(base64, mime) {
@@ -7565,9 +7579,13 @@
       if (autoSubmit) {
         autoSubmit.checked = autoSubmitEnabled;
         autoSubmit.addEventListener("change", () => {
-          autoSubmitEnabled = Boolean(autoSubmit.checked);
-          request("/set-option", { key: "auto_submit", value: autoSubmitEnabled }, 1)
-            .catch(() => {});
+          const enabled = Boolean(autoSubmit.checked);
+          autoSubmitEnabled = enabled;
+          void request("/set-option", { key: "auto_submit", value: enabled }, 1).catch((error) => {
+            autoSubmitEnabled = !enabled;
+            syncPanelToggles();
+            updateRunLog(`自动提交开关没有保存：${error.message || error}`, "error");
+          });
           updateRunLog(autoSubmitEnabled ? "已开启自动提交" : "已关闭自动提交", "warn");
           if (autoSubmitEnabled) {
             void (async () => {
@@ -7580,9 +7598,13 @@
       if (directToggle) {
         directToggle.checked = directAnswerEnabled;
         directToggle.addEventListener("change", () => {
-          directAnswerEnabled = Boolean(directToggle.checked);
-          request("/set-option", { key: "direct_answer", value: directAnswerEnabled }, 1)
-            .catch(() => {});
+          const enabled = Boolean(directToggle.checked);
+          directAnswerEnabled = enabled;
+          void request("/set-option", { key: "direct_answer", value: enabled }, 1).catch((error) => {
+            directAnswerEnabled = !enabled;
+            syncPanelToggles();
+            updateRunLog(`直接生成开关没有保存：${error.message || error}`, "error");
+          });
           updateRunLog(
             directAnswerEnabled
               ? "已开启直接生成（缺少上下文也作答）"

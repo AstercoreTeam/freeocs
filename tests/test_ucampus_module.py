@@ -96,6 +96,18 @@ def ucampus_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         manager.close()
 
 
+def test_page_agent_bare_module_paths_are_prefixed() -> None:
+    """面板开关/状态读写走裸路径，扩展只放行 /api/module/，必须自行补前缀。"""
+    code = AGENT.read_text(encoding="utf-8")
+    start = code.index("function modulePath(")
+    end = code.index("function base64ToBlob(", start)
+    section = code[start:end]
+    assert 'if (!path.startsWith("/api/")) return `/api/module/ucampus${path}`;' in section
+    # 保存失败要能看见，不能 catch 后静默。
+    assert "开关没有保存" in code
+    assert "function syncPanelToggles(" in code
+
+
 def test_ucampus_loads_and_starts(ucampus_host) -> None:
     host, _registry, _manager = ucampus_host
     assert host.get("ucampus") is not None
@@ -273,6 +285,37 @@ def test_ucampus_answer_direct_mode_retries_refusal(ucampus_host) -> None:
     assert result["answer"] == "直接给出的答案"
     assert len(llm.prompts) == 2
     assert "不要返回 error" in llm.prompts[1]
+
+
+def test_ucampus_answer_direct_from_settings(ucampus_host) -> None:
+    """面板开关写的是设置；即使请求没带 direct，模块也要按设置走直接生成。"""
+    host, registry, _manager = ucampus_host
+    host.start("ucampus")
+    host.handle_agent_request(
+        "ucampus", "set-option", {"key": "direct_answer", "value": True}
+    )
+    llm = FakeSequenceLLM(
+        [
+            '{"error":"题目仅要求练习并录制口语，未提供演讲主题"}',
+            '{"answer":"Good morning everyone. Today I want to talk about ..."}',
+        ]
+    )
+    registry.register_provider("seq_llm", "llm.chat", llm, title="seq")
+    registry.set_binding("llm.chat", "seq_llm")
+
+    result = host.handle_agent_request(
+        "ucampus",
+        "answer",
+        {
+            "question": "Practice giving the talk. Record your talk and upload the recording.",
+            "question_type": "oral",
+        },
+    )
+
+    assert result["answer"].startswith("Good morning")
+    # 第一次请求的 prompt 里就不该再出现“绝对不要猜测”。
+    assert "绝对不要猜测" not in llm.prompts[0]
+    assert "不要返回 error" in llm.prompts[0]
 
 
 def test_ucampus_answer_without_direct_raises_on_refusal(ucampus_host) -> None:

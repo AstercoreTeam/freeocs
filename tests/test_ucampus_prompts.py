@@ -223,4 +223,31 @@ def test_drag_prompt_and_parse() -> None:
         {"question": "Arrange the sentences in order.", "question_type": "drag"}
     )
     assert "拖动/排序题" in prompt
+
+
+def test_direct_mode_replaces_refusal_instruction() -> None:
+    """直接生成必须把“材料不足就返回 error”整条换掉，只追加一句提示没用。"""
+    plain = build_prompt(
+        {"question": "Discuss the video.", "question_type": "discussion"}
+    )
+    assert "绝对不要猜测" in plain
+    assert '{"error"' in plain
+
+    direct = build_prompt(
+        {"question": "Discuss the video.", "question_type": "discussion", "direct": True}
+    )
+    assert "绝对不要猜测" not in direct
+    assert "不要返回 error" in direct
+    assert "直接生成" in direct
+
+    oral = build_prompt(
+        {
+            "question": "Practice giving the talk. Record your talk and upload the recording.",
+            "question_type": "oral",
+            "direct": True,
+        }
+    )
+    assert "绝对不要猜测" not in oral
+    assert "自拟一个与单元主题相关的题目" in oral
+    assert "80-100 词" in oral
     assert parse_answer("C A D F B E", "drag")[0] == "C A D F B E"

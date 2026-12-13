@@ -179,11 +179,29 @@ def build_prompt(payload: dict[str, Any]) -> str:
             "适合朗读的英文作答。仅返回 JSON 对象，格式为 "
             '{"answer":"..."}，不要返回 explanation、解析或其它字段。'
         )
+    direct = bool(payload.get("direct"))
     if question_type in {"choice", "multi-choice", "dropdown", "discussion", "oral", "essay", "essays", "batch", "drag", "banked", "paragraph", "matching-letters", "vocabulary", "link-match"}:
-        parts.append(
-            '如果题目或材料不足以确定答案，绝对不要猜测；请返回 '
-            '{"error":"缺少上下文的具体原因"}，不要编造答案。'
-        )
+        if direct:
+            # 直接生成：把“材料不足就返回 error”的硬性规则整条换成“材料不足也要作答”。
+            # 之前只在上下文里追加一句提示，prompt 末尾这句“绝对不要猜测”仍然生效，
+            # 模型照样返回 error，面板上勾了直接生成也没用。
+            parts.append(
+                "用户已开启“直接生成”，授权你在缺少视频/材料上下文时自行作答："
+                "即使题目或材料不足以确定答案，也绝对不要返回 error，"
+                "不要以“缺少上下文/无法确定/需要补充材料”为由拒绝。"
+                "请结合题目文字、单元主题和常识给出最可能的答案，"
+                "并严格按上面要求的格式输出。"
+            )
+            if question_type == "oral":
+                parts.append(
+                    "口语题没有给出具体主题或材料时，自拟一个与单元主题相关的题目，"
+                    "写成 80-100 词、自然且适合朗读的英文，直接放进 answer。"
+                )
+        else:
+            parts.append(
+                '如果题目或材料不足以确定答案，绝对不要猜测；请返回 '
+                '{"error":"缺少上下文的具体原因"}，不要编造答案。'
+            )
     return "\n\n".join(parts)
 
 

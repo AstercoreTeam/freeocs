@@ -583,15 +583,12 @@ class UcampusModule(Module):
         question_type = str(payload.get("question_type", "choice") or "choice")
         blank_count = int(payload.get("blank_count", 0) or 0)
         context = str(payload.get("context", "") or "")
-        # "直接生成"：面板上勾选后，允许模型跳过缺失的视频/材料上下文直接作答，
-        # 而不是返回 {"error": "..."} 让整页停下。
-        direct = bool(payload.get("direct"))
-        if direct:
-            context = (
-                f"{context}\n\n[直接生成] 用户已确认可以跳过缺失的视频/材料上下文。"
-                "请基于题目文字和常识直接给出最可能的答案；"
-                "不要输出 error，不要以“缺少上下文/无法确定”为由拒绝，也不要要求补充材料。"
-            ).strip()
+        # "直接生成"：面板开关（settings.direct_answer）或页面显式传 direct 时，
+        # 允许模型跳过缺失的视频/材料上下文直接作答，而不是返回 error 让整页停下。
+        # 以设置为准：页面版本旧、或某个调用点忘了带 direct 时也不会又卡住。
+        direct = bool(payload.get("direct")) or bool(
+            self.ctx.settings.get("direct_answer", False)
+        )
         prompt = build_prompt(
             {
                 "question": question,
@@ -599,6 +596,7 @@ class UcampusModule(Module):
                 "question_type": question_type,
                 "blank_count": blank_count,
                 "context": context,
+                "direct": direct,
             }
         )
         llm = self.ctx.require("llm.chat")
@@ -667,6 +665,7 @@ class UcampusModule(Module):
                     "question_type": question_type,
                     "blank_count": blank_count,
                     "context": f"{context}\n\n{strict_note}".strip(),
+                    "direct": direct,
                 }
             )
             answer, explanation, raw = ask(retry_prompt, force=direct)
