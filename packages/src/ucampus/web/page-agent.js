@@ -2505,16 +2505,35 @@
     updateRunLog("检测到无题视频，等待视频播放完成", "info");
     setStatus("正在播放课程视频；播放完成后继续下一步…");
     // 平台只按“看完”计进度，没必要等整段：把进度条拉到末尾几秒再播完。
-    if (skipToEnd && Number.isFinite(video.duration) && video.duration > 8) {
-      try {
-        const target = Math.max(0, video.duration - 3);
-        video.currentTime = target;
-        updateRunLog(
-          `视频进度直接拉到 ${Math.round(target)}/${Math.round(video.duration)} 秒`,
-          "info"
-        );
-      } catch (error) {
-        updateRunLog(`视频进度条无法拖动：${error.message}`, "warn");
+    if (skipToEnd) {
+      // 视频刚挂载时 duration 还是 NaN，直接判断会跳过拖拽，结果又整段播一遍。
+      if (!(Number.isFinite(video.duration) && video.duration > 0)) {
+        await new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          try {
+            video.addEventListener("loadedmetadata", finish, { once: true });
+          } catch (_) {
+            // ignore
+          }
+          window.setTimeout(finish, 8000);
+        });
+      }
+      if (Number.isFinite(video.duration) && video.duration > 8) {
+        try {
+          const target = Math.max(0, video.duration - 3);
+          video.currentTime = target;
+          updateRunLog(
+            `视频进度直接拉到 ${Math.round(target)}/${Math.round(video.duration)} 秒`,
+            "info"
+          );
+        } catch (error) {
+          updateRunLog(`视频进度条无法拖动：${error.message}`, "warn");
+        }
       }
     }
     if (moduleSettings.videoRate > 1) {
@@ -2547,11 +2566,31 @@
       let lastTime = video.currentTime;
       let stalledSince = Date.now();
       let nudges = 0;
+      let soughtEnd = !skipToEnd;
       const timer = setInterval(() => {
         if (!automationRunning) {
           clearInterval(timer);
           resolve(false);
           return;
+        }
+        // 有的播放器要等真正开始播才拿得到 duration，开播后再补一次拖拽。
+        if (!soughtEnd && Number.isFinite(video.duration) && video.duration > 8) {
+          soughtEnd = true;
+          const target = Math.max(0, video.duration - 3);
+          if (video.currentTime < target - 2) {
+            try {
+              video.currentTime = target;
+              updateRunLog(
+                `视频进度直接拉到 ${Math.round(target)}/${Math.round(video.duration)} 秒`,
+                "info"
+              );
+              lastTime = target;
+              stalledSince = Date.now();
+              return;
+            } catch (error) {
+              updateRunLog(`视频进度条无法拖动：${error.message}`, "warn");
+            }
+          }
         }
         if (video.error) {
           clearInterval(timer);
