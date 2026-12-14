@@ -2490,7 +2490,7 @@
       throw new Error("上传框没有接收到音频文件。");
     }
   }
-  async function playVideoToEnd(video) {
+  async function playVideoToEnd(video, { skipToEnd = true } = {}) {
     const sourceKey = `${location.hash || location.href}|${video.currentSrc || video.src}`;
     const playedAt = playedVideos.get(sourceKey) || 0;
     if (playedAt && Date.now() - playedAt < PLAYED_VIDEO_TTL) {
@@ -2504,6 +2504,19 @@
     }
     updateRunLog("检测到无题视频，等待视频播放完成", "info");
     setStatus("正在播放课程视频；播放完成后继续下一步…");
+    // 平台只按“看完”计进度，没必要等整段：把进度条拉到末尾几秒再播完。
+    if (skipToEnd && Number.isFinite(video.duration) && video.duration > 8) {
+      try {
+        const target = Math.max(0, video.duration - 3);
+        video.currentTime = target;
+        updateRunLog(
+          `视频进度直接拉到 ${Math.round(target)}/${Math.round(video.duration)} 秒`,
+          "info"
+        );
+      } catch (error) {
+        updateRunLog(`视频进度条无法拖动：${error.message}`, "warn");
+      }
+    }
     if (moduleSettings.videoRate > 1) {
       try {
         video.playbackRate = moduleSettings.videoRate;
@@ -6418,6 +6431,20 @@
     }
 
     let videoTranscript = "";
+    // 视频+题目页：U校园 的填空/选择常常要等视频“看完”才可写，先拉进度条播完再作答，
+    // 否则填进去的内容不会被平台记录（目录里一直是“未开始”）。
+    if (videoWithQuestions && detectedVideo.video && automationRunning) {
+      setStatus("正在播放本页视频…");
+      try {
+        if (await playVideoToEnd(detectedVideo.video)) {
+          updateRunLog("视频+题目页：本页视频已播放完成（先看后答）");
+        } else {
+          updateRunLog("视频+题目页：视频未播放完成，继续作答", "warn");
+        }
+      } catch (error) {
+        updateRunLog(`视频+题目页视频播放失败：${error.message}`, "warn");
+      }
+    }
     if (videoWithQuestions && videoNeedsTranscript) {      const videoKey = detectedVideo.video.currentSrc ||
         detectedVideo.video.src || location.href;
       videoTranscript = VIDEO_TRANSCRIPT_CACHE.get(videoKey) || "";
@@ -6813,6 +6840,20 @@
       : controls.type === "vocabulary" ? "词汇题"
       : controls.type === "matching" ? "匹配题" : "选择题";
     updateRunLog(`${questionType}已完成`, "success", true);
+    // 视频+题目页：U校园 按“观看进度”判定这一小节是否完成。只作答不播视频，
+    // 页面永远停在“未开始/进行中”（侧栏半个圆点），目录里也会一直重复打开它。
+    if (videoWithQuestions && detectedVideo.video && automationRunning) {
+      setStatus("正在播放本页视频…");
+      try {
+        if (await playVideoToEnd(detectedVideo.video)) {
+          updateRunLog("视频+题目页：本页视频已播放完成");
+        } else {
+          updateRunLog("视频+题目页：视频未播放完成", "warn");
+        }
+      } catch (error) {
+        updateRunLog(`视频+题目页视频播放失败：${error.message}`, "warn");
+      }
+    }
     const remaining = answerControls();
     const allDone = remaining.type === "unsupported" &&
       /已全部作答/.test(remaining.reason || "");
