@@ -1318,6 +1318,17 @@
   function mediaSources() {
     const result = [];
     for (const element of document.querySelectorAll("video, audio")) {
+      // 页尾的“回放我录的答案”容器（data-xcontainerreplayvideo / vvideo）里
+      // 也有 <video>，但它不是题目素材，地址还常常 404；把它当成视频去转写
+      // 只会白白等一遍并报“转写失败”。
+      if (
+        element.hasAttribute("data-xcontainerreplayvideo") ||
+        element.hasAttribute("data-xcontainerreplayaudio") ||
+        element.getAttribute("data-controltype") === "vvideo" ||
+        element.closest("[data-xcontainer='video'], [data-xcontainer='audio'], .my_record_video_photo")
+      ) {
+        continue;
+      }
       const source =
         element.currentSrc ||
         element.src ||
