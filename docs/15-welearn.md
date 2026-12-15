@@ -43,6 +43,18 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 `ctx.web` 都是 `None`，`_choose_target_tab()` 一直返回空、`navigate` 也报“浏览器未连接”，
 现在补上了。
 
+## 2.9 面板开关（自动提交 / 直接生成）
+
+WE Learn 悬浮窗加了两个和 U校园 一样的勾选框，改完立即写入模块设置：
+
+| 开关 | 作用 | 设置键 |
+| --- | --- | --- |
+| 自动提交 | 答完自动点提交（含确认框）；关闭时只回填、不点提交 | `auto_submit` |
+| 直接生成 | 填空答案数量对不上/有空值时也照写（可能错位）；默认关闭 | `fill_direct` |
+
+页面通过模块方法 `set-option` 写设置，`poll` 返回的 `settings` 会同步回勾选状态；
+`run()` 以面板开关为准，避免面板勾上了却还在用旧快照。
+
 ## 3. 页面识别
 
 `web/page-agent.js :: detectPage()`：
