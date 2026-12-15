@@ -1,6 +1,6 @@
 # 15 · WE Learn 模块
 
-> 状态：v0.3.7（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交、录音作业只交一次）
+> 状态：v0.3.8（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交、录音作业只交一次；新增备选卡选词、无题干选择题、跳过已完成页面继续推进、双 frame 去重）
 >
 > 模块包：[`packages/src/welearn`](../packages/src/welearn)（`id: welearn`）
 
@@ -36,6 +36,12 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 
 课件本身在 `centercourseware.sflep.com` 的 iframe 里，所以页面 Agent 会在子帧单独注入。
 模块按 `client_id` 和 `has_content` 分配租约：有题目的内容帧优先于外层门户页。
+
+模块侧新增 `navigate` 接口（`web.navigate`）：课件 iframe 跨源，点不到外层
+`StudyCourse.aspx` 的导航，回目录和绑定目标标签页都交给模块来导航整个标签页。
+`freeocs/app.py` 之前构造 `PackageManager` 时没传 `web=self.web`，导致所有模块的
+`ctx.web` 都是 `None`，`_choose_target_tab()` 一直返回空、`navigate` 也报“浏览器未连接”，
+现在补上了。
 
 ## 3. 页面识别
 
@@ -82,10 +88,27 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 | 控件 | 结构 | 回填 |
 | --- | --- | --- |
 | 选择题/判断题 | `div[data-controltype="choice"|"multichoice"]`，`[data-itemtype="stem"]` + `[data-itemtype="options"] > li` | `jQuery(li).trigger('click')`，每题重新查询，避免重渲染后句柄失效 |
+| 选择题（无题干） | 同上但带 `class="withoutstem"`，没有 `[data-itemtype="stem"]`，题干在选项前面的兄弟节点里（新闻原文 + 编号问题） | 题干取 `[data-itemtype="sn"]` + 该元素之前的兄弟文本（`precedingTextOf()`），其它同正常选择题 |
 | 填空题 | `.normal_filling` 内的 `input[type="text"]` | 按容器取带 `【n】` 标记的文本（隐藏输入不计号），请求 `fill`，逐空写入并触发事件；答案数量与空数不一致、或出现空值时整组跳过，避免错位；有词库时优先映射回词库原词 |
+| 备选卡选词 | `[data-choosebox]` 里的 `[data-controltype=filling]`：`input[readonly][data-solution]` + `[data-itemtype="myresult"]` | 点 `myresult` 弹出 `#<choosebox>` 备选卡，再点文字匹配的 `.ChooseSheet_cell li`；直接写 `input.value` 不算作答，见 §11.3 |
 | 问答/翻译/写作 | `.subjective` 内的 `textarea` | 同一容器合并成一次 `fill` 请求，按答案数组依次写入 |
 
 没有可填写控件的页面（单词表、阅读页、无题视频）会自动点“下节”跳过；有题目但模型没有给出答案、或处理出错时，也会跳到下一节，不再停在当前页。
+
+“下节”走到最后一节、或整轮流程遇到已完成的页面时，会点课件底栏的“返回”（`gobackcmd`，
+隐藏时也会用 `jQuery.trigger` 点一次）回到课程目录，由目录页接着进入下一个未完成任务；
+没有“返回”时直接跳到 `course_Info.aspx?cid=…`。`cid` 从 `location.href` 或
+`document.referrer`（外层 `StudyCourse.aspx` 的地址）里取——课件页自己的 URL 只有
+`m-1-1-xx`，取不到 `cid` 时会拼出不带 `cid` 的 `course_info.aspx`，那个页面是坏的。
+这样点一次“开始”可以从头一路做完，不用每次手动回目录。
+
+`advanceNext()` 点完“下节”会等 `location.href|pageKey()` 真的变化；4 秒没变化就如实
+返回 `false`，调用方转去回目录——否则课件已经把“下节”隐藏了（例如刚交过的卷子），
+旧代码照样返回“成功”，整轮流程停在原地。
+
+`.testresult` 的判断只认真的出了结果页（`#___examQuestionCount` 大于 0，或文本里有
+`n/m` 形式的正确率）。AI 课件里“操练”等页面也带一个 0/0 的空 `.testresult`，按旧逻辑
+会被当成结果页整页跳过。
 
 悬浮窗可拖动标题栏移动，位置由后端 `package-data/welearn/agent-state.json` 保存（`panelPosition`）；双击标题栏复位。
 
@@ -253,6 +276,35 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 
 真实连线页面尚未在本课程中出现；实现基于 U校园 已验证的同类 SVG 交互。
 
+### 11.3 备选卡选词（ChooseBox / `data-choosebox`）
+
+`Self Test 1` 的 `Information Matching` 属于这一类：输入框是只读的，真正的作答要
+“点开备选卡 → 点一个选项”，由课件的 `choosebox.js` 把值写进控件。
+
+```html
+<div class="ChooseBox block_content p" data-choosebox="choosebox1">
+  <div data-controltype="filling" data-id="u1_33_a_15">
+    <input type="text" data-itemtype="input" data-solution="Para.5" readonly data-alwaysreadonly>
+    <div data-itemtype="myresult"><span class="click_here_style">click here</span></div>
+  </div>
+</div>
+...
+<div class="AnswerSheet" id="choosebox1">
+  <div class="AnswerSheet_BtnBox"><span class="currentIndex">1</span>/6</div>
+  <ul class="ChooseSheet_cell"><li><span>Para.1</span></li>…<li><span>Para.7</span></li></ul>
+</div>
+```
+
+- `choosebox.js` 只给 `[data-itemtype=myresult]` 绑了 `click` 处理器（`fn_showChooseBox`）；
+  点 `input`、点整行、点 `span.click_here_style` 都不会弹出备选卡——那几个节点上没有监听器；
+- 弹出后 `.currentIndex` 是这一题的 `data-index`，点 `.ChooseSheet_cell li` 才会写入，
+  并且会做“同名选项被其它空占用就清空”的去重；
+- 所以 `answerChooseBoxes()` 的步骤是：点 `myresult` → 等备选卡可见且 `currentIndex`
+  对上 → 按 `data-solution` 找 `li` → 点击 → 回读 `input.value` 确认真的写进去了；
+- 直接 `input.value = x` 会看着“填上了”，但课件不认，提交时照样算未完成（之前
+  `m-1-1-33` 就是卡在“还有 6 题未完成”）。
+- 这类控件也不再交给普通填空题流程处理，否则会被当成“填空没答案”跳过一次。
+
 ## 12. 安全约定
 
 - 不点击提交、交卷、发布、评分提交、结束等按钮。
@@ -305,6 +357,43 @@ Speaking 这种录音题还是会一次次交新作品（真机上攒到 20 个�
 
 视频/照片标签页的作品列表还没有做同样的判断（Agent 目前只会产生录音作品）。
 
+### 12.3 跳过已完成的页面后继续走
+
+“本页本次已经处理过”以前是**直接 return**，于是“下节”链路一旦走到本次已完成的页面
+（例如刚交过的 `m-1-1-33`），整轮流程就停在那里，面板显示“跳过”，不会再动。现在改成：
+
+- 先尝试点“下节”继续往前；
+- 没有“下节”就回课程目录（`gobackcmd` / `course_Info.aspx?cid=…`），由目录页挑下一个
+  未完成任务；
+- 连续跳过 8 个页面后暂停，避免在已完成页面之间空转。
+
+纯内容页（单词表、阅读页、无题视频）和“已有作品、视为已提交”的页面也会记进
+“已处理”，否则从目录返回来会再进同一页，来回空转。
+
+### 12.4 同一页的两个 Agent 实例
+
+真机上同一个标签页里常常有两个页面 Agent 同时在线（外层播放器 + 课件 iframe，或者课件
+自己再嵌一层）。两边都能拿到模块租约、也都会把整页填一遍：模型被调用两次，提交可能被
+点两次。现在加了一道跨 frame 的短锁：
+
+- `run()` 开工前用 `claimPages`（存在模块状态文件里，跨源 frame 也能读到）登记
+  `页面 key → client_id`；发现别的 `client_id` 在 90 秒内已经登记过，就安静退出；
+- 登记后再等 700ms 重读一次状态，只有最后一个写入者继续，另一边退出；
+- 退出的那一边进入 60 秒“静默期”，这期间不再轮询——否则它会把租约从正在干活的那个
+  frame 抢走，那边请求答案时被判“当前页面没有 WE Learn 自动化控制权”，一页就白填了。
+
+模块侧也放宽了一条：`storage-save` 不再要求请求方必须是当前租约持有者，只校验标签页
+归属。页面状态（已处理过哪些页面、悬浮窗位置）是两个 frame 共享的，保存稍晚到达不该
+被丢弃——之前日志里的“页面状态保存失败：当前页面没有 WE Learn 自动化控制权”就是这条。
+
+状态文件是整份覆盖写的，两个 frame 各有一份内存副本，谁后保存谁就会把对方刚写的
+“已处理过”冲掉（下次刷新又重做一遍）。`store.save()` 因此改成：先 `storage-load`
+读回最新内容，把 `handledPages` / `claimPages` 按时间戳合并，再整份写回。
+
+`request("answer")` 前会先补一次 `poll` 心跳（`beatLease()`，3 秒内不重复）。模块只认
+10 秒内轮询过的客户端，而页面在转写音视频时容易被打断降频，等它去要答案时租约已经
+过期，直接回“当前页面没有 WE Learn 自动化控制权”，一页就白填了。
+
 ## 13. 已知限制
 
 | 现象 | 原因 | 处理 |
@@ -318,6 +407,10 @@ Speaking 这种录音题还是会一次次交新作品（真机上攒到 20 个�
 
 已验证的真实页面：AI 增强版 B1U1 的填空（8 空）、判断/选择（5 题）、问答（5 空）
 均可回填，课件会把这些作答存到 `localStorage` 作为草稿，但不会提交。
+`Self Test 1 (Unit-based)`（`m-1-1-33`）五个部分全部回填并自动提交，首次正确率 94%；
+其中 Vocabulary Quiz、Translation 走普通填空/主观题，Information Matching 走 §11.3
+的备选卡。`Self Test 2 (CET-oriented)`（`m-1-1-34`）的 News 选择题带
+`class="withoutstem"`，题干要从兄弟节点取（见 §5）。
 新版本课件如果改了 `et-*` 或 `data-controltype` 结构，需要同步更新选择器。
 
 ## 14. 来源

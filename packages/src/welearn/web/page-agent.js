@@ -51,6 +51,13 @@
   let allowGeneric = true;
   let aiPartGuard = false;
   let lastAdvanceHandled = false;
+  // 这一页确实没有任何可作答控件（纯内容页）。run() 据此决定要不要把这页记进
+  // “已处理”，否则从目录返回来时还会再进同一页，来回空转。
+  let lastPageContentOnly = false;
+  // 连续跳过“本次已处理过”的页面次数，防止在已完成页面之间空转。
+  let skipStreak = 0;
+  // 同一页已经有别的 frame 在填时，本实例先安静一会儿（见 run() 里的说明）。
+  let passiveUntil = 0;
   // 已点过提交 / 已确认提交的页面签名，避免一遍流程里重复提交。
   const submitAttempts = new Set();
 
@@ -125,9 +132,41 @@
       if (this.timer) clearTimeout(this.timer);
       this.timer = setTimeout(() => this.save(), 400);
     },
+    // 关键状态（已处理过、正在处理）要立刻落盘：紧接着页面就会“下节”跳走，
+    // 400ms 的防抖定时器还没触发文档就卸载了，写完等于没写。
+    commit() {
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = null;
+      return this.save();
+    },
     async save() {
       this.timer = null;
       try {
+        // 同一标签页里两个 frame 各自持有一份内存副本，谁后保存谁就把对方刚写的
+        // “已处理过”覆盖掉，导致下次刷新又重做一遍。保存前先读回最新状态，把
+        // handledPages / claimPages 这两张表按时间戳合并，再整体写回。
+        let remote = {};
+        try {
+          const latest = await request("storage-load", {}, 1);
+          remote = (latest && latest.data) || {};
+        } catch (_) {
+          remote = {};
+        }
+        const mergedHandled = { ...(remote.handledPages || {}) };
+        for (const [name, at] of Object.entries(this.data.handledPages || {})) {
+          mergedHandled[name] = Math.max(Number(mergedHandled[name] || 0), Number(at || 0));
+        }
+        const mergedClaims = { ...(remote.claimPages || {}) };
+        for (const [name, claim] of Object.entries(this.data.claimPages || {})) {
+          const current = mergedClaims[name];
+          if (!current || Number(claim && claim.ts ? claim.ts : 0) > Number(current.ts || 0)) {
+            mergedClaims[name] = claim;
+          }
+        }
+        const data = { ...remote, ...this.data };
+        if (Object.keys(mergedHandled).length) data.handledPages = mergedHandled;
+        if (Object.keys(mergedClaims).length) data.claimPages = mergedClaims;
+        this.data = data;
         await request("storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
         this.dirty = false;
       } catch (error) {
@@ -177,11 +216,96 @@
     const map = { ...handledPages(), [key]: Date.now() };
     // 只留最近 40 条，避免状态文件无限增长。
     const entries = Object.entries(map).sort((a, b) => Number(b[1]) - Number(a[1]));
-    store.set(HANDLED_KEY, Object.fromEntries(entries.slice(0, 40)));
+    store.data[HANDLED_KEY] = Object.fromEntries(entries.slice(0, 40));
+    void store.commit();
   }
 
   function clearHandled() {
-    if (Object.keys(handledPages()).length) store.set(HANDLED_KEY, {});
+    if (Object.keys(handledPages()).length) {
+      store.data[HANDLED_KEY] = {};
+      void store.commit();
+    }
+    clearClaims();
+  }
+
+  // 同一个标签页里常常有两个 Agent 实例（外层播放器 + 课件 iframe，或者课件自己
+  // 再嵌一层）。两边都能拿到租约、都会把整页填一遍：模型被调用两次，提交也可能
+  // 点两次。这里用一个“正在处理”的短锁把其中一边挡掉；锁存在模块状态里，跨源
+  // 的两个 frame 也能看到。
+  const CLAIM_KEY = "claimPages";
+  const CLAIM_TTL = 90 * 1000;
+
+  function claims() {
+    const raw = store.get(CLAIM_KEY, {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  }
+
+  function clearClaims() {
+    if (Object.keys(claims()).length) {
+      store.data[CLAIM_KEY] = {};
+      void store.commit();
+    }
+  }
+
+  async function releasePage(key) {
+    if (!key) return;
+    const map = { ...claims() };
+    if (map[key] && map[key].client === CLIENT_ID) {
+      // 留一个“已释放”的墓碑而不是直接删掉：保存时会跟别的 frame 的副本合并，
+      // 删掉的键会被对方那份旧副本原样带回来。
+      map[key] = { client: "", ts: Date.now(), released: true };
+      store.data[CLAIM_KEY] = map;
+      void store.commit();
+    }
+  }
+
+  async function claimPage(key) {
+    if (!key) return true;
+    try {
+      const response = await request("storage-load", {}, 1);
+      const data = (response && response.data) || {};
+      const map = data[CLAIM_KEY] && typeof data[CLAIM_KEY] === "object" ? data[CLAIM_KEY] : {};
+      const now = Date.now();
+      const holder = map[key];
+      if (
+        holder &&
+        !holder.released &&
+        holder.client &&
+        holder.client !== CLIENT_ID &&
+        now - Number(holder.ts || 0) < CLAIM_TTL
+      ) {
+        return false;
+      }
+      const fresh = { ...map, [key]: { client: CLIENT_ID, ts: now } };
+      for (const name of Object.keys(fresh)) {
+        if (now - Number(fresh[name] && fresh[name].ts ? fresh[name].ts : 0) > CLAIM_TTL * 4) {
+          delete fresh[name];
+        }
+      }
+      store.data[CLAIM_KEY] = fresh;
+      try {
+        await request("storage-save", { data: store.data, agent_id: CLIENT_ID }, 1);
+      } catch (_) {
+        // 拿不到租约时存不下来，不阻塞本页处理。
+      }
+      // 两个实例可能同时读到“没人占用”再各写一次；等一拍再读，最后一个写入者
+      // 才是真正拥有者，另一边主动退出，避免整页被填两遍。
+      await wait(700);
+      try {
+        const confirm = await request("storage-load", {}, 1);
+        const current =
+          (confirm && confirm.data && confirm.data[CLAIM_KEY]) || {};
+        const holderNow = current[key];
+        if (holderNow && holderNow.client && holderNow.client !== CLIENT_ID) {
+          return false;
+        }
+      } catch (_) {
+        // 读不到就按自己持有处理。
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
   }
 
   function scoHandled(sco) {
@@ -218,7 +342,37 @@
     return String((element && element.textContent) || "").replace(/\s+/g, " ").trim();
   }
 
+  // 模块只认 10 秒内轮询过的客户端。页面在转写音视频时常被浏览器降频，1.5 秒的
+  // 轮询会变成几十秒一次，等它去要答案时租约已经过期，直接回“当前页面没有
+  // WE Learn 自动化控制权”，这一页就白填了。所以每次要答案前先补一次心跳。
+  let leaseBeat = 0;
+  async function beatLease() {
+    const now = Date.now();
+    if (now - leaseBeat < 3000) return;
+    leaseBeat = now;
+    const page = detectPage();
+    try {
+      await __freeocs.request("/api/module/welearn/poll", {
+        method: "POST",
+        body: {
+          client_id: CLIENT_ID,
+          url: location.href,
+          title: document.title,
+          frame: isTop ? "top" : "child",
+          mode: page.kind,
+          has_content: ["catalog", "et", "ai", "exam", "generic"].includes(page.kind),
+          running,
+          status,
+          completed: metrics.filled,
+        },
+      });
+    } catch (_) {
+      // 心跳失败不阻塞作答，后面的请求会给出真正的错误。
+    }
+  }
+
   async function request(path, body, attempts = 3) {
+    if (path === "answer") await beatLease();
     let lastError = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (attempt) await wait(1200);
@@ -989,20 +1143,58 @@
     return output.replace(/[ \t]+/g, " ").replace(/\n{2,}/g, "\n").trim();
   }
 
+  // 有些选择题（Self Test 的 News 题）带 class="withoutstem"：没有
+  // [data-itemtype=stem]，题干放在选项前面的兄弟节点里（新闻原文 + 编号问题）。
+  // 之前这类题被整组丢掉，提交时平台就报“还有 N 题未完成”。
+  function precedingTextOf(element) {
+    const parts = [];
+    let node = element;
+    while (node && node !== document.body) {
+      let sibling = node.previousElementSibling;
+      while (sibling) {
+        parts.unshift(textOf(sibling));
+        sibling = sibling.previousElementSibling;
+      }
+      node = node.parentElement;
+      if (!node) break;
+      if (node.matches && node.matches(".block_content, .white_frame, .unit_test_cell, section")) {
+        break;
+      }
+    }
+    return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  function aiChoiceStem(element) {
+    const direct = textOf(element.querySelector('[data-itemtype="stem"]'));
+    if (direct) return direct;
+    const sn = textOf(element.querySelector('[data-itemtype="sn"]'));
+    const context = precedingTextOf(element);
+    const text = [sn, context].filter(Boolean).join(" ");
+    return text.slice(0, 3000);
+  }
+
   function aiChoiceQuestions() {
-    return [...document.querySelectorAll('div[data-controltype="choice"], div[data-controltype="multichoice"]')]
+    return [
+      ...document.querySelectorAll('div[data-controltype="choice"], div[data-controltype="multichoice"]'),
+    ]
       .filter((element) => visible(element) && !element.hasAttribute("data-submitted"))
       .map((element) => {
-        const stem = textOf(element.querySelector('[data-itemtype="stem"]'));
         const options = [...element.querySelectorAll('[data-itemtype="options"] > li')].filter(visible);
-        return { element, stem, options, choices: options.map(textOf) };
+        const choices = options.map((option) =>
+          // 选项文字自带 “A)” 前缀，去掉后再交给模型，避免出现 “A. A) xxx”。
+          textOf(option).replace(/^[A-Za-z][.)、]\s*/, "")
+        );
+        return { element, stem: aiChoiceStem(element), options, choices };
       })
       .filter((item) => item.stem && item.choices.length >= 2);
   }
 
   function aiBlankGroups() {
     const inputs = [...document.querySelectorAll('input[type="text"]')].filter(
-      (element) => visible(element) && !element.closest('div[data-controltype="choice"]')
+      (element) =>
+        visible(element) &&
+        !element.closest('div[data-controltype="choice"]') &&
+        !element.closest("[data-choosebox]")
     );
     const groups = new Map();
     for (const input of inputs) {
@@ -1026,6 +1218,95 @@
           group.text.length > 20 &&
           !group.container.querySelector("[data-submitted]")
       );
+  }
+
+  // ChooseBox / 选词备选卡：输入框只读，点 [data-itemtype=myresult] 弹出备选卡，
+  // 再点对应的 li 才会把值写进框架里（直接改 input.value 不算作答）。
+  function chooseBoxChooser(group) {
+    const id = String(group.getAttribute("data-choosebox") || "");
+    if (id) {
+      const sheet = document.getElementById(id);
+      if (sheet) return sheet;
+    }
+    return [...document.querySelectorAll(".AnswerSheet")].find(visible) || null;
+  }
+
+  function chooseBoxItems() {
+    const items = [];
+    for (const group of document.querySelectorAll("[data-choosebox]")) {
+      if (!visible(group)) continue;
+      for (const element of group.querySelectorAll("[data-controltype]")) {
+        if (!visible(element) || element.hasAttribute("data-submitted")) continue;
+        const field = element.querySelector("input[data-solution], textarea[data-solution]");
+        if (!field) continue;
+        const solution = String(field.getAttribute("data-solution") || "").trim();
+        if (!solution) continue;
+        const trigger = element.querySelector('[data-itemtype="myresult"]');
+        if (!trigger) continue;
+        items.push({
+          group,
+          element,
+          field,
+          solution,
+          trigger,
+          chooser: chooseBoxChooser(group),
+        });
+      }
+    }
+    return items;
+  }
+
+  function normalizeChoiceText(value) {
+    return String(value || "")
+      .replace(/^[A-Za-z][.)、]\s*/, "")
+      .replace(/^\d+[.)、]\s*/, "")
+      .trim();
+  }
+
+  async function answerChooseBoxes(settings) {
+    const delay = Math.max(150, Number(settings.fill_interval_ms) || 600);
+    let filled = 0;
+    for (const item of chooseBoxItems()) {
+      if (!running) break;
+      const wanted = item.solution.toLowerCase();
+      if (String(item.field.value || "").trim().toLowerCase() === wanted) continue;
+      const chooser = item.chooser;
+      if (!chooser) {
+        log(`备选卡未找到：${item.solution}`, "warn");
+        continue;
+      }
+      const index = String(item.field.getAttribute("data-index") || "");
+      const showing = () =>
+        visible(chooser) &&
+        (!index || textOf(chooser.querySelector(".currentIndex")) === index);
+      if (!showing()) {
+        clickChoice(item.trigger);
+        await waitFor(showing, 2500, 100);
+        await wait(120);
+      }
+      const options = [...chooser.querySelectorAll(".ChooseSheet_cell li")].filter(visible);
+      const target =
+        options.find(
+          (element) => normalizeChoiceText(textOf(element)).toLowerCase() === wanted
+        ) || options.find((element) => textOf(element).toLowerCase().includes(wanted));
+      if (!target) {
+        log(`备选卡里找不到答案：${item.solution}`, "warn");
+        continue;
+      }
+      clickChoice(target);
+      await waitFor(
+        () => String(item.field.value || "").trim().toLowerCase() === wanted,
+        2000,
+        100
+      );
+      if (String(item.field.value || "").trim().toLowerCase() === wanted) {
+        filled += 1;
+      } else {
+        log(`备选卡写入未生效：${item.solution}`, "warn");
+      }
+      await wait(delay);
+    }
+    return filled;
   }
 
   const TRANSCRIPT_CACHE = new Map();
@@ -1464,19 +1745,37 @@
     return 1;
   }
 
+  function partTabs() {
+    const direct = [...document.querySelectorAll("ul.unit_test_titbox > li")].filter(
+      (element) => /^Part\s+[IVX]+$/i.test(textOf(element)) && visible(element)
+    );
+    if (direct.length > 1) return direct;
+    return [...document.querySelectorAll("li")].filter(
+      (element) => /^Part\s+[IVX]+$/i.test(textOf(element)) && visible(element)
+    );
+  }
+
   async function fillAi(settings) {
     if (!aiPartGuard) {
-      const parts = [...document.querySelectorAll("li")].filter(
-        (element) => /^Part\s+[IVX]+$/i.test(textOf(element)) && visible(element)
-      );
+      const parts = partTabs();
       if (parts.length > 1) {
         aiPartGuard = true;
         let total = 0;
         try {
-          for (const part of parts) {
+          for (let index = 0; index < parts.length; index += 1) {
             if (!running) break;
-            clickChoice(part);
-            await wait(600);
+            // 课件的标签页可能在作答后重渲染，所以每一步都重新查找，不能
+            // 拿着循环开始时的旧节点去点（旧节点已经不在文档里，点了没反应）。
+            const tab = partTabs()[index];
+            if (!tab) break;
+            if (!tab.classList.contains("cur")) {
+              clickChoice(tab.querySelector("a") || tab);
+              await waitFor(() => {
+                const current = partTabs()[index];
+                return current && current.classList.contains("cur") ? current : null;
+              }, 4000);
+              await wait(350);
+            }
             total += await fillAi(settings);
           }
         } finally {
@@ -1490,9 +1789,15 @@
       }
     }
     const resultPanel = document.querySelector(".testresult");
-    if (resultPanel && visible(resultPanel) && textOf(resultPanel).length > 20) {
-      setStatus("当前页是结果页，不再改动答案。", "waiting");
-      return;
+    if (resultPanel && visible(resultPanel)) {
+      const resultText = textOf(resultPanel);
+      const total = Number(textOf(resultPanel.querySelector("#___examQuestionCount"))) || 0;
+      // 其他页面（如“操练”）里也常有一个 0/0 的空结果面板，不能一看到
+      // .testresult 就当成结果页，否则会跳过这一页剩下的题。
+      if (total > 0 || /[1-9]\d*\s*\/\s*[1-9]\d*/.test(resultText)) {
+        setStatus("当前页是结果页，不再改动答案。", "waiting");
+        return;
+      }
     }
     const submittedCount = existingSubmissions();
     if (submittedCount > 0) {
@@ -1506,8 +1811,14 @@
       if (!otherWork) {
         log(`本节已有 ${submittedCount} 个作品，视为已提交，不再重复录音`, "warn");
         setStatus(`本节已提交过（${submittedCount} 个作品），不再重复提交。`, "waiting");
+        // 这页确实没有新东西可做，记进“已处理”，避免目录反复送进来。
+        lastPageContentOnly = true;
+        markHandled(pageKey());
         if (settings.auto_advance !== false && (await advanceNext(settings))) {
           setStatus("本节已提交过，已进入下一节。", "waiting");
+        } else if (settings.auto_advance !== false) {
+          await backToCatalog(settings);
+          setStatus("本节已提交过，正在返回课程目录…", "waiting");
         }
         // 这页就是没有新东西可做，避免 run() 再报“无法填写”。
         lastAdvanceHandled = true;
@@ -1524,6 +1835,7 @@
           aiBlankGroups().length ||
           [...document.querySelectorAll("textarea")].some(visible) ||
           [...document.querySelectorAll(".matching_subject")].some(visible) ||
+          chooseBoxItems().length ||
           [...document.querySelectorAll('[data-xbindclick="record"], .record_voice')].some(
             visible
           ) ||
@@ -1537,6 +1849,9 @@
       // page instead of reporting "no question".
       await wait(1500);
       if (!hasFillableQuestions()) {
+        lastPageContentOnly = true;
+        // 先记“已处理”再点“下节”：点完页面就卸载了，返回 run() 之后再记已经来不及。
+        markHandled(pageKey());
         if (await advanceNext(settings)) {
           setStatus("当前页没有题目，已自动进入下一节。", "waiting");
           log("内容页，已自动进入下一节", "info");
@@ -1662,10 +1977,12 @@
       await wait(delay);
     }
 
+    filled += await answerChooseBoxes(settings);
     filled += await answerMatching();
 
     const areaGroups = new Map();
     for (const area of [...document.querySelectorAll("textarea")].filter(visible)) {
+      if (area.closest("[data-choosebox]")) continue;
       const container =
         area.closest(".subjective, .block_white, .white_frame, .exer_bg") || area.parentElement;
       if (!container) continue;
@@ -1968,8 +2285,13 @@
       return false;
     }
     log("进入下一节", "info");
+    const before = `${location.href}|${pageKey()}`;
     clickChoice(next);
-    await wait(1500);
+    const moved = await waitFor(
+      () => (`${location.href}|${pageKey()}` !== before ? true : null),
+      4000,
+      250
+    );
     const confirm = [...document.querySelectorAll("button, a, [role='button'], .layui-layer-btn a")]
       .filter((element) => visible(element))
       .find((element) => /^(确定|确认|是|好|OK|Yes)$/i.test(textOf(element)));
@@ -1977,6 +2299,62 @@
       clickChoice(confirm);
       await wait(1000);
     }
+    if (!moved) {
+      // 点了“下节”页面没动（课件已经交过、底栏被隐藏、或这一节就是最后一页）。
+      // 旧代码照样返回 true，整轮流程就停在原地；这里如实返回 false，让调用方
+      // 回课程目录换下一个任务。
+      log("点了“下节”，但页面没有变化", "warn");
+      return false;
+    }
+    return true;
+  }
+
+  // “下节”走到底以后不会自己回目录，整轮任务就停在那里。这里点课件底栏的
+  // “返回”（gobackcmd），让外层 StudyCourse 页回到课程目录，目录页再进入
+  // 下一个未完成任务，这样“开始一次”才能一路做完整门课。
+  // 课件地址里没有 cid（只有 m-1-1-xx），要从外层 StudyCourse 的 URL 取；
+  // 在 iframe 里读不到父页面的地址（跨源），但 document.referrer 就是父页面。
+  function courseId() {
+    for (const value of [location.href, document.referrer || ""]) {
+      const match = /[?&]cid=(\d+)/.exec(value);
+      if (match) return match[1];
+    }
+    return "";
+  }
+
+  async function backToCatalog(settings) {
+    if (settings && settings.auto_advance === false) return false;
+    const before = location.href;
+    // “返回”在底栏被隐藏时也要能点：它上面绑的是课件的返回逻辑，jQuery
+    // trigger 对隐藏元素同样会触发。
+    const back =
+      [...document.querySelectorAll(".gobackcmd")].find(visible) ||
+      document.querySelector(".gobackcmd") ||
+      [...document.querySelectorAll("div, a, span, button")].find(
+        (element) => visible(element) && /^(返回|回目录|课程目录|Back)$/i.test(textOf(element))
+      );
+    if (back) {
+      log("回到课程目录，继续下一个未完成任务", "info");
+      clickChoice(back);
+      const moved = await waitFor(() => (location.href !== before ? true : null), 2500, 250);
+      if (moved) return true;
+      log("点了“返回”但没有离开当前页", "warn");
+    }
+    const cid = courseId();
+    const target = cid
+      ? `https://welearn.sflep.com/student/course_Info.aspx?cid=${cid}`
+      : "";
+    // iframe 里改 location 只能把目录页塞进这个 iframe，外层 StudyCourse 还停在
+    // 旧地址；请模块用浏览器桥直接导航整个标签页。课件页自己不带 cid，读不到
+    // 外层地址时让模块从浏览器标签页 URL 里找。
+    log(cid ? "没有“返回”按钮，直接回到课程目录" : "读不到课程 cid，请模块按标签页地址回目录", "info");
+    try {
+      await request("navigate", cid ? { url: target } : { catalog: true }, 1);
+    } catch (error) {
+      log(`请求模块回目录失败：${error && error.message ? error.message : error}`, "warn");
+      return false;
+    }
+    await wait(1500);
     return true;
   }
 
@@ -1993,24 +2371,54 @@
       // 本次已经做过，再来一遍就会多交一份作业，直接跳过。
       lastSignature = current;
       halted = true;
-      setStatus(`本页本次已经处理过（${key}），跳过，避免重复提交。`, "waiting");
+      setStatus(`本页本次已经处理过（${key}），跳过并继续下一节。`, "waiting");
       log("本页本次已经处理过，跳过，避免重复提交", "warn");
+      // 以前这里直接 return，于是整轮流程停在“下节”链路上的某个已完成页面。
+      // 现在继续往前推：先点“下节”，没有“下节”就回目录换下一个任务。
+      skipStreak += 1;
+      if (skipStreak > 8) {
+        skipStreak = 0;
+        setStatus("连续跳过多个已完成页面，已停在当前页。", "waiting");
+        log("连续跳过多个已完成页面，暂停以免空转", "warn");
+        return;
+      }
+      running = true;
+      try {
+        if (!(await advanceNext(settings))) await backToCatalog(settings);
+      } catch (_) {
+        await backToCatalog(settings);
+      } finally {
+        running = false;
+      }
       return;
     }
+    skipStreak = 0;
     lastSignature = current;
     halted = false;
     running = true;
     lastAdvanceHandled = false;
+    lastPageContentOnly = false;
     const filledBefore = metrics.filled;
     log(`开始处理：${page.label}`, "info");
     try {
+      if (page.kind !== "catalog" && key && !(await claimPage(key))) {
+        // 另一个 frame 已经在填这一页，这里安静退出，避免重复调用模型/重复提交。
+        // 同时进入一小段“静默期”：继续轮询会把租约从正在干活的那个 frame 抢走，
+        // 那边再请求答案就会被判“没有控制权”，一页就白填了。
+        passiveUntil = Date.now() + 60 * 1000;
+        setStatus("这一页正在由另一个页面实例处理，跳过。", "waiting");
+        log("这一页正被另一个页面实例处理，跳过重复作答", "info");
+        return;
+      }
       if (page.kind === "catalog") await runCatalog(settings);
       else if (page.kind === "et") await runEt(settings);
       else if (page.kind === "ai") await fillAi(settings);
       else if (page.kind === "exam") await fillExam(settings);
       else if (page.kind === "generic") await fillGeneric(settings);
       const filled = metrics.filled - filledBefore;
-      if (filled > 0 && key) markHandled(key);
+      // 内容页 / 已有作品的页面这轮没东西可做，也记进“已处理”，否则从目录
+      // 返回来还会再进同一页来回空转。
+      if (key && (filled > 0 || lastPageContentOnly)) markHandled(key);
       if (stoppedByUser) return;
       if (submitAttempts.has(`${current}|clicked`) && !submitAttempts.has(`${current}|done`)) {
         // 已经点过提交但没确认成功：不要在这种情况下跳下一节，否则答案白填。
@@ -2022,8 +2430,9 @@
           setStatus("当前题无法填写，已跳到下一节。", "waiting");
           log("当前题无法填写，已跳到下一节", "warn");
         } else {
-          setStatus("当前题无法填写，且没有下一节。", "waiting");
-          log("当前题无法填写，且没有下一节", "warn");
+          setStatus("当前题无法填写，正在返回课程目录…", "waiting");
+          log("当前题无法填写，且没有下一节，回目录继续", "warn");
+          await backToCatalog(settings);
         }
         return;
       }
@@ -2032,7 +2441,17 @@
         setStatus("已自动提交，准备进入下一节…", "waiting");
         if (await advanceNext(settings)) {
           setStatus("已自动提交并进入下一节。", "waiting");
+        } else {
+          // 最后一节没有“下节”：回目录，让目录页接着进入下一个未完成任务。
+          setStatus("已自动提交，正在返回课程目录…", "waiting");
+          await backToCatalog(settings);
         }
+      } else if (filled > 0 && !submitControl()) {
+        // 有题目但页面已经没有提交按钮：这一页之前已经交过了（例如重新点“开始”
+        // 之后又走到它）。不能干停在这儿，继续往前推。
+        setStatus("本页没有提交按钮（可能已提交过），继续下一节。", "waiting");
+        log("本页没有提交按钮（可能已提交过），继续下一节", "info");
+        if (!(await advanceNext(settings))) await backToCatalog(settings);
       }
     } catch (error) {
       if (stoppedByUser) return;
@@ -2053,6 +2472,7 @@
     } finally {
       running = false;
       halted = true;
+      if (key) void releasePage(key);
     }
   }
 
@@ -2263,6 +2683,8 @@
 
   async function pollController() {
     if (polling) return;
+    // 静默期：本页已经有别的实例在填，别去抢租约。
+    if (Date.now() < passiveUntil) return;
     polling = true;
     try {
       const page = detectPage();
@@ -2290,6 +2712,11 @@
         // “本页已处理过”的记忆；页面自己刷新不会改 revision。
         if (lastRevision !== null && response.active && response.revision > lastRevision) {
           clearHandled();
+          submitAttempts.clear();
+          halted = false;
+          lastSignature = "";
+          stoppedByUser = false;
+          passiveUntil = 0;
         }
         lastRevision = response.revision;
       }

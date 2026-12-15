@@ -129,6 +129,7 @@ class Application:
             self.events,
             self.registry,
             http_base_url=self.http_base_url,
+            web=self.web,
         )
         self.modules: ModuleHost | None = None
         self._ui_api: Any = None

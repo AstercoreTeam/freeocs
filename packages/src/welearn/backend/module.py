@@ -338,6 +338,7 @@ class WelearnModule(Module):
             "stop": lambda _payload: (self.stop(), self.status())[1],
             "storage-load": self._storage_load,
             "storage-save": self._storage_save,
+            "navigate": self._navigate,
             "state": lambda _payload: self.status(),
         }
         handler = handlers.get(method)
@@ -766,17 +767,62 @@ class WelearnModule(Module):
         agent_id = str(payload.get("agent_id", "") or "")
         tab_id = str(payload.get("__tab_id", "") or "")
         with self._lock:
-            if self._active and (
-                agent_id != self._lease_client
-                or tab_id != self._lease_tab_id
-                or time.time() - self._lease_seen > LEASE_TIMEOUT
-            ):
-                raise ModuleError("当前页面没有 WE Learn 自动化控制权")
+            if self._active and tab_id:
+                # 外层页面和课件 iframe 同时存在时会来回切换租约，页面状态是
+                # 两者共享的（已处理过哪些页面、悬浮窗位置等），不能因为保存
+                # 稍晚到达、租约已经交给另一帧就丢弃。只按标签页归属校验。
+                if self._target_tab_id and tab_id != self._target_tab_id:
+                    raise ModuleError("当前标签页不是目标 WE Learn 页面")
+            if len(agent_id) > 100:
+                raise ModuleError("页面 Agent ID 无效")
         try:
             self._agent_state.save(data)
         except AgentStateError as exc:
             raise ModuleError(str(exc)) from exc
         return {"saved": True}
+
+    def _navigate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Navigate the bound tab (used to return to the course catalog from a child frame).
+
+        The courseware runs in a cross-origin iframe, so it cannot navigate the
+        outer StudyCourse page itself; asking the module to do it keeps the
+        "skip a finished page → next unfinished task" loop alive.  With
+        ``{"catalog": True}`` the module works out the course id from the
+        browser's tab URL, because the courseware page itself never carries
+        ``cid`` and the iframe cannot read the outer page's address.
+        """
+        web = self.ctx.web
+        if web is None:
+            raise ModuleError("浏览器未连接")
+        if payload.get("catalog"):
+            url = ""
+            try:
+                tabs = web.list_tabs() or []
+            except Exception:  # noqa: BLE001
+                tabs = []
+            for tab in tabs:
+                match = re.search(r"[?&]cid=(\d+)", str(tab.get("url", "") or ""))
+                if match:
+                    url = (
+                        "https://welearn.sflep.com/student/course_Info.aspx?cid="
+                        f"{match.group(1)}"
+                    )
+                    break
+            if not url:
+                raise ModuleError("找不到课程 cid")
+        else:
+            url = _allowed_page_url(payload.get("url"))
+        if self._target_tab_id:
+            try:
+                web.set_target(self._target_tab_id)
+            except Exception as exc:  # noqa: BLE001
+                self.ctx.log("warn", f"绑定 WE Learn 标签页失败：{exc}")
+        try:
+            result = web.navigate(url)
+        except Exception as exc:  # noqa: BLE001
+            raise ModuleError(f"浏览器导航失败：{exc}") from exc
+        self.ctx.log("info", f"导航到：{url}")
+        return {"ok": True, "result": result}
 
     def _touch(self) -> None:
         self._updated_at = _now()
