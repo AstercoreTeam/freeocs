@@ -18,8 +18,8 @@
 ## 行为
 
 - 课程目录：扫描同源 iframe 里的 `div.chapter_item[id^="cur"]`（章节列表异步加载在 `studentcourse`），识别 `.icon_yiwanc` 完成标记，打开第一个未完成章节。
-- 章节学习：在同源 iframe 中查找视频并播放到结束；处理视频弹题；遇到题目进入答题。
-- 章节推进：每个任务点处理完后点击顶层页面的 `#prevNextFocusNext`（mooc2 的“下一节”，`PCount.next`）；同一章有多个任务点时按视频 → 测验 → 下一章推进。已提交的答案查看页只跳过、不停止，继续点“下一节”。
+- 章节任务点：mooc2 新版章节学习页用顶部 `#prev_tab li#dctN` 标签切换本章的任务点（每个标签加载 `knowledge/cards?num=N-1`）。Agent 读取当前任务点卡片 `.ans-attach-ct` 的状态：卡片带 `ans-job-finished`，或 `.ans-job-icon` 的 `aria-label="任务点已完成"` 时直接跳过该任务点——不点播放、不触发视频加载、不重复答题或浏览文档；未完成的任务点才执行播放/浏览/答题。跳过或处理完当前任务点后点下一个任务点标签，直到本章所有任务点都完成或处理过。
+- 章节推进：本章任务点全部处理完后，优先从右侧目录 `.posCatalog_select` 里找下一个没有 `.icon_Completed` 的未完成章节并直接点击（自动跳过已完成章节，本轮处理过的章节记在 sessionStorage，随模块 `revision` 重置，防止来回跳）；目录不存在或点击后页面无变化时退回点击 `#prevNextFocusNext`（mooc2 的“下一节”，`PCount.next`）。已提交的答案查看页只跳过、不停止。点“下一节”遇到“当前章节还有任务点未完成，是否去完成？”弹窗（`.jobFinishTip`）时继续选择“下一节”。
 - 作业/测验：点击 `li[onclick="addChoice"]`；若合成点击被忽略，直接把答案写入隐藏字段 `#answer<qid>` 并标记选中。
 - 提交确认：学习通的确认框是 `.popDiv.Marking`（提示 / 确认提交？ / 提交 / 取消），只在弹窗内部点“提交”；提交成功后通过作业 iframe 的 `selectWorkQuestionYiPiYue` / “本次成绩” / “已完成” 判断结果，确认后再继续下一节。
 - 视频：静音播放（可设置），按设定倍速；播放中反复检查弹题。
@@ -59,6 +59,8 @@
 ## 已知限制
 
 - 依赖浏览器扩展和已登录页面；学习通改版会导致选择器失效。
+- 任务点是否已完成按学习通页面自己的标记判断（`.ans-attach-ct.ans-job-finished`、`.ans-job-icon[aria-label="任务点已完成"]`、目录 `.icon_Completed`）；页面显示已完成后服务端是否最终计入仍以学习通为准。
+- 同一章的任务点切换依赖 mooc2 的 `#prev_tab li#dctN`（`changeDisplayContent`）与 `knowledge/cards?num=N-1`；旧版页面没有这些标签时退回逐页处理并点“下一节”。
 - 视频进度由学习通服务端记录，播放到结束不等于一定计入有效时长；倍速过高可能不计入。
 - 弹题结构随播放器版本变化；无法识别时会暂停，等待人工处理。
 - 连线、排序、口语等复杂题型暂不自动作答；会停在提交前。
@@ -71,10 +73,13 @@
 
 ```bash
 .venv/Scripts/python.exe -m pytest tests/test_chaoxing.py -q
-.venv/Scripts/python.exe scripts/smoke_chaoxing_nav.py   # 需要 data/chromium/thorium.exe
+.venv/Scripts/python.exe scripts/smoke_chaoxing_nav.py         # 需要 data/chromium/thorium.exe
+.venv/Scripts/python.exe scripts/smoke_chaoxing_taskpoints.py  # 需要 data/chromium/thorium.exe
 ```
 
 `smoke_chaoxing_nav.py` 用 mock 章节页验证：已提交作业页跳过作答后仍会点“下一节”，并连续推进到下一章。
+
+`smoke_chaoxing_taskpoints.py` 用 mock 的 mooc2 章节页验证（Playwright 无头 Thorium）：已完成的视频任务点被跳过且不触发播放、切到第 2 个未完成任务点作答并自动提交、通过目录跳过已完成章节并继续到下一个未完成章节，全部处理完报“所有章节都已完成”。
 
 ## 答题流程（截图 OCR + 分批）
 

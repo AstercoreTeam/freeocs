@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "chaoxing",
   "name": "学习通",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "type": "module",
   "description": "学习通（超星）网页自动学习：自动播放课程视频、处理视频弹题、识别并作答章节测验/作业/考试，默认停在提交前。",
   "author": "llmFWL",

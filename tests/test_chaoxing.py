@@ -718,3 +718,37 @@ def test_chaoxing_kicks_lazy_video_player() -> None:
     assert "vjs-big-play-button" in agent
     assert "视频地址为空，跳过该视频" in agent
     assert "视频尚未加载出时长，本轮先跳过" not in agent
+
+
+def test_chaoxing_skips_finished_task_points_and_advances() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    # 任务点完成标记来自 knowledge/cards 的 .ans-attach-ct / aria-label，而不是播放器
+    for needle in (
+        "function taskCardOf(node)",
+        "function taskCardFinished(card)",
+        "ans-job-finished",
+        "任务点已完成",
+        "任务点未完成",
+        "function taskTabState()",
+        "function activeChapterCards(",
+        "function advanceAfterTaskPoint(",
+        "function chapterCatalogInfo()",
+        "function gotoNextChapter(",
+        "function nextUnfinishedChapter(",
+        "foc-cx-visited-chapters",
+        "任务点已完成，跳过（第 ${tabs.activeIndex + 1}/${tabs.items.length} 个任务点）",
+        "切换到第 ${index + 1}/${total} 个任务点",
+        "进入下一章：${title}",
+        "等待章节内容加载…",
+    ):
+        assert needle in agent
+    # 已完成的视频不再触发加载/播放，且读取文档任务时同时看卡片完成标记
+    assert "if (card && taskCardFinished(card)) return true;" in agent
+    assert "Boolean(card && taskCardFinished(card)) || /已看完|已学完|已完成/" in agent
+    # “当前章节还有任务点未完成”弹窗：真实 mooc1 页面的结构是 .jobFinishTip
+    assert ".jobFinishTip" in agent
+    assert "nextChapter" in agent
+    # 不要再用单一的“已完成”文本误把播放器外层的其它任务点算进来
+    assert "video.ownerDocument?.body?.innerText" in agent

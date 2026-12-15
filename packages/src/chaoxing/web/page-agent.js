@@ -15,7 +15,7 @@
 
   if (window.top !== window) return;
 
-  const AGENT_VERSION = '0.1.14';
+  const AGENT_VERSION = '0.1.16';
   const CFG = {
     playVideo: true,
     skipVideo: false,
@@ -479,6 +479,7 @@
       const nodes = doc.querySelectorAll('.questionLi, .TiMu, .question-item, .exam-question');
       for (const el of nodes) {
         if (!rendered(el)) continue;
+        if (!inActiveTask(el)) continue;
         if (roots.some((item) => item.el.contains(el))) continue;
         if ([...el.querySelectorAll('.questionLi, .TiMu')].some((child) => child !== el)) continue;
         roots.push({ el, doc });
@@ -640,6 +641,7 @@
       for (const video of videos) {
         if (exclude && exclude.has(video)) continue;
         if (!rendered(video)) continue;
+        if (!inActiveTask(video)) continue;
         if (video.readyState === 0 && !video.currentSrc && !video.src) continue;
         return video;
       }
@@ -900,6 +902,14 @@
       if (video.ended) return true;
       if (Number.isFinite(video.duration) && video.duration > 0 &&
         video.currentTime >= video.duration - 1) return true;
+    } catch (error) {
+      /* ignore */
+    }
+    // 学习通自己的任务点完成标记（位于 cards 页的 .ans-attach-ct 上，而不是播放器里）。
+    // 只看这个视频所属的任务点卡片，避免同页其它已完成任务点造成误跳过。
+    try {
+      const card = taskCardOf(video);
+      if (card && taskCardFinished(card)) return true;
     } catch (error) {
       /* ignore */
     }
@@ -2019,18 +2029,311 @@
         if (pages.length < 2) continue;
         const scroller = doc.scrollingElement || doc.documentElement;
         if (!scroller || scroller.scrollHeight <= (scroller.clientHeight || 0) + 100) continue;
+        const card = taskCardOf(doc);
+        const tabs = taskTabState();
+        if (tabs && tabs.items.length) {
+          // 有任务点标签时只看当前激活任务点的文档，避免读到其它任务点残留的 iframe。
+          const activeCards = activeChapterCards(tabs);
+          if (!card || !activeCards.includes(card)) continue;
+        }
         return {
           doc,
           pages: pages.length,
           scroller,
           key: docTaskKey(doc),
-          done: /已看完|已学完|已完成/.test(textOf(doc.body)),
+          done: Boolean(card && taskCardFinished(card)) || /已看完|已学完|已完成/.test(textOf(doc.body)),
         };
       } catch (error) {
         /* ignore */
       }
     }
     return null;
+  }
+  /* ------------------------------------------------------------------ */
+  /* 任务点完成状态与章节内任务点切换（mooc2 章节学习页）               */
+  /* ------------------------------------------------------------------ */
+  // 找到元素/文档所属的任务点卡片（knowledge/cards 里的 .ans-attach-ct）。
+  // 视频/文档在卡片内部的 iframe 中，需要沿 frameElement 向上爬。
+  function taskCardOf(node) {
+    if (!node) return null;
+    let doc = null;
+    try {
+      doc = node.nodeType === 9 ? node : node.ownerDocument;
+    } catch (error) {
+      return null;
+    }
+    let hops = 0;
+    while (doc && hops < 8) {
+      hops += 1;
+      if (node && node.nodeType !== 9) {
+        try {
+          const direct = node.closest ? node.closest('.ans-attach-ct') : null;
+          if (direct) return direct;
+        } catch (error) {
+          /* ignore */
+        }
+      }
+      let frame = null;
+      try {
+        frame = doc.defaultView?.frameElement || null;
+      } catch (error) {
+        frame = null;
+      }
+      if (!frame) break;
+      try {
+        const card = frame.closest ? frame.closest('.ans-attach-ct') : null;
+        if (card) return card;
+      } catch (error) {
+        /* ignore */
+      }
+      node = frame;
+      try {
+        doc = frame.ownerDocument;
+      } catch (error) {
+        break;
+      }
+    }
+    return null;
+  }
+  function taskCardFinished(card) {
+    if (!card || !card.classList) return false;
+    if (card.classList.contains('ans-job-finished')) return true;
+    const icon = card.querySelector('.ans-job-icon');
+    if (icon) {
+      const label = String(icon.getAttribute('aria-label') || icon.getAttribute('title') || '')
+        .replace(/\s+/g, '');
+      if (label) {
+        if (/未完成/.test(label)) return false;
+        if (/已完成|已学完|已看完/.test(label)) return true;
+      } else if (icon.classList.contains('ans-job-icon-clear')) {
+        // 没有 aria-label 的旧版播放器：已完成时图标会带 ans-job-icon-clear。
+        return true;
+      }
+      if (icon.querySelector('.icon_Completed')) return true;
+    }
+    return Boolean(card.querySelector('.icon_Completed'));
+  }
+  function currentChapterId() {
+    try {
+      return new URL(location.href).searchParams.get('chapterId') || '';
+    } catch (error) {
+      return '';
+    }
+  }
+  // 通过目录切换章节会让页面整页跳转，JS 内存里的“本轮已处理章节”会丢；
+  // 放进 sessionStorage，并用模块 revision 区分“同一轮自动学习”和“用户重新开始”。
+  const VISITED_CHAPTER_KEY = 'foc-cx-visited-chapters';
+  function loadVisitedChapters() {
+    try {
+      const raw = sessionStorage.getItem(VISITED_CHAPTER_KEY);
+      if (!raw) return new Set();
+      const data = JSON.parse(raw);
+      if (!data || Number(data.revision) !== Number(S.revision)) return new Set();
+      if (now() - Number(data.ts || 0) > 2 * 60 * 60 * 1000) return new Set();
+      return new Set(Array.isArray(data.ids) ? data.ids.map(String) : []);
+    } catch (error) {
+      return new Set();
+    }
+  }
+  function saveVisitedChapters(visited) {
+    try {
+      sessionStorage.setItem(VISITED_CHAPTER_KEY, JSON.stringify({
+        revision: S.revision,
+        ts: now(),
+        ids: [...visited].slice(-300),
+      }));
+    } catch (error) {
+      /* ignore */
+    }
+  }
+  function markChapterVisited(visited, chapterId) {
+    if (!chapterId || visited.has(chapterId)) return;
+    visited.add(chapterId);
+    saveVisitedChapters(visited);
+  }
+  // 新版章节学习页（mooc2=1）在顶部用 #prev_tab 的 li#dctN 切换本章的任务点，
+  // 点击后通过 changeDisplayContent 重新加载 knowledge/cards?num=N-1。
+  function taskTabState() {
+    const docs = [document, ...allDocs()];
+    for (const doc of docs) {
+      let items = [];
+      try {
+        items = [...doc.querySelectorAll(
+          '#prev_tab li[id^="dct"], #prev_tab li[onclick*="changeDisplayContent"], ' +
+          '.prev_list li[onclick*="changeDisplayContent"]'
+        )];
+      } catch (error) {
+        items = [];
+      }
+      const unique = [...new Set(items)].filter((el) => rendered(el));
+      if (!unique.length) continue;
+      const activeIndex = unique.findIndex((el) =>
+        /(^|\s)(active|current|cur|on)(\s|$)/.test(String(el.className || '')));
+      return { doc, items: unique, activeIndex: activeIndex >= 0 ? activeIndex : 0 };
+    }
+    return null;
+  }
+  function taskTabKey(tabs, index) {
+    const el = tabs?.items?.[index];
+    const chapter = currentChapterId() || 'chapter';
+    const id = String(el?.id || index);
+    const cardid = String(el?.getAttribute?.('cardid') || '');
+    return `${chapter}|${id}|${cardid}`;
+  }
+  function cardsNumOf(doc) {
+    try {
+      const raw = new URL(doc.location.href).searchParams.get('num');
+      if (raw === null || raw === '') return null;
+      const num = Number(raw);
+      return Number.isFinite(num) ? num : null;
+    } catch (error) {
+      return null;
+    }
+  }
+  // 当前激活任务点所属的 .ans-attach-ct 卡片：只取 num 与激活标签一致的 cards 文档，
+  // 避免切换任务点的瞬间把上一个任务点的“已完成”卡片误当成新任务点。
+  function activeChapterCards(tabs = undefined) {
+    const current = tabs === undefined ? taskTabState() : tabs;
+    const cards = [];
+    for (const doc of allDocs()) {
+      let href = '';
+      try { href = doc.location.href; } catch (error) { continue; }
+      if (!/\/knowledge\/cards/i.test(href)) continue;
+      if (current && current.items.length) {
+        const num = cardsNumOf(doc);
+        if (num !== null && num !== current.activeIndex) continue;
+      }
+      try {
+        for (const card of doc.querySelectorAll('.ans-attach-ct')) cards.push(card);
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return cards;
+  }
+  // 节点是否属于当前激活的任务点；没有任务点标签的旧版页面一律返回 true。
+  function inActiveTask(node) {
+    const tabs = taskTabState();
+    if (!tabs || !tabs.items.length) return true;
+    const cards = activeChapterCards(tabs);
+    if (!cards.length) return false;
+    const card = taskCardOf(node);
+    return Boolean(card && cards.includes(card));
+  }
+  function activeTaskVideos() {
+    const videos = pageVideos();
+    const tabs = taskTabState();
+    if (!tabs || !tabs.items.length) return videos;
+    const cards = activeChapterCards(tabs);
+    if (!cards.length) return [];
+    return videos.filter((video) => {
+      const card = taskCardOf(video);
+      return Boolean(card && cards.includes(card));
+    });
+  }
+  // 章节学习页右侧目录：.posCatalog_select#cur<knowledgeid>，已完成章节带 .icon_Completed。
+  function chapterCatalogInfo() {
+    for (const doc of allDocs()) {
+      let items = [];
+      try {
+        items = [...doc.querySelectorAll('.posCatalog_select')];
+      } catch (error) {
+        items = [];
+      }
+      const entries = [];
+      for (const el of items) {
+        const id = String(el.id || '');
+        if (!/^cur\d+$/.test(id)) continue;
+        const nameEl = el.querySelector('.posCatalog_name, .posCatalog_title') || el;
+        entries.push({
+          el,
+          nameEl,
+          knowledgeId: id.slice(3),
+          title: textOf(nameEl).slice(0, 80),
+          done: Boolean(el.querySelector('.icon_Completed')),
+          active: /(^|\s)(posCatalog_a|active)(\s|$)/.test(String(el.className || '')),
+        });
+      }
+      if (!entries.length) continue;
+      const currentId = currentChapterId();
+      let currentIndex = entries.findIndex((entry) => entry.knowledgeId === currentId);
+      if (currentIndex < 0) currentIndex = entries.findIndex((entry) => entry.active);
+      return { doc, entries, currentIndex: currentIndex >= 0 ? currentIndex : 0 };
+    }
+    return null;
+  }
+  function nextUnfinishedChapter(visited) {
+    const catalog = chapterCatalogInfo();
+    if (!catalog || !catalog.entries.length) return null;
+    const currentId = currentChapterId();
+    const total = catalog.entries.length;
+    for (let step = 1; step <= total; step++) {
+      const entry = catalog.entries[(catalog.currentIndex + step) % total];
+      if (!entry || entry.done) continue;
+      if (visited.has(entry.knowledgeId)) continue;
+      if (currentId && entry.knowledgeId === currentId) continue;
+      return entry;
+    }
+    return null;
+  }
+  async function gotoNextChapter(visited) {
+    const catalog = chapterCatalogInfo();
+    const next = nextUnfinishedChapter(visited);
+    if (next) {
+      const before = location.href;
+      const title = next.title || '下一章';
+      setStatus(`进入下一章：${title}`);
+      log(`进入下一章：${title}`);
+      await humanClick(next.nameEl, title);
+      const changed = await waitFor(() => location.href !== before, 8000, 300);
+      if (changed) {
+        await sleep(800);
+        return 'chapter';
+      }
+      log('点击目录章节后页面没有变化，改用“下一节”', true);
+      const fallback = await advanceNextSection();
+      return fallback ? 'chapter' : 'none';
+    }
+    if (catalog && catalog.entries.length) {
+      // 目录里已经没有本轮还没处理过的未完成章节。
+      return 'none';
+    }
+    const fallback = await advanceNextSection();
+    return fallback ? 'chapter' : 'none';
+  }
+  async function advanceAfterTaskPoint(tabs, handledTabs, visited) {
+    if (tabs && tabs.items.length) {
+      handledTabs.add(taskTabKey(tabs, tabs.activeIndex));
+      const total = tabs.items.length;
+      for (let step = 1; step < total; step++) {
+        const index = (tabs.activeIndex + step) % total;
+        const key = taskTabKey(tabs, index);
+        if (handledTabs.has(key)) continue;
+        const el = tabs.items[index];
+        if (!el) continue;
+        log(`切换到第 ${index + 1}/${total} 个任务点`);
+        setStatus(`切换到任务点 ${index + 1}/${total}`);
+        await humanClick(el, `任务点 ${index + 1}`);
+        const startedAt = now();
+        const switched = await waitFor(() => {
+          const current = taskTabState();
+          if (!current || current.activeIndex !== index) return null;
+          // 等新任务点的 cards iframe 真正加载出来（num 已切到 index），
+          // 避免立刻把上一个任务点残留的视频/卡片算到新任务点头上。
+          if (activeChapterCards(current).length) return current;
+          return now() - startedAt > 3000 ? current : null;
+        }, 8000, 300);
+        if (switched) {
+          await sleep(400);
+          return 'tab';
+        }
+        log(`第 ${index + 1} 个任务点点击后没有切换，继续尝试下一个`, true);
+        handledTabs.add(key);
+      }
+    }
+    if (!CFG.autoNextChapter) return 'waiting';
+    markChapterVisited(visited, currentChapterId());
+    return gotoNextChapter(visited);
   }
   function pageVideos() {
     const videos = [];
@@ -2119,7 +2422,7 @@
     // 按钮是“去学习 / 下一节”。我们要继续往下走，所以点“下一节”。
     for (const doc of allDocs()) {
       const nodes = doc.querySelectorAll(
-        '.layui-layer, .layui-layer-page, .layui-layer-dialog, .popDiv, ' +
+        '.jobFinishTip, .layui-layer, .layui-layer-page, .layui-layer-dialog, .popDiv, ' +
         '[class*="dialog"], [class*="pop-box"]'
       );
       for (const node of nodes) {
@@ -2129,7 +2432,8 @@
         const buttons = [...node.querySelectorAll(
           'button, a, span, div, [role="button"], .layui-layer-btn a'
         )].filter((el) => rendered(el) && textOf(el));
-        const next = buttons.find((el) => /^下一节$/.test(textOf(el)));
+        // .jobFinishTip 里的 a.nextChapter 是“下一节”；也可能有仅显示文字的按钮。
+        const next = buttons.find((el) => /^下一节$/.test(textOf(el)) || /(^|\s)nextChapter(\s|$)/.test(String(el.className || '')));
         if (next) return { el: next, label: '下一节' };
         return null;
       }
@@ -2196,9 +2500,24 @@
     log('进入章节学习页');
     const played = new WeakSet();
     const handledQuizzes = new Set();
+    const handledTabs = new Set();
+    const visitedChapters = loadVisitedChapters();
     let lastNext = null;
     let sameNext = 0;
     let sameQuiz = 0;
+    const contentReady = () => {
+      if (findPopup() || questionRoots().length || findVideo(played) || findDocTask()) return true;
+      if (activeTaskVideos().some((item) => !played.has(item))) return true;
+      // 任务点卡片本身已标记完成，或卡片里暂时没有可识别内容但任务点就是已完成时，
+      // 不需要再等内容（例如已提交测验的查看页）。
+      const cards = activeChapterCards();
+      return cards.length > 0 && cards.every(taskCardFinished);
+    };
+    const finish = (message) => {
+      setStatus('本节任务已处理完成');
+      reportEvent('finished', { message });
+      return true;
+    };
     for (let i = 0; i < CFG.maxTasksPerRun; i++) {
       if (S.stopped) return false;
       const pendingDialog = findPendingTaskDialog();
@@ -2209,15 +2528,38 @@
         continue;
       }
       // 章节页先加载 studentstudy → cards → 视频/作业 iframe，刚跳转时内容为空。
-      if (!findPopup() && !questionRoots().length && !findVideo(played) && !findDocTask() &&
-        !pageVideos().some((item) => !played.has(item))) {
+      if (!contentReady()) {
         log('等待章节内容加载…');
         for (let wait = 0; wait < 15 && !S.stopped; wait++) {
           await sleep(800);
-          if (findPopup() || questionRoots().length || findVideo(played) || findDocTask() ||
-            pageVideos().some((item) => !played.has(item))) break;
+          if (contentReady()) break;
         }
         if (S.stopped) return false;
+      }
+      const tabs = taskTabState();
+      let activeTabKey = '';
+      if (tabs) {
+        activeTabKey = taskTabKey(tabs, tabs.activeIndex);
+        if (handledTabs.has(activeTabKey)) {
+          const moved = await advanceAfterTaskPoint(tabs, handledTabs, visitedChapters);
+          if (moved === 'tab' || moved === 'chapter') {
+            lastNext = null;
+            sameNext = 0;
+            continue;
+          }
+          if (moved === 'waiting') return finish('本节任务已处理完成，等待人工进入下一节');
+          return finish('所有章节都已完成');
+        }
+        // 任务点卡片上带学习通的完成标记（.ans-job-finished / aria-label=任务点已完成）时，
+        // 直接跳过这个任务点，不播放视频、不重复答题。
+        const cards = activeChapterCards(tabs);
+        if (cards.length && cards.every(taskCardFinished)) {
+          handledTabs.add(activeTabKey);
+          const label = `任务点已完成，跳过（第 ${tabs.activeIndex + 1}/${tabs.items.length} 个任务点）`;
+          log(label);
+          setStatus(label);
+          continue;
+        }
       }
       const popup = findPopup();
       if (popup) {
@@ -2230,7 +2572,8 @@
           setStatus('仅播放视频：跳过题目');
           const skippedKey = quizPageKey();
           if (skippedKey) handledQuizzes.add(skippedKey);
-          if (CFG.autoNextChapter && (await advanceNextSection())) {
+          const moved = await advanceAfterTaskPoint(tabs, handledTabs, visitedChapters);
+          if (moved === 'tab' || moved === 'chapter') {
             lastNext = null;
             sameNext = 0;
             continue;
@@ -2242,7 +2585,8 @@
           log('已开启“跳过题目”，跳过本页题目');
           const skippedKey = quizPageKey();
           if (skippedKey) handledQuizzes.add(skippedKey);
-          if (CFG.autoNextChapter && (await advanceNextSection())) {
+          const moved = await advanceAfterTaskPoint(tabs, handledTabs, visitedChapters);
+          if (moved === 'tab' || moved === 'chapter') {
             lastNext = null;
             sameNext = 0;
             continue;
@@ -2273,21 +2617,17 @@
             return false;
           }
         }
-        if (!CFG.autoNextChapter) {
-          setStatus('本节题目已完成，等待人工进入下一节');
-          log('设置中已关闭“完成一节后自动进入下一节”');
-          reportEvent('finished', { message: '答题完成，等待人工进入下一节' });
-          return true;
+        // 关键：题目答完/已提交后标记当前任务点，再切换到下一个任务点或下一节。
+        const moved = await advanceAfterTaskPoint(tabs, handledTabs, visitedChapters);
+        if (moved === 'tab' || moved === 'chapter') {
+          lastNext = null;
+          sameNext = 0;
+          continue;
         }
-        // 关键：题目答完/已提交后继续点“下一节”，否则整个流程会停在这一节。
-        if (!(await advanceNextSection())) {
-          log('本节题目已完成，但未找到“下一节”入口', true);
-          reportEvent('finished', { message: '本节已完成，未找到下一节' });
-          return true;
-        }
-        lastNext = null;
-        sameNext = 0;
-        continue;
+        if (moved === 'waiting') return finish('答题完成，等待人工进入下一节');
+        log('本节题目已完成，但未找到“下一节”入口', true);
+        reportEvent('finished', { message: '本节已完成，未找到下一节' });
+        return true;
       }
       const docTask = findDocTask();
       if (docTask) {
@@ -2304,7 +2644,7 @@
         await sleep(800);
       }
       // 同一个章节页可能有多个视频任务点，逐个播放，不能只处理第一个。
-      const pendingVideos = pageVideos().filter((item) => !played.has(item));
+      const pendingVideos = activeTaskVideos().filter((item) => !played.has(item));
       if (pendingVideos.length && CFG.skipVideo) {
         log(`已开启“跳过视频”，跳过本页 ${pendingVideos.length} 个视频`);
         for (const video of pendingVideos) played.add(video);
@@ -2312,6 +2652,12 @@
         log(`本页检测到 ${pendingVideos.length} 个视频任务点`);
         for (const video of pendingVideos) {
           if (S.stopped) return false;
+          // 先看任务点自己的完成标记；已完成就不要点播放/触发加载。
+          if (videoAlreadyDone(video)) {
+            log('视频任务点已完成，跳过重复播放');
+            played.add(video);
+            continue;
+          }
           await scrollVideoIntoView(video);
           const source = video.currentSrc || video.src ||
             video.querySelector('source')?.getAttribute('src') || '';
@@ -2337,6 +2683,21 @@
           await sleep(1000);
         }
       }
+      if (tabs) {
+        // 当前任务点的视频/文档已处理完：切到本章下一个未处理任务点，全部处理完再进下一章。
+        const moved = await advanceAfterTaskPoint(tabs, handledTabs, visitedChapters);
+        if (moved === 'tab' || moved === 'chapter') {
+          lastNext = null;
+          sameNext = 0;
+          continue;
+        }
+        if (moved === 'waiting') return finish('本节任务已处理完成，等待人工进入下一节');
+        return finish('所有章节都已完成');
+      }
+      if (!CFG.autoNextChapter) {
+        log('设置中已关闭“完成一节后自动进入下一节”');
+        return finish('本节任务已处理完成，等待人工进入下一节');
+      }
       const next = nextTaskControl();
       if (next) {
         if (next.el === lastNext) {
@@ -2360,10 +2721,19 @@
         await sleep(2000);
         continue;
       }
-      if (video) {
-        setStatus('本节任务已处理完成');
-        reportEvent('finished', { message: '本节已完成，等待进入下一节' });
-        return true;
+      // 没有“下一节”按钮时，用右侧目录找下一个未完成章节。
+      if (chapterCatalogInfo()) {
+        markChapterVisited(visitedChapters, currentChapterId());
+        const moved = await gotoNextChapter(visitedChapters);
+        if (moved === 'chapter') {
+          lastNext = null;
+          sameNext = 0;
+          continue;
+        }
+        return finish('所有章节都已完成');
+      }
+      if (pendingVideos.length || docTask) {
+        return finish('本节已完成，等待进入下一节');
       }
       log('当前章节没有可处理的视频、题目或“下一节”按钮', true);
       reportEvent('stopped', { message: '当前章节没有可处理内容' });
@@ -2588,6 +2958,22 @@
       ocr: result,
     };
   }
+  function taskPointSummary() {
+    const tabs = taskTabState();
+    if (!tabs) return null;
+    const cards = activeChapterCards(tabs);
+    return {
+      tabs: tabs.items.length,
+      active: tabs.activeIndex + 1,
+      cards: cards.length,
+      done: cards.length > 0 && cards.every(taskCardFinished),
+    };
+  }
+  function describeTaskPoints() {
+    const summary = taskPointSummary();
+    if (!summary) return '无任务点标签';
+    return `任务点 ${summary.active}/${summary.tabs}，卡片 ${summary.cards} 个，${summary.done ? '已完成' : '未完成'}`;
+  }
   async function diagnose() {
     const docs = allDocs();
     const info = {
@@ -2610,6 +2996,7 @@
         duration: Math.round(Number(video.duration) || 0),
       })),
       questionRoots: questionRoots().length,
+      taskPoints: taskPointSummary(),
       rows: chapterRows().slice(0, 8).map((row) => ({
         number: row.number,
         title: row.title,
@@ -2621,6 +3008,7 @@
     const payload = JSON.stringify(info);
     log(`诊断：${payload.slice(0, 900)}`);
     if (payload.length > 900) log(`诊断续：${payload.slice(900, 1800)}`);
+    log(`诊断任务点：${describeTaskPoints()}`);
     setStatus('诊断信息已输出到日志');
   }
   /* ------------------------------------------------------------------ */
