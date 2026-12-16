@@ -1,6 +1,6 @@
 # 15 · WE Learn 模块
 
-> 状态：v0.3.9（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交、录音作业只交一次、备选卡选词、无题干选择题、跳过已完成页面继续推进、双 frame 去重；新增新版 pagecontrol 课件的内嵌答案直填、写作题范文与编辑弹窗、已提交页识别、提交成功判定修复与重新开始清除记忆）
+> 状态：v0.3.10（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交、录音作业只交一次、备选卡选词、无题干选择题、跳过已完成页面继续推进、双 frame 去重；新版 pagecontrol 课件的内嵌答案直填、写作题范文与编辑弹窗、已提交页识别、提交成功判定修复与重新开始清除记忆；悬浮窗自动提交/直接生成开关与回放录音隐藏视频过滤）
 >
 > 模块包：[`packages/src/welearn`](../packages/src/welearn)（`id: welearn`）
 
@@ -16,10 +16,10 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 4. AI 课件按选择题、填空、问答、匹配题分组处理；
 5. 听力题用与 U校园 相同的 faster-whisper 转写视频/音频，转写文本作为答题材料；
 6. 口语题用 KokoClone 合成语音并替换麦克风输入，驱动网页录音控件；
-7. 始终停在提交前，不点击提交、交卷或发布。
+7. 默认停在提交前；只有用户显式开启自动提交后，才点击提交按钮和确认框。
 
 不在范围内：手机 APP 专属题目（页面出现二维码/“请在 APP 完成录音”）、
-排序题、口语自动评分、自动提交。
+排序题、口语自动评分、绕过平台限制。
 
 ## 2. 接入方式
 
@@ -42,6 +42,18 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 `freeocs/app.py` 之前构造 `PackageManager` 时没传 `web=self.web`，导致所有模块的
 `ctx.web` 都是 `None`，`_choose_target_tab()` 一直返回空、`navigate` 也报“浏览器未连接”，
 现在补上了。
+
+### 2.1 面板开关（自动提交 / 直接生成）
+
+WE Learn 悬浮窗加了两个和 U校园 一样的勾选框，改完立即写入模块设置：
+
+| 开关 | 作用 | 设置键 |
+| --- | --- | --- |
+| 自动提交 | 答完自动点提交（含确认框）；关闭时只回填、不点提交 | `auto_submit` |
+| 直接生成 | 填空答案数量对不上/有空值时也照写（可能错位）；默认关闭 | `fill_direct` |
+
+页面通过模块方法 `set-option` 写设置，`poll` 返回的 `settings` 会同步回勾选状态；
+`run()` 以面板开关为准，避免面板勾上了却还在用旧快照。
 
 ## 3. 页面识别
 
@@ -221,7 +233,9 @@ Self Test 2` 的 4 道选择 + 10 个选词卡 + 10 个匹配题全部完成并�
 
 与 U校园 共用 `media.asr`（faster-whisper）：
 
-1. `mediaSources()` 收集可见的 `<video>` / `<audio>` 的 http(s) 地址；
+1. `mediaSources()` 收集可见的 `<video>` / `<audio>` 的 http(s) 地址，并忽略
+   “回放录音”容器（`data-xcontainerreplayvideo` / `data-xcontainerreplayaudio` 等）
+   里的隐藏视频和音频，避免对无效回放地址做无谓转写；
 2. 过滤 UI 音效 `t.mp3`、`f.mp3`、`empty.mp3`，最多转写 2 个来源；
 3. 依次尝试三种取音频方式（任一成功即转写）：
    - **页面内 fetch**（`credentials: include`，8 秒超时）：保留页面 Cookie 与 Referer；

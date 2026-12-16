@@ -60,6 +60,10 @@
   let passiveUntil = 0;
   // 已点过提交 / 已确认提交的页面签名，避免一遍流程里重复提交。
   const submitAttempts = new Set();
+  // 面板开关（和 U校园 面板的“自动提交 / 直接生成”一样，改完即写入模块设置）。
+  let settingsSnapshot = {};
+  let autoSubmitEnabled = false;
+  let directFillEnabled = false;
 
   // Panel state is owned by the module (package-data/welearn/agent-state.json);
   // localStorage is read once to migrate installs that still have the old keys.
@@ -1510,6 +1514,17 @@
   function mediaSources() {
     const result = [];
     for (const element of document.querySelectorAll("video, audio")) {
+      // 页尾的“回放我录的答案”容器（data-xcontainerreplayvideo / vvideo）里
+      // 也有 <video>，但它不是题目素材，地址还常常 404；把它当成视频去转写
+      // 只会白白等一遍并报“转写失败”。
+      if (
+        element.hasAttribute("data-xcontainerreplayvideo") ||
+        element.hasAttribute("data-xcontainerreplayaudio") ||
+        element.getAttribute("data-controltype") === "vvideo" ||
+        element.closest("[data-xcontainer='video'], [data-xcontainer='audio'], .my_record_video_photo")
+      ) {
+        continue;
+      }
       const source =
         element.currentSrc ||
         element.src ||
@@ -2852,6 +2867,12 @@
   }
 
   async function run(settings) {
+    // 面板开关改的是模块设置；轮询拿到的 settings 可能还是旧快照，这里以本地
+    // 开关为准，避免面板勾上了、实际还在用旧值。
+    settings = Object.assign({}, settings, {
+      auto_submit: autoSubmitEnabled,
+      fill_direct: directFillEnabled,
+    });
     if (running) return;
     const page = detectPage();
     pageMode = page.kind;
@@ -2992,7 +3013,11 @@
           <button type="button" class="foc-start" data-role="start">开始</button>
           <button type="button" class="foc-stop" data-role="stop">停止</button>
         </div>
-        <div class="foc-note">只回填答案，不会点击提交。提交前请自己核对。</div>
+        <div class="foc-toggles">
+          <label class="foc-auto"><input type="checkbox" data-role="auto-submit" /> 自动提交</label>
+          <label class="foc-auto"><input type="checkbox" data-role="fill-direct" /> 直接生成</label>
+        </div>
+        <div class="foc-note">关闭“自动提交”时只回填答案、不点提交；开启后答完会直接提交。</div>
       </div>`;
     const style = document.createElement("style");
     style.id = `${PANEL_ID}-style`;
@@ -3022,6 +3047,9 @@
       #${PANEL_ID} .foc-start{border:1px solid #2f6fed;background:#2f6fed;color:#fff;}
       #${PANEL_ID} .foc-stop{border:1px solid #cfd8e6;background:#fff;color:#172033;}
       #${PANEL_ID} button:disabled{opacity:.45;cursor:not-allowed;}
+      #${PANEL_ID} .foc-toggles{display:flex;flex-wrap:wrap;gap:2px 14px;margin-top:7px;}
+      #${PANEL_ID} .foc-auto{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#334055;cursor:pointer;user-select:none;}
+      #${PANEL_ID} .foc-auto input{width:13px;height:13px;margin:0;accent-color:#2f6fed;}
       #${PANEL_ID} .foc-note{margin-top:7px;color:#8a94a6;font-size:10px;line-height:1.4;}
       @media (prefers-color-scheme: dark){
         #${PANEL_ID}{background:#1a2130;color:#e7edf7;border-color:#3a4760;}
@@ -3137,6 +3165,32 @@
         stop.disabled = false;
       }
     });
+    const autoSubmit = host.querySelector('[data-role="auto-submit"]');
+    if (autoSubmit) {
+      autoSubmit.addEventListener("change", () => {
+        const enabled = Boolean(autoSubmit.checked);
+        autoSubmitEnabled = enabled;
+        void request("set-option", { key: "auto_submit", value: enabled }, 1).catch((error) => {
+          autoSubmitEnabled = !enabled;
+          autoSubmit.checked = autoSubmitEnabled;
+          log(`自动提交开关没有保存：${error.message || error}`, "error");
+        });
+        log(autoSubmitEnabled ? "已开启自动提交" : "已关闭自动提交", "warn");
+      });
+    }
+    const directToggle = host.querySelector('[data-role="fill-direct"]');
+    if (directToggle) {
+      directToggle.addEventListener("change", () => {
+        const enabled = Boolean(directToggle.checked);
+        directFillEnabled = enabled;
+        void request("set-option", { key: "fill_direct", value: enabled }, 1).catch((error) => {
+          directFillEnabled = !enabled;
+          directToggle.checked = directFillEnabled;
+          log(`直接生成开关没有保存：${error.message || error}`, "error");
+        });
+        log(directFillEnabled ? "已开启直接生成" : "已关闭直接生成", "warn");
+      });
+    }
     renderPanel();
     return host;
   }
@@ -3168,6 +3222,10 @@
     const stop = host.querySelector('[data-role="stop"]');
     if (start) start.disabled = running;
     if (stop) stop.disabled = !running && !halted;
+    const autoSubmitBox = host.querySelector('[data-role="auto-submit"]');
+    if (autoSubmitBox) autoSubmitBox.checked = autoSubmitEnabled;
+    const directBox = host.querySelector('[data-role="fill-direct"]');
+    if (directBox) directBox.checked = directFillEnabled;
   }
 
   // -- poll loop ----------------------------------------------------------
@@ -3199,6 +3257,12 @@
       }
       if (response && typeof response.generic_fallback === "boolean") {
         allowGeneric = response.generic_fallback;
+      }
+      if (response && response.settings && typeof response.settings === "object") {
+        settingsSnapshot = response.settings;
+        autoSubmitEnabled = response.settings.auto_submit === true;
+        directFillEnabled = response.settings.fill_direct === true;
+        if (isTop) renderPanel();
       }
       if (response && typeof response.revision === "number") {
         // revision 只在开始/停止时递增：重新点“开始”才算新的一轮，清掉

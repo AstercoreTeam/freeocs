@@ -326,6 +326,26 @@ class WelearnModule(Module):
                 self._touch()
 
     # -- page agent --------------------------------------------------------
+    def _set_option(self, payload: dict[str, Any]) -> dict[str, Any]:
+        key = str(payload.get("key", "") or "")
+        if key not in {"auto_submit", "fill_direct", "auto_advance", "auto_speak"}:
+            raise ModuleError(f"不支持的设置项：{key}")
+        value = bool(payload.get("value"))
+        try:
+            self.ctx.settings.set(key, value)
+        except Exception as exc:  # noqa: BLE001
+            raise ModuleError(f"无法保存设置：{exc}") from exc
+        labels = {
+            "auto_submit": "自动提交",
+            "fill_direct": "填空直接填写",
+            "auto_advance": "自动进入下一节",
+            "auto_speak": "口语自动合成",
+        }
+        with self._lock:
+            self._message = f"{labels.get(key, key)}{'已开启' if value else '已关闭'}"
+            self._touch()
+        return {"ok": True, "key": key, "value": value, "message": self._message}
+
     def handle_agent_request(self, method: str, payload: dict[str, Any]) -> Any:
         handlers = {
             "poll": self._poll,
@@ -336,6 +356,7 @@ class WelearnModule(Module):
             "tts": self._tts,
             "start": lambda _payload: (self.start(), self.status())[1],
             "stop": lambda _payload: (self.stop(), self.status())[1],
+            "set-option": self._set_option,
             "storage-load": self._storage_load,
             "storage-save": self._storage_save,
             "navigate": self._navigate,
