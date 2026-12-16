@@ -156,7 +156,7 @@ def _loaded_models_memory() -> tuple[int, list[str]]:
             from .model_inventory import ollama_endpoint
 
             endpoint = ollama_endpoint()
-            response = httpx.get(f"{endpoint}/api/ps", timeout=0.35)
+            response = httpx.get(f"{endpoint}/api/ps", timeout=0.35, trust_env=False)
             if response.status_code == 200:
                 payload = response.json()
                 for item in payload.get("models") or []:

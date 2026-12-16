@@ -307,3 +307,40 @@ def test_welearn_storage_roundtrip_and_corruption(
     finally:
         host.close()
         manager.close()
+
+
+def test_welearn_new_courseware_embedded_answers_and_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026 AI 课件：内嵌答案直填、写作范文与提交/清记忆修复的静态回归断言。"""
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        entry = host.get("welearn")
+        assert entry is not None
+        agent = (entry.package.root / "web" / "page-agent.js").read_text(encoding="utf-8")
+        for marker in (
+            "function activeCoursewareRoot()",
+            "function pageAlreadySubmitted()",
+            "function firstSolutionVariant(",
+            "function fillEmbeddedAnswers(",
+            "function fillWriting(",
+            "function writingSampleText(",
+            "function reflectionFallbackAnswer(",
+            "口语模型作答失败，改用备用口语稿",
+            "function autoSubmit(",
+            'page.querySelector("article, section, .body, .part_title")',
+            'element.closest("[data-submitted]")',
+            'root.querySelectorAll(\'input[data-itemtype="input"][data-solution]\')',
+            "reflectionFallbackAnswer(textOf(wrapper.parentElement || wrapper))",
+            "clearedHandled",
+            "await clearHandled()",
+            "必须看渲染后文字",
+        ):
+            assert marker in agent
+        clear_block = agent.split("async function clearHandled()", 1)[1].split(
+            "// 同一标签页里", 1
+        )[0]
+        assert "clearClaims();" not in clear_block
+    finally:
+        host.close()
+        manager.close()

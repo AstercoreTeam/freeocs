@@ -3,7 +3,7 @@
   "api_version": 1,
   "id": "welearn",
   "name": "WE Learn",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "type": "module",
   "description": "WE Learn 随行课堂适配：目录自动进入任务；经典课件按答案数据回填，AI 课件用模型回填选择、判断、填空、问答与匹配；听力用 faster-whisper 转写，口语用 KokoClone 合成，连线题用虚拟鼠标。",
   "author": "llmFWL",

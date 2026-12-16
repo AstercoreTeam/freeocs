@@ -95,7 +95,9 @@ def test_describe_installations_lists_ollama_models(
                 ]
             }
 
-    monkeypatch.setattr(model_inventory.httpx, "get", lambda url, timeout: FakeResponse())
+    monkeypatch.setattr(
+        model_inventory.httpx, "get", lambda url, timeout, **_kwargs: FakeResponse()
+    )
 
     report = describe_installations(tmp_path / "models")
 
@@ -109,7 +111,7 @@ def test_describe_installations_lists_ollama_models(
 def test_describe_installations_survives_unreachable_ollama(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail(url: str, timeout: float) -> None:
+    def fail(url: str, timeout: float, **_kwargs: object) -> None:
         raise model_inventory.httpx.ConnectError("connection refused")
 
     monkeypatch.setattr(model_inventory.httpx, "get", fail)

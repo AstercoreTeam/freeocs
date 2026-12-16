@@ -46,10 +46,13 @@ let s='';const u=new Uint8Array(buf);for(let i=0;i<u.length;i++)s+=String.fromCh
 """
 
 
-def poll_stub(*, active=True, auto_submit=False, auto_advance=True, extra=""):
+def poll_stub(
+    *, active=True, auto_submit=False, auto_advance=True, short_answer=None, extra=""
+):
     active_js = "true" if active else "false"
     advance_js = "true" if auto_advance else "false"
     submit_js = "true" if auto_submit else "false"
+    short_js = json.dumps(short_answer)
     return (
         "window.__answers=[];window.__reqs=[];"
         + extra
@@ -72,6 +75,7 @@ def poll_stub(*, active=True, auto_submit=False, auto_advance=True, extra=""):
         + "if(p.endsWith('/answer')){window.__answers.push(o.body.question);"
         + "const q=o.body.question||{};if(q.type==='fill'){const n=q.blanks||1;"
         + "return {answers:Array.from({length:n},(_,i)=>'ans'+(i+1))};}"
+        + f"const short={short_js};if(short!==null) return {{answers:[short]}};"
         + "return {answers:['B']};}return {ok:true};}};"
     )
 
@@ -180,6 +184,344 @@ def case_matching(browser):
     values = page.evaluate("() => [...document.querySelectorAll('.matching_subject input')].map(e=>e.value)")
     page.close()
     return values == ["B", "C"], values
+
+
+NEW_SUBMIT_JS = """
+function newSubmit(btn) {
+  window.__submitted = (window.__submitted || 0) + 1;
+  document.querySelectorAll(
+    '[data-controltype="filling"], [data-controltype="fillinglong"], ' +
+    '[data-controltype="choice"], [data-controltype="multichoice"], ' +
+    '[data-controltype="writing"]'
+  ).forEach((el) => el.setAttribute('data-submitted', ''));
+  btn.style.display = 'none';
+}
+"""
+
+
+def case_real_filling_direct(browser):
+    """新版 pagecontrol 填空直接使用 DOM 内嵌 data-solution，不调用模型。"""
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-fill"><div data-controltype="group">
+        <section><div class="body"><article class="block_white"><div class="white_frame">
+          <div data-controltype="filling" isblur="/">
+            <span data-itemtype="sn">1)</span><input type="text" data-itemtype="input" data-solution="hearing">
+          </div>
+          <div data-controltype="filling" isblur="/">
+            <span data-itemtype="sn">2)</span><input type="text" data-itemtype="input" data-solution="eighteen/18">
+          </div>
+          <div class="cmdbox">
+            <a data-controltype="submit" class="cmd cmd_submit" onclick="newSubmit(this)">Submit</a>
+          </div>
+        </div></article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>""" + NEW_SUBMIT_JS + """</script></body></html>"""
+    page = open_page(browser, "real-fill.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(5200)
+    data = page.evaluate(
+        """() => ({
+          values: [...document.querySelectorAll('input')].map(e => e.value),
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0,
+          status: document.querySelector('[data-role=status]')?.textContent || ''
+        })"""
+    )
+    page.close()
+    return (
+        data["values"] == ["hearing", "eighteen"]
+        and data["answers"] == 0
+        and data["submitted"] == 1
+        and data["next"] == 1
+    ), data
+
+
+def case_real_fillinglong_reference(browser):
+    """新版长填空：优先 data-solution，缺失时取隐藏参考答案。"""
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-long"><div data-controltype="group">
+        <section><div class="body"><article class="block_white"><div class="white_frame">
+          <div data-controltype="fillinglong" isblur="/">
+            <textarea data-itemtype="textarea" data-solution="first answer/second answer"></textarea>
+          </div>
+          <div data-controltype="fillinglong" isblur="/">
+            <textarea data-itemtype="textarea" data-solution=""></textarea>
+            <div data-itemtype="result" style="display:none">
+              <div><span>•</span><span>Reference point one.</span></div>
+              <div><span>•</span><span>Reference point two.</span></div>
+            </div>
+          </div>
+          <div class="cmdbox">
+            <a data-controltype="submit" class="cmd cmd_submit" onclick="newSubmit(this)">Submit</a>
+          </div>
+        </div></article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>""" + NEW_SUBMIT_JS + """</script></body></html>"""
+    page = open_page(browser, "real-long.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(5200)
+    data = page.evaluate(
+        """() => ({
+          values: [...document.querySelectorAll('textarea')].map(e => e.value),
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0
+        })"""
+    )
+    page.close()
+    return (
+        data["values"]
+        == ["first answer", "Reference point one. Reference point two."]
+        and data["answers"] == 0
+        and data["submitted"] == 1
+        and data["next"] == 1
+    ), data
+
+
+def case_real_choice_embedded(browser):
+    """新版 choice/multichoice：按 data-solution 标记直接点正确选项。"""
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-choice"><div data-controltype="group">
+        <section><div class="body"><article class="block_white"><div class="white_frame">
+          <div class="normal_choice">
+            <div data-controltype="choice">
+              <span data-itemtype="stem">Choose the right one.</span>
+              <ul data-itemtype="options">
+                <li><span>A) wrong</span></li>
+                <li data-solution=""><span>B) right</span></li>
+              </ul>
+            </div>
+          </div>
+          <div class="normal_choice">
+            <div data-controltype="multichoice">
+              <span data-itemtype="stem">Choose all right ones.</span>
+              <ul data-itemtype="options">
+                <li data-solution=""><span>A. one</span></li>
+                <li><span>B. wrong</span></li>
+                <li data-solution=""><span>C. three</span></li>
+              </ul>
+            </div>
+          </div>
+          <div class="cmdbox">
+            <a data-controltype="submit" class="cmd cmd_submit" onclick="newSubmit(this)">Submit</a>
+          </div>
+        </div></article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>
+    """ + NEW_SUBMIT_JS + """
+    document.querySelectorAll('[data-controltype="choice"] [data-itemtype=options] > li').forEach((li) => {
+      li.addEventListener('click', () => {
+        li.closest('[data-controltype]').querySelectorAll('[data-choiced]').forEach(x => x.removeAttribute('data-choiced'));
+        li.setAttribute('data-choiced', '');
+      });
+    });
+    document.querySelectorAll('[data-controltype="multichoice"] [data-itemtype=options] > li').forEach((li) => {
+      li.addEventListener('click', () => {
+        if (li.hasAttribute('data-choiced')) li.removeAttribute('data-choiced');
+        else li.setAttribute('data-choiced', '');
+      });
+    });
+    </script></body></html>"""
+    page = open_page(browser, "real-choice.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(5200)
+    data = page.evaluate(
+        """() => ({
+          selected: [...document.querySelectorAll('[data-itemtype=options]')].map(
+            ul => [...ul.children].map((li, i) => li.hasAttribute('data-choiced') ? i : -1).filter(i => i >= 0)
+          ),
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0
+        })"""
+    )
+    page.close()
+    return (
+        data["selected"] == [[1], [0, 2]]
+        and data["answers"] == 0
+        and data["submitted"] == 1
+        and data["next"] == 1
+    ), data
+
+
+def case_real_writing(browser):
+    """新版写作：先点写作入口打开隐藏编辑框，再用模型作文提交。"""
+    long_answer = " ".join(["dream"] * 125)
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-writing"><div data-controltype="group">
+        <section><div class="body"><article class="block_white">
+          <div class="common_writing">
+            <div class="writing_create" onclick="document.querySelector('.writting_pageBox').style.display='block'">开始写作</div>
+          </div>
+          <div class="writting_pageBox" style="display:none">
+            <div data-controltype="writing" data-question="Work individually on a paragraph about My Dream Job. You must write a paragraph of no less than 120 words.">
+              <textarea data-itemtype="textarea"></textarea>
+            </div>
+            <div class="cmdbox">
+              <a data-controltype="submit" class="cmd cmd_submit" onclick="newSubmit(this)">Submit</a>
+            </div>
+          </div>
+        </article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>""" + NEW_SUBMIT_JS + """</script></body></html>"""
+    page = open_page(
+        browser,
+        "real-writing.html",
+        html,
+        poll_stub(auto_submit=True, short_answer=long_answer),
+    )
+    page.wait_for_timeout(7200)
+    data = page.evaluate(
+        """() => ({
+          value: document.querySelector('textarea').value,
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0,
+          visible: !!document.querySelector('.writting_pageBox').offsetWidth
+        })"""
+    )
+    page.close()
+    return (
+        data["value"] == long_answer
+        and data["answers"] == 1
+        and data["submitted"] == 1
+        and data["next"] == 1
+        and data["visible"] is True
+    ), {**data, "value": data["value"][:40], "length": len(data["value"])}
+
+
+def case_real_already_submitted(browser):
+    """新版已提交页直接跳过，不重复调用模型，也不重复点击提交。"""
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-done"><div data-controltype="group">
+        <section><div class="body"><article class="block_white"><div class="white_frame">
+          <div data-controltype="filling" data-submitted="">
+            <input type="text" data-itemtype="input" data-solution="already" readonly value="already">
+          </div>
+          <div class="cmdbox">
+            <a data-controltype="submit" class="cmd cmd_submit" style="display:none"
+               onclick="window.__submitted=(window.__submitted||0)+1">Submit</a>
+          </div>
+        </div></article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    </body></html>"""
+    page = open_page(browser, "real-done.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(4200)
+    data = page.evaluate(
+        """() => ({
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0,
+          status: document.querySelector('[data-role=status]')?.textContent || ''
+        })"""
+    )
+    page.close()
+    return (
+        data["answers"] == 0 and data["submitted"] == 0 and data["next"] == 1
+    ), data
+
+
+def case_real_writing_sample(browser):
+    """写作题有课件范文时直接用范文，模型不可用也能完成提交。"""
+    sample = "<h4>My Dream Job</h4><div>" + " ".join(["career"] * 130) + "</div>"
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-writing-sample"><div data-controltype="group">
+        <section><div class="body"><article class="block_white">
+          <div class="common_writing">
+            <div class="writing_create" onclick="document.querySelector('.writting_pageBox').style.display='block'">开始写作</div>
+          </div>
+          <div class="samplePageBox" style="display:none"><div class="samplePage"><div class="samplecon">""" + sample + """</div></div></div>
+          <div class="writting_pageBox" style="display:none">
+            <div data-controltype="writing" data-question="Write a paragraph about My Dream Job. You must write a paragraph of no less than 120 words.">
+              <textarea data-itemtype="textarea"></textarea>
+            </div>
+            <div class="cmdbox">
+              <a data-controltype="submit" class="cmd cmd_submit" onclick="newSubmit(this)">Submit</a>
+            </div>
+          </div>
+        </article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>""" + NEW_SUBMIT_JS + """</script></body></html>"""
+    expected = " ".join(["career"] * 130)
+    page = open_page(
+        browser,
+        "real-writing-sample.html",
+        html,
+        poll_stub(auto_submit=True, short_answer="unused model answer"),
+    )
+    page.wait_for_timeout(5200)
+    data = page.evaluate(
+        """() => ({
+          value: document.querySelector('textarea').value,
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0
+        })"""
+    )
+    page.close()
+    return (
+        data["value"] == expected
+        and data["answers"] == 0
+        and data["submitted"] == 1
+        and data["next"] == 1
+    ), {**data, "value": data["value"][:40], "length": len(data["value"])}
+
+
+def case_real_open_question_fallback(browser):
+    """只有 (Answers may vary.) 的开放题兜底填充，不因模型不可用而跳过。"""
+    html = """<html><body>
+    <div data-controltype="pagecontrol"><ul>
+      <li data-controltype="page" data-scoid="mock-open"><div data-controltype="group">
+        <section><div class="body"><article class="block_white"><div class="white_frame">
+          <div class="subjective">
+            <div>Which part of Yeh’s life stories touches you the most?
+              <div data-controltype="fillinglong" isblur="/">
+                <textarea data-itemtype="textarea" data-solution=""></textarea>
+                <div data-itemtype="result">(Answers may vary.)</div>
+              </div>
+            </div>
+          </div>
+          <div class="cmdbox">
+            <a data-controltype="submit" class="cmd cmd_submit" onclick="newSubmit(this)">Submit</a>
+          </div>
+        </div></article></div></section>
+      </div></li>
+    </ul></div>
+    <div class="nextcmd" onclick="window.__next=(window.__next||0)+1">下节</div>
+    <script>""" + NEW_SUBMIT_JS + """</script></body></html>"""
+    page = open_page(browser, "real-open.html", html, poll_stub(auto_submit=True))
+    page.wait_for_timeout(5200)
+    data = page.evaluate(
+        """() => ({
+          value: document.querySelector('textarea').value,
+          answers: window.__answers.length,
+          submitted: window.__submitted || 0,
+          next: window.__next || 0
+        })"""
+    )
+    page.close()
+    return (
+        "Yeh" in data["value"]
+        and data["answers"] == 0
+        and data["submitted"] == 1
+        and data["next"] == 1
+    ), data
 
 
 def case_word_skip(browser):
@@ -469,6 +811,13 @@ CASES = [
     ("填空直接填写模式", case_cloze_direct_fill),
     ("AI 选择", case_choice),
     ("AI 匹配", case_matching),
+    ("新版内嵌答案填空", case_real_filling_direct),
+    ("新版长填空参考答案", case_real_fillinglong_reference),
+    ("新版内嵌答案选择/多选", case_real_choice_embedded),
+    ("新版写作打开编辑器", case_real_writing),
+    ("新版写作使用范文", case_real_writing_sample),
+    ("新版开放题无模型兜底", case_real_open_question_fallback),
+    ("新版已提交页跳过", case_real_already_submitted),
     ("单词内容页跳过", case_word_skip),
     ("无法填写题目跳过", case_unfillable_skip),
     ("自动提交并下一节", case_submit_advance),

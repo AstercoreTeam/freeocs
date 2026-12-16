@@ -1,6 +1,6 @@
 # 15 · WE Learn 模块
 
-> 状态：v0.3.8（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交、录音作业只交一次；新增备选卡选词、无题干选择题、跳过已完成页面继续推进、双 frame 去重）
+> 状态：v0.3.9（目录、课件、听力转写、口语合成、Reading Aloud 逐句朗读、匹配、自动提交、主观题改写、填空题对齐校验与直接填写开关、AI 课件提交按钮兼容、同页不重复提交、录音作业只交一次、备选卡选词、无题干选择题、跳过已完成页面继续推进、双 frame 去重；新增新版 pagecontrol 课件的内嵌答案直填、写作题范文与编辑弹窗、已提交页识别、提交成功判定修复与重新开始清除记忆）
 >
 > 模块包：[`packages/src/welearn`](../packages/src/welearn)（`id: welearn`）
 
@@ -117,6 +117,36 @@ AI 增强版（`centercourseware…/…AI/unit_01/main6.html`，普通 HTML + `d
 
 课件自身会把作答存到 `localStorage`（键形如
 `<uid>_<bookid>_<sco>_<questionid>`），刷新后可恢复；Agent 只写不提交。
+
+### 5.1 2026 AI 增强版 pagecontrol 课件（新版结构）
+
+`2026` 版 AI 增强版课件仍加载 `centercourseware.sflep.com/…AI/unit_01/mainN.html`，但 DOM 和
+旧版 `.normal_choice` / `.normal_filling` 不同：一个 `pagecontrol` 里按 `li[data-controltype="page"]`
+存放当前节内容，题型用 `data-controltype` 标注，正确答案通常直接嵌在 DOM 中：
+
+| 控件 | 结构与答案来源 | 回填方式 |
+| --- | --- | --- |
+| `filling` | `div[data-controltype="filling"]` 内 `input[data-itemtype="input"][data-solution]`；多答案以 `isblur` 分隔符（通常是 `/`）分开 | 取第一个答案候选直接写入，触发 `focus/input/keyup/change/blur/blur`；不调用模型。`ChooseBox` 内的选词填空仍走 §11.3 点击备选卡 |
+| `fillinglong` | `div[data-controltype="fillinglong"]` 内 `textarea[data-itemtype="textarea"]`；无 `data-solution` 时同题 `[data-itemtype="result"]` 常含参考答案/要点 | 先用 `data-solution`，否则取同题隐藏 `result` 文本（去掉 `•` 和 `(Answers may vary.)` 前缀）；只剩 `(Answers may vary.)` 的开放题在模型不可用时用贴合题意的兜底回答 |
+| `choice` / `multichoice` | `div[data-controltype="choice"|"multichoice"]`，正确选项的 `<li>` 带 `data-solution` 属性（值可能为空串） | 读取带 `data-solution` 的选项下标直接点击正确项；单选若已选对不重复点，多选按当前 `data-choiced` 与目标集合的差量点击；无正确标记时才回退模型 |
+| `writing` | `div[data-controltype="writing"]` 的 `textarea` 和提交按钮在 `.writting_pageBox` 弹窗里，初始隐藏；题目要求放 `data-question`；页面 `.samplePageBox .samplecon` 带课件范文 | 先点 `.writing_create` / `.writing_edit` 打开编辑器（jQuery ready 未绑定时会重试一次），优先用范文填满字数，否则请求模型作文（不足 `no less than N words` 时重试一次）；模型失败不中断整页 |
+| 已提交页 | `li[data-controltype="page"]` 内的题型控件都带 `data-submitted`；`input[type=text][data-solution]` 本身不能区分（提交页会加 `readonly` 且无 `data-submitted` 也可由提交状态判断；选词卡除外） | `pageAlreadySubmitted()` 为真时不再调用模型、不再点提交，直接标记已处理并进入下一节 |
+
+本章节不依赖模型的两类关键修复：
+
+- **提交成功判定**：旧 `submittedNow()` 把所有 `[data-model*="已提交"]` 元素都当成已提交，但写作页
+  `submitinfo` 的 `data-model` 模板本来就含“您已提交[SubmitCount]次”，导致刚点 Submit 还没确认
+  就误判成功并跳走，习作其实没交上。现在只认渲染后的实际文本（仍是“尚未提交。”就继续等确认框），
+  并在同一个轮询里同时检测确认框、拒绝提示和 `data-submitted`；点击确认后等待真实提交状态，
+  不再先固定等 5~6 秒。
+- **重新开始清除记忆**：`store.save()` 合并两个 frame 的 `handledPages` 时会用远端旧值把本地清空
+  又盖回来，且 `clearHandled()` 不等待保存。现在显式清空（`{}`）优先覆盖远端并等待
+  `store.commit()`，确保重新点“开始”后此前误标/需重试的页面会重新进入。
+
+实测：新版课程 218 个任务中，`filling` / `fillinglong` / `choice` / `multichoice` / 写作 / 选择卡
+题型均由页面内嵌答案直接完成；`m-1-1-33 Self Test 1` 自动提交首次正确率 100%；`m-1-3-34
+Self Test 2` 的 4 道选择 + 10 个选词卡 + 10 个匹配题全部完成并自动提交；`m-1-4-1` 开放题在
+模型不可用时由兜底回答完成；`m-1-1-26` 写作自动打开编辑器填写 134 词范文并提交成功。
 
 ## 6. 答案数据
 
@@ -411,7 +441,8 @@ Speaking 这种录音题还是会一次次交新作品（真机上攒到 20 个�
 其中 Vocabulary Quiz、Translation 走普通填空/主观题，Information Matching 走 §11.3
 的备选卡。`Self Test 2 (CET-oriented)`（`m-1-1-34`）的 News 选择题带
 `class="withoutstem"`，题干要从兄弟节点取（见 §5）。
-新版本课件如果改了 `et-*` 或 `data-controltype` 结构，需要同步更新选择器。
+2026 版 pagecontrol 课件见 §5.1；它把正确答案直接放在 DOM 中，因此绝大多数页面无需模型即可
+完成。新版本课件如果改了 `et-*` 或 `data-controltype` 结构，需要同步更新选择器。
 
 ## 14. 来源
 

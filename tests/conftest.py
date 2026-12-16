@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import urllib.request
+
 import pytest
 
 from freeocs.capabilities import CapabilityRegistry
@@ -23,9 +25,22 @@ FIXTURE = ROOT / "tests" / "fixtures" / "demo_module"
 def _isolate_proxy_environment(monkeypatch):
     # httpx parses NO_PROXY entries; bracketed IPv6 such as "[::1]" makes its
     # URLPattern raise InvalidURL.  Tests talk to 127.0.0.1 only, so drop the
-    # developer/CI proxy variables for every test.
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+    # developer/CI proxy variables for every test, and disable Windows registry
+    # fallback (urllib.request.getproxies() falls back to getproxies_registry()
+    # whenever env vars are empty).
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
         monkeypatch.delenv(name, raising=False)
+    if hasattr(urllib.request, "getproxies_registry"):
+        monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {})
 
 
 @pytest.fixture()

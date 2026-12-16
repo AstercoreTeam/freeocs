@@ -152,20 +152,35 @@
         } catch (_) {
           remote = {};
         }
-        const mergedHandled = { ...(remote.handledPages || {}) };
-        for (const [name, at] of Object.entries(this.data.handledPages || {})) {
-          mergedHandled[name] = Math.max(Number(mergedHandled[name] || 0), Number(at || 0));
-        }
-        const mergedClaims = { ...(remote.claimPages || {}) };
-        for (const [name, claim] of Object.entries(this.data.claimPages || {})) {
-          const current = mergedClaims[name];
-          if (!current || Number(claim && claim.ts ? claim.ts : 0) > Number(current.ts || 0)) {
-            mergedClaims[name] = claim;
-          }
-        }
         const data = { ...remote, ...this.data };
-        if (Object.keys(mergedHandled).length) data.handledPages = mergedHandled;
-        if (Object.keys(mergedClaims).length) data.claimPages = mergedClaims;
+        // 空对象代表本帧显式清空（用户重新点“开始”），不能被远端旧状态合并回来。
+        const clearedHandled =
+          Object.prototype.hasOwnProperty.call(this.data, HANDLED_KEY) &&
+          Object.keys(this.data[HANDLED_KEY] || {}).length === 0;
+        if (clearedHandled) {
+          data.handledPages = {};
+        } else {
+          const mergedHandled = { ...(remote.handledPages || {}) };
+          for (const [name, at] of Object.entries(this.data.handledPages || {})) {
+            mergedHandled[name] = Math.max(Number(mergedHandled[name] || 0), Number(at || 0));
+          }
+          if (Object.keys(mergedHandled).length) data.handledPages = mergedHandled;
+        }
+        const clearedClaims =
+          Object.prototype.hasOwnProperty.call(this.data, CLAIM_KEY) &&
+          Object.keys(this.data[CLAIM_KEY] || {}).length === 0;
+        if (clearedClaims) {
+          data.claimPages = {};
+        } else {
+          const mergedClaims = { ...(remote.claimPages || {}) };
+          for (const [name, claim] of Object.entries(this.data.claimPages || {})) {
+            const current = mergedClaims[name];
+            if (!current || Number(claim && claim.ts ? claim.ts : 0) > Number(current.ts || 0)) {
+              mergedClaims[name] = claim;
+            }
+          }
+          if (Object.keys(mergedClaims).length) data.claimPages = mergedClaims;
+        }
         this.data = data;
         await request("storage-save", { data: this.data, agent_id: CLIENT_ID }, 1);
         this.dirty = false;
@@ -220,12 +235,20 @@
     void store.commit();
   }
 
-  function clearHandled() {
+  async function clearHandled() {
+    let changed = false;
     if (Object.keys(handledPages()).length) {
       store.data[HANDLED_KEY] = {};
-      void store.commit();
+      changed = true;
+    } else if (!Object.prototype.hasOwnProperty.call(store.data, HANDLED_KEY)) {
+      store.data[HANDLED_KEY] = {};
+      changed = true;
     }
-    clearClaims();
+    if (Object.keys(claims()).length || !Object.prototype.hasOwnProperty.call(store.data, CLAIM_KEY)) {
+      store.data[CLAIM_KEY] = {};
+      changed = true;
+    }
+    if (changed) await store.commit();
   }
 
   // 同一个标签页里常常有两个 Agent 实例（外层播放器 + 课件 iframe，或者课件自己
@@ -499,6 +522,9 @@
         ".normal_choice, .normal_filling, .subjective, .matching_subject, " +
           ".cmd_submit, .cmdbox, .exer_bg, .wordslist, .newwordsdetailpage, " +
           ".wordsdetailpage, " +
+          // 新版课件（2026 AI 增强版）用 pagecontrol 承载整节内容，题型挂在
+          // data-controltype 上；口语/写作页甚至没有可见的 cmd_submit。
+          '[data-controltype="pagecontrol"], [data-controltype="page"], ' +
           // Reading Aloud 只有逐句录音控件，没有上面这些容器。
           'div[data-controltype="record"][data-script]'
       )
@@ -1143,6 +1169,162 @@
     return output.replace(/[ \t]+/g, " ").replace(/\n{2,}/g, "\n").trim();
   }
 
+  // 当前激活的课件页。新版课件一个 HTML 里同时带着课件的骨架页和特殊的
+  // “操练/错题集/生词本”页，直接查 document 会扫到隐藏页面里的空结果面板
+  // 和不可见控件；这里优先定位真正装题目的那个 page 节点。
+  function activeCoursewareRoot() {
+    const pages = [...document.querySelectorAll('[data-controltype="page"]')];
+    for (const page of pages) {
+      if (page.querySelector("article, section, .body, .part_title")) return page;
+    }
+    return document;
+  }
+
+  function submittedControl(element) {
+    return Boolean(element && element.closest && element.closest("[data-submitted]"));
+  }
+
+  function coursewareQuestionControls() {
+    const root = activeCoursewareRoot();
+    return [
+      ...root.querySelectorAll(
+        '[data-controltype="choice"], [data-controltype="multichoice"], ' +
+          '[data-controltype="filling"], [data-controltype="fillinglong"], ' +
+          '[data-controltype="writing"], [data-controltype="improve"]'
+      ),
+    ];
+  }
+
+  function pageAlreadySubmitted() {
+    const controls = coursewareQuestionControls();
+    if (!controls.length) return false;
+    return controls.every((element) => submittedControl(element));
+  }
+
+  // 新版课件把正确答案直接写在 DOM 里：
+  //   filling / fillinglong: input|textarea[data-solution="..."]
+  //   choice / multichoice: 正确选项的 <li> 带 data-solution 属性（值可能为空）
+  // 填空题的多答案用 isblur 指定的分隔符（通常是 /）隔开，例如
+  // "eighteen/18"、"uncomfortable/shocked"。任选一个即可判对，这里取第一个。
+  function firstSolutionVariant(raw, wrapper) {
+    let text = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    const separator =
+      wrapper && wrapper.getAttribute ? wrapper.getAttribute("isblur") : "";
+    if (separator && separator !== "." && text.includes(separator)) {
+      const parts = text
+        .split(separator)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (parts.length) text = parts[0];
+    }
+    return text;
+  }
+
+  function referenceText(element) {
+    if (!element) return "";
+    let text = String(element.innerText || element.textContent || "")
+      .replace(/\u00a0/g, " ")
+      .replace(/[•●▪]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    // 部分 Warming Up 题目的参考答案以 "(Answers may vary.)" 开头，
+    // 后面才是示例答案；只剥掉这个标记，示例内容仍可作为答案填入。
+    text = text.replace(/^\(\s*answers? may vary\.?\s*\)\s*/i, "").trim();
+    return text;
+  }
+
+  function reflectionFallbackAnswer(taskText) {
+    const task = String(taskText || "").toLowerCase();
+    if (/yeh|chia-ying|classical chinese poetry/.test(task)) {
+      if (/inspiration|devotion/.test(task)) {
+        return "Yeh's devotion to classical Chinese poetry inspires me to value traditional culture and to pursue what I love with patience and perseverance.";
+      }
+      return "The part of Yeh's life story that touches me most is how she healed her pain with poetry and devoted herself to classical Chinese poetry.";
+    }
+    if (/safe water|water problem|water supplies/.test(task)) {
+      return "The fact that so many people still lack access to safe water impresses me most. We should protect water sources, save water in daily life, and support better water facilities for communities in need.";
+    }
+    if (/put down your phone|key message.*song|music video/.test(task)) {
+      return "The key message of the song is that we should put down our phones and pay more attention to people and things in the real world. I think we should spend less time on screens and enjoy real-life experiences.";
+    }
+    return "In my opinion, this question encourages us to reflect on the passage and connect it with our own life. The message is meaningful and worth putting into practice.";
+  }
+
+  function setNativeValue(element, value) {
+    const text = String(value == null ? "" : value);
+    try {
+      const proto =
+        element.tagName === "TEXTAREA"
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(element, text);
+      else element.value = text;
+    } catch (_) {
+      element.value = text;
+    }
+  }
+
+  async function fillEmbeddedAnswers(settings) {
+    const root = activeCoursewareRoot();
+    let filled = 0;
+
+    // 普通填空：直接使用 data-solution，不再让模型猜（多答案取第一个）。
+    for (const field of [
+      ...root.querySelectorAll('input[data-itemtype="input"][data-solution]'),
+    ]) {
+      if (!visible(field) || field.disabled || field.readOnly) continue;
+      if (field.closest("[data-submitted], [data-choosebox]")) continue;
+      const wrapper = field.closest(
+        '[data-controltype="filling"], .normal_filling'
+      );
+      const answer = firstSolutionVariant(
+        field.getAttribute("data-solution"),
+        wrapper
+      );
+      if (!answer) continue;
+      if (String(field.value || "").trim() !== answer) {
+        field.focus();
+        setNativeValue(field, answer);
+        fireInput(field);
+      }
+      filled += 1;
+    }
+
+    // 长文本/翻译/问答：优先 data-solution；为空时取同题隐藏的参考答案
+    // [data-itemtype=result]（如 Understanding the Text 的要点、Understanding
+    // the Text 的段落匹配等）。只有 "(Answers may vary.)" 的开放题留给模型。
+    for (const area of [
+      ...root.querySelectorAll('textarea[data-itemtype="textarea"]'),
+    ]) {
+      const wrapper = area.closest('[data-controltype="fillinglong"]');
+      if (!wrapper) continue;
+      if (area.closest("[data-submitted], [data-choosebox]")) continue;
+      if (!visible(area) || area.disabled || area.readOnly) continue;
+      let answer = firstSolutionVariant(
+        area.getAttribute("data-solution"),
+        wrapper
+      );
+      if (!answer) {
+        const result = wrapper.querySelector('[data-itemtype="result"]');
+        answer = referenceText(result);
+      }
+      if (!answer) continue;
+      if (String(area.value || "").trim() !== answer) {
+        area.focus();
+        setNativeValue(area, answer);
+        fireInput(area);
+      }
+      filled += 1;
+    }
+
+    if (filled) {
+      await wait(Math.max(150, Number(settings.fill_interval_ms) || 600));
+    }
+    return filled;
+  }
+
   // 有些选择题（Self Test 的 News 题）带 class="withoutstem"：没有
   // [data-itemtype=stem]，题干放在选项前面的兄弟节点里（新闻原文 + 编号问题）。
   // 之前这类题被整组丢掉，提交时平台就报“还有 N 题未完成”。
@@ -1174,27 +1356,41 @@
   }
 
   function aiChoiceQuestions() {
+    const root = activeCoursewareRoot();
     return [
-      ...document.querySelectorAll('div[data-controltype="choice"], div[data-controltype="multichoice"]'),
+      ...root.querySelectorAll(
+        'div[data-controltype="choice"], div[data-controltype="multichoice"]'
+      ),
     ]
-      .filter((element) => visible(element) && !element.hasAttribute("data-submitted"))
+      .filter((element) => visible(element) && !submittedControl(element))
       .map((element) => {
         const options = [...element.querySelectorAll('[data-itemtype="options"] > li')].filter(visible);
+        const correct = options
+          .map((option, index) => (option.hasAttribute("data-solution") ? index : -1))
+          .filter((index) => index >= 0);
         const choices = options.map((option) =>
           // 选项文字自带 “A)” 前缀，去掉后再交给模型，避免出现 “A. A) xxx”。
           textOf(option).replace(/^[A-Za-z][.)、]\s*/, "")
         );
-        return { element, stem: aiChoiceStem(element), options, choices };
+        return { element, stem: aiChoiceStem(element), options, choices, correct };
       })
-      .filter((item) => item.stem && item.choices.length >= 2);
+      .filter((item) => (item.stem || item.correct.length) && item.choices.length >= 2);
   }
 
   function aiBlankGroups() {
-    const inputs = [...document.querySelectorAll('input[type="text"]')].filter(
+    const root = activeCoursewareRoot();
+    const inputs = [...root.querySelectorAll('input[type="text"]')].filter(
       (element) =>
         visible(element) &&
+        !element.disabled &&
+        !element.readOnly &&
+        !submittedControl(element) &&
         !element.closest('div[data-controltype="choice"]') &&
-        !element.closest("[data-choosebox]")
+        !element.closest("[data-choosebox]") &&
+        !firstSolutionVariant(
+          element.getAttribute("data-solution"),
+          element.closest('[data-controltype="filling"], .normal_filling')
+        )
     );
     const groups = new Map();
     for (const input of inputs) {
@@ -1710,7 +1906,8 @@
 
   async function answerSpeaking(settings) {
     if (settings.auto_speak === false) return 0;
-    if (existingSubmissions() > 0) {
+    const beforeSubmissions = existingSubmissions();
+    if (beforeSubmissions > 0) {
       // 这一节已经有作品了：只允许交一次，不再录音。
       return 0;
     }
@@ -1726,23 +1923,190 @@
     }
     const material = textOf(document.querySelector(".white_frame, .block_white") ||
       document.body).slice(0, 4000);
-    const answer = await request("answer", {
-      agent_id: CLIENT_ID,
-      url: location.href,
-      question: {
-        type: "short",
-        stem: `请根据下面的口语任务写一段可以直接朗读的英文口语答案：\n${material}`,
-        subjective: true,
-      },
-    });
-    const text = ((answer && answer.answers && answer.answers[0]) || "").trim();
+    let text = "";
+    try {
+      const answer = await request("answer", {
+        agent_id: CLIENT_ID,
+        url: location.href,
+        question: {
+          type: "short",
+          stem: `请根据下面的口语任务写一段可以直接朗读的英文口语答案：\n${material}`,
+          subjective: true,
+        },
+      });
+      text = ((answer && answer.answers && answer.answers[0]) || "").trim();
+    } catch (error) {
+      log(
+        `口语模型作答失败，改用备用口语稿：${error && error.message ? error.message : error}`,
+        "warn"
+      );
+    }
+    if (!text) {
+      text =
+        "Hello everyone. I would like to share my thoughts on this topic. " +
+        "In my opinion, we should learn from people who work hard and never give up. " +
+        "They inspire us to face difficulties bravely and keep trying to achieve our goals. Thank you.";
+    }
     if (!text) return 0;
     const duration = await recordWithSpeech(record, settings, text);
     if (!duration) return 0;
     log(`开始朗读口语答案（约 ${Math.round(duration)} 秒）`, "info");
-    await wait(300);
-    log("口语录音已完成，请核对是否上传成功。", "success");
+    // 新版 Speaking 页录音后由 xcontainer 异步上传并追加作品条目；如果上传
+    // 还没返回就点“下节”，作品会丢。只有页面确实带作品列表时才等它出现。
+    const hasSubmissionList = Boolean(
+      document.querySelector('[data-xcontainer="audio"], .my_audio_content')
+    );
+    if (hasSubmissionList) {
+      const uploaded = await waitFor(
+        () => (existingSubmissions() > beforeSubmissions ? true : null),
+        20000,
+        300
+      );
+      if (!uploaded) {
+        log("口语录音已结束，但作品列表还没有出现新录音，请手动检查上传结果。", "warn");
+      } else {
+        log("口语录音已完成并上传。", "success");
+      }
+    } else {
+      await wait(300);
+      log("口语录音已完成，请核对是否上传成功。", "success");
+    }
     return 1;
+  }
+
+  // 写作题：真实课件把 textarea 和 Submit 放在 .writting_pageBox 弹窗里，
+  // 必须点 .writing_create / .writing_edit 才会显示。先打开编辑器，再让模型
+  // 按题目要求写完整段落（不套用“主观题压缩到 120 词”的改写，否则会低于
+  // no less than 120 words 的要求）。
+  function writingSampleText(element) {
+    const root = element.closest('li[data-controltype="page"]') || activeCoursewareRoot();
+    const sample = root.querySelector(".samplePageBox .samplecon") ||
+      document.querySelector(".samplePageBox .samplecon");
+    if (!sample) return "";
+    const clone = sample.cloneNode(true);
+    clone.querySelectorAll("h1, h2, h3, h4, h5, .sampleclose").forEach((node) => node.remove());
+    return referenceText(clone);
+  }
+
+  async function fillWriting(settings) {
+    const root = activeCoursewareRoot();
+    const writings = [...root.querySelectorAll('[data-controltype="writing"]')].filter(
+      (element) => !submittedControl(element)
+    );
+    if (!writings.length) return 0;
+    const pending = writings.filter((element) => {
+      const area = element.querySelector('textarea[data-itemtype="textarea"]');
+      return Boolean(area && !area.disabled && !area.readOnly);
+    });
+    if (!pending.length) return 0;
+    const areasVisible = pending.some((element) => {
+      const area = element.querySelector('textarea[data-itemtype="textarea"]');
+      return Boolean(area && visible(area));
+    });
+    if (!areasVisible) {
+      // 页面刚加载时 jQuery 的 ready 回调可能还没给 .writing_create 绑上
+      // 点击处理器；第一次点击无效时稍等再点一次，不能就此跳过整页。
+      log("打开写作编辑框", "info");
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const opener =
+          [...document.querySelectorAll(".writing_create, .writing_edit")].find(visible) ||
+          document.querySelector(".writing_create, .writing_edit");
+        if (!opener) break;
+        clickChoice(opener);
+        const opened = await waitFor(
+          () =>
+            pending.some((element) => {
+              const area = element.querySelector('textarea[data-itemtype="textarea"]');
+              return Boolean(area && visible(area));
+            })
+              ? true
+              : null,
+          attempt === 0 ? 1500 : 4000,
+          150
+        );
+        if (opened) break;
+        await wait(900);
+      }
+      await wait(250);
+    }
+    const delay = Math.max(150, Number(settings.fill_interval_ms) || 600);
+    let filled = 0;
+    let asked = 0;
+    for (const element of pending) {
+      if (!running) break;
+      const area = element.querySelector('textarea[data-itemtype="textarea"]');
+      if (!area || !visible(area) || area.disabled || area.readOnly) continue;
+      if (String(area.value || "").trim()) {
+        filled += 1;
+        continue;
+      }
+      const instructions = String(element.getAttribute("data-question") || "").trim();
+      const fallbackText = textOf(
+        element.closest(".writting_pageBox, .common_writing, article, .white_frame") ||
+          element
+      );
+      const task = instructions || fallbackText;
+      if (!task) continue;
+      const minWordsMatch = /no less than\s+(\d+)\s+words?/i.exec(task);
+      const minWords = minWordsMatch ? Number(minWordsMatch[1]) : 0;
+      const sample = writingSampleText(element);
+      let text = sample;
+      let words = text.split(/\s+/).filter(Boolean).length;
+      if (text) {
+        log(`写作题使用课件范文（约 ${words} 词）`, "info");
+      }
+      const baseStem = [
+        "请直接输出一篇完整的英语作文正文（不要标题、不要解释、不要引号）。",
+        task,
+        minWords ? `字数不少于 ${minWords} 词。` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (!text) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          let answer = null;
+          try {
+            answer = await request("answer", {
+              agent_id: CLIENT_ID,
+              url: location.href,
+              question: {
+                type: "short",
+                stem:
+                  attempt === 0
+                    ? baseStem
+                    : `${baseStem}\n上次作答只有 ${words} 词，未达到字数要求，请扩写到 ${minWords} 词以上，保持内容完整。`,
+                material: "",
+                subjective: false,
+              },
+            });
+          } catch (error) {
+            log(
+              `写作模型作答失败，改用备用内容：${error && error.message ? error.message : error}`,
+              "warn"
+            );
+            break;
+          }
+          text = String((answer && answer.answers && answer.answers[0]) || "").trim();
+          words = text.split(/\s+/).filter(Boolean).length;
+          asked += 1;
+          if (!text || !minWords || words >= minWords) break;
+          log(`作文只有 ${words} 词，少于要求的 ${minWords} 词，重试一次`, "warn");
+        }
+      }
+      if (!text) {
+        text = reflectionFallbackAnswer(task);
+        words = text.split(/\s+/).filter(Boolean).length;
+      }
+      if (!text) continue;
+      area.focus();
+      setNativeValue(area, text);
+      fireInput(area);
+      filled += 1;
+      log(`写作题已填写（约 ${words} 词）`, "success");
+      await wait(delay);
+    }
+    metrics.questionsAnswered += asked;
+    return filled;
   }
 
   function partTabs() {
@@ -1756,6 +2120,22 @@
   }
 
   async function fillAi(settings) {
+    if (pageAlreadySubmitted()) {
+      log("本页题目已经提交过，跳过作答并继续下一节", "info");
+      setStatus("本页题目已经提交过，跳过。", "waiting");
+      lastPageContentOnly = true;
+      markHandled(pageKey());
+      if (settings.auto_advance !== false) {
+        if (await advanceNext(settings)) {
+          setStatus("本页已提交，已进入下一节。", "waiting");
+        } else {
+          await backToCatalog(settings);
+          setStatus("本页已提交，正在返回课程目录…", "waiting");
+        }
+      }
+      lastAdvanceHandled = true;
+      return;
+    }
     if (!aiPartGuard) {
       const parts = partTabs();
       if (parts.length > 1) {
@@ -1830,10 +2210,27 @@
       return;
     }
     function hasFillableQuestions() {
+      const root = activeCoursewareRoot();
+      const embeddedFields = [
+        ...root.querySelectorAll(
+          'input[data-itemtype="input"][data-solution], ' +
+            'textarea[data-itemtype="textarea"][data-solution]'
+        ),
+      ].some(
+        (field) =>
+          visible(field) &&
+          !field.closest("[data-submitted], [data-choosebox]") &&
+          !field.closest('[data-controltype="writing"]')
+      );
+      const writing = [...root.querySelectorAll('[data-controltype="writing"]')].some(
+        (element) => !submittedControl(element)
+      );
       return Boolean(
         aiChoiceQuestions().length ||
           aiBlankGroups().length ||
           [...document.querySelectorAll("textarea")].some(visible) ||
+          embeddedFields ||
+          writing ||
           [...document.querySelectorAll(".matching_subject")].some(visible) ||
           chooseBoxItems().length ||
           [...document.querySelectorAll('[data-xbindclick="record"], .record_voice')].some(
@@ -1868,7 +2265,20 @@
     let asked = 0;
     const limit = Math.max(1, Number(settings.max_questions) || 120);
     const delay = Math.max(150, Number(settings.fill_interval_ms) || 600);
-    const transcript = await pageTranscript(settings);
+    filled += await fillEmbeddedAnswers(settings);
+    const needsTranscript = Boolean(
+      aiChoiceQuestions().some((item) => !item.correct.length) ||
+        aiBlankGroups().length ||
+        [...document.querySelectorAll("textarea")].some(
+          (area) =>
+            visible(area) &&
+            !area.closest(
+              '[data-controltype="writing"], [data-choosebox], [data-submitted]'
+            ) &&
+            !String(area.value || "").trim()
+        )
+    );
+    const transcript = needsTranscript ? await pageTranscript(settings) : "";
 
     const choiceCount = Math.min(aiChoiceQuestions().length, limit);
     for (let order = 0; order < choiceCount; order += 1) {
@@ -1878,6 +2288,28 @@
       const item = aiChoiceQuestions()[order];
       if (!item) break;
       const multiple = /multichoice/i.test(item.element.getAttribute("data-controltype") || "");
+      if (item.correct.length) {
+        const current = aiChoiceQuestions()[order];
+        if (current) {
+          if (multiple) {
+            current.options.forEach((option, index) => {
+              const want = item.correct.includes(index);
+              const selected = option.hasAttribute("data-choiced");
+              if (want !== selected) {
+                clickChoice(option);
+              }
+            });
+          } else {
+            const target = current.options[item.correct[0]];
+            if (target && !target.hasAttribute("data-choiced")) {
+              clickChoice(target);
+            }
+          }
+          filled += 1;
+        }
+        await wait(delay);
+        continue;
+      }
       const judge =
         !multiple && item.choices.length === 2 && item.choices.every((text) => /^[TF]$/i.test(text.trim()));
       const options = item.choices.map((text, index) => ({
@@ -1983,6 +2415,9 @@
     const areaGroups = new Map();
     for (const area of [...document.querySelectorAll("textarea")].filter(visible)) {
       if (area.closest("[data-choosebox]")) continue;
+      if (area.closest('[data-controltype="writing"]')) continue;
+      if (area.disabled || area.readOnly || submittedControl(area)) continue;
+      if (String(area.value || "").trim()) continue;
       const container =
         area.closest(".subjective, .block_white, .white_frame, .exer_bg") || area.parentElement;
       if (!container) continue;
@@ -1994,32 +2429,61 @@
       if (container.querySelector("[data-submitted]")) continue;
       const pending = areas.filter((area) => !String(area.value || "").trim());
       if (!pending.length) continue;
+      const isOpenEnded = (area) => {
+        const wrapper = area.closest('[data-controltype="fillinglong"]');
+        if (!wrapper) return false;
+        const result = wrapper.querySelector('[data-itemtype="result"]');
+        return Boolean(result && /answers?\s+may\s+vary/i.test(textOf(result)));
+      };
+      const hasOpenEnded = pending.some(isOpenEnded);
       const stem = textWithBlanks(container).slice(0, 6000);
-      if (stem.length < 10) continue;
-      const answer = await request("answer", {
-        agent_id: CLIENT_ID,
-        url: location.href,
-        question: {
-          type: "fill",
-          stem,
-          blanks: pending.length,
-          material: transcript,
-          subjective: true,
-        },
-      });
-      const values = (answer && answer.answers) || [];
+      if (stem.length < 10 && !hasOpenEnded) continue;
+      let values = [];
+      if (stem.length >= 10) {
+        try {
+          const answer = await request("answer", {
+            agent_id: CLIENT_ID,
+            url: location.href,
+            question: {
+              type: "fill",
+              stem,
+              blanks: pending.length,
+              material: [
+                transcript,
+                textOf(activeCoursewareRoot()).slice(0, 12000),
+              ]
+                .filter(Boolean)
+                .join("\n\n")
+                .slice(0, 12000),
+              subjective: true,
+            },
+          });
+          values = (answer && answer.answers) || [];
+          asked += 1;
+        } catch (error) {
+          if (!hasOpenEnded) throw error;
+          log(
+            `开放题模型作答失败，改用备用回答：${error && error.message ? error.message : error}`,
+            "warn"
+          );
+        }
+      }
       pending.forEach((area, index) => {
-        const value = values[index];
-        if (value === undefined) return;
+        let value = values[index];
+        if ((value === undefined || !String(value).trim()) && isOpenEnded(area)) {
+          const wrapper = area.closest('[data-controltype="fillinglong"]');
+          value = reflectionFallbackAnswer(textOf(wrapper.parentElement || wrapper));
+        }
+        if (value === undefined || !String(value).trim()) return;
         area.focus();
-        area.value = value;
+        setNativeValue(area, value);
         fireInput(area);
         filled += 1;
       });
-      asked += 1;
       await wait(delay);
     }
 
+    filled += await fillWriting(settings);
     filled += await answerSpeaking(settings);
     filled += await answerReadingAloud(settings);
 
@@ -2182,7 +2646,17 @@
     // 课件的提交回调会给控件加 data-submitted，并渲染一条 data-model="已提交…" 的记录；
     // 这两个信号比正文文字可靠。
     if (document.querySelector("[data-submitted]")) return true;
-    if ([...document.querySelectorAll('[data-model*="已提交"]')].some(visible)) return true;
+    // 注意 data-model 只是模板文本：写作页的 submitinfo 模板一直写着
+    // “您已提交[SubmitCount]次”，但实际正文还是“尚未提交。”；必须看渲染后文字。
+    if (
+      [...document.querySelectorAll('[data-model*="已提交"]')].some(
+        (element) =>
+          visible(element) &&
+          /已提交|提交成功|提交完成/.test(textOf(element))
+      )
+    ) {
+      return true;
+    }
     const text = String(document.body ? document.body.innerText : "");
     if (/已提交|提交成功|提交完成|你的答案已提交/.test(text)) return true;
     if (!button) return false;
@@ -2227,38 +2701,57 @@
       return false;
     }
     submitAttempts.add(`${current}|clicked`);
+    // 新版课件的提交控件带 data-controltype="submit"，提交后一定会加
+    // data-submitted / 隐藏提交按钮；“严格”等这个信号，避免操作尚未结束就跳走。
+    const strict = Boolean(
+      (button.matches && button.matches('[data-controltype="submit"]')) ||
+        activeCoursewareRoot().querySelector('[data-controltype="submit"]')
+    );
     log("自动提交：点击提交按钮", "warn");
     clickChoice(button);
     // 点完之后可能弹确认框，也可能直接弹“还有 N 题未完成”的拒绝提示，
-    // 两者都要能接住。
-    const first = await waitFor(() => {
+    // 或者页面直接出现“已提交”状态；在同一个轮询里一起盯，不再先干等
+    // 6 秒确认框、再干等 5 秒拒绝提示。
+    let confirmClicked = false;
+    let fallbackSince = 0;
+    const deadline = Date.now() + (strict ? 12000 : 3500);
+    while (Date.now() < deadline) {
+      await wait(150);
       const refusal = refusalDialog();
-      if (refusal) return { kind: "refusal", refusal };
-      const confirm = confirmControl(button);
-      if (confirm) return { kind: "confirm", confirm };
-      return null;
-    }, 6000);
-    if (first && first.kind === "refusal") {
-      closeDialog(first.refusal.root);
-      submitAttempts.add(`${current}|refused`);
-      log(`平台拒绝提交：${first.refusal.text}`, "warn");
-      setStatus(`提交被拒绝：${first.refusal.text}`, "waiting");
-      return false;
-    }
-    if (first && first.kind === "confirm") {
-      log(`自动提交：点击确认“${textOf(first.confirm).slice(0, 8)}”`, "info");
-      clickChoice(first.confirm);
-      const refused = await waitFor(() => refusalDialog(), 5000);
-      if (refused) {
-        closeDialog(refused.root);
+      if (refusal) {
+        closeDialog(refusal.root);
         submitAttempts.add(`${current}|refused`);
-        log(`平台拒绝提交：${refused.text}`, "warn");
-        setStatus(`提交被拒绝：${refused.text}`, "waiting");
+        log(`平台拒绝提交：${refusal.text}`, "warn");
+        setStatus(`提交被拒绝：${refusal.text}`, "waiting");
         return false;
       }
+      if (submittedNow(button)) {
+        submitAttempts.add(`${current}|done`);
+        log("已自动提交", "success");
+        return true;
+      }
+      if (!confirmClicked) {
+        const confirm = confirmControl(button);
+        if (confirm) {
+          confirmClicked = true;
+          log(`自动提交：点击确认“${textOf(confirm).slice(0, 8)}”`, "info");
+          clickChoice(confirm);
+          if (!strict) fallbackSince = Date.now();
+          continue;
+        }
+      }
+      if (!strict) {
+        // 旧版/自造的普通页面没有 data-submitted 标记，点完且没有拒绝/确认
+        // 弹窗后短暂等一下即视为已提交（与旧测试的 click 计数器约定一致）。
+        if (!fallbackSince) fallbackSince = Date.now();
+        if (Date.now() - fallbackSince > 700) {
+          submitAttempts.add(`${current}|done`);
+          log("已自动提交", "success");
+          return true;
+        }
+      }
     }
-    const done = await waitFor(() => (submittedNow(button) ? true : null), 8000);
-    if (done) {
+    if (!strict && !refusalDialog()) {
       submitAttempts.add(`${current}|done`);
       log("已自动提交", "success");
       return true;
@@ -2711,7 +3204,7 @@
         // revision 只在开始/停止时递增：重新点“开始”才算新的一轮，清掉
         // “本页已处理过”的记忆；页面自己刷新不会改 revision。
         if (lastRevision !== null && response.active && response.revision > lastRevision) {
-          clearHandled();
+          await clearHandled();
           submitAttempts.clear();
           halted = false;
           lastSignature = "";

@@ -175,7 +175,7 @@ def fetch_ollama_models(*, timeout: float = 2.0) -> tuple[list[dict[str, Any]], 
     except ValueError as exc:
         return [], str(exc)
     try:
-        response = httpx.get(f"{endpoint}/api/tags", timeout=timeout)
+        response = httpx.get(f"{endpoint}/api/tags", timeout=timeout, trust_env=False)
         response.raise_for_status()
         payload = response.json()
     except httpx.HTTPStatusError as exc:
