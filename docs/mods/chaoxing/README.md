@@ -123,6 +123,8 @@ document.addEventListener('mouseout', (event) => {
 
 - 默认 `auto_submit=false`：答完题只回填，不点提交。
 - `auto_submit=true` 才会点击“提交/交卷”和“确定/确认”。
+- 自动提交前有安全闸：页面 Agent 会重新审核本页所有可见题目（选项是否选中、填空是否逐空有值、是否仍有无法识别的题）。模型返回空答案、请求失败、回填校验失败或存在未答题时，一律停止本轮并提示“答题未完成，已阻止提交”，不点击提交/确认按钮，也不会跳到下一节。
+- 模型返回空响应时，后端单题/批量接口各最多重试 1 次；若仍为空则返回明确错误，不产生任何答案。客户端遇到 HTTP 401/403（例如 API Key 无效）立即停止，不再逐题重试刷请求。
 - 视频弹题无法作答时优先“跳过”，没有跳过按钮就暂停并提示人工处理。
 - 不绕过验证码、登录或风控。
 
@@ -137,6 +139,7 @@ document.addEventListener('mouseout', (event) => {
 
 ```bash
 .venv/Scripts/python.exe -m pytest tests/test_chaoxing.py -q
+.venv/Scripts/python.exe scripts/smoke_chaoxing_no_blank_submit.py
 ```
 
-页面 Agent 另用无头 Chromium + 仿真页面验证了：课程章节扫描、单选/填空回填、同源 iframe 题目、视频播放和弹题提交。
+页面 Agent 另用无头 Chromium + 仿真页面验证了：课程章节扫描、单选/填空回填、同源 iframe 题目、视频播放和弹题提交；`smoke_chaoxing_no_blank_submit.py` 覆盖模型 401、空答案、部分答案三种场景，确认不会在未填写时提交。

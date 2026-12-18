@@ -1,4 +1,4 @@
-# 19 OneClass 
+# 19 OneClass
 
 OneClass（`stu.oneclass.cn`）精讲计划模块。本文记录实际页面结构、状态机与安全边界。
 
@@ -25,7 +25,7 @@ OneClass（`stu.oneclass.cn`）精讲计划模块。本文记录实际页面结�
 | 15 | 作文 | `#answertext` | 生成短文，遵守 `info.topic.minWordCount/maxWordCount` |
 | 16 | 翻译 | `#answertext` | 中译英 |
 | 18 | 阅读理解 | 左栏文章 + 右栏 `.question_list li.detailItem` 单选 | 点选 `input[type=radio][value=A/B/C/D]` |
-| 19/30/31/32 | 听力（新闻/长对话/篇章/演讲） | `.question_options.detailItem` 单选 + `#questionAudio` | 优先用 `info.parse` 的听力原文（末尾含小题）；没有原文时才下载音频转写 |
+| 19/30/31/32 | 听力（新闻/长对话/篇章/演讲） | `.question_options.detailItem` 单选 + `#questionAudio` | 优先用 `info.sentencejson` 的完整听力原文（末尾含小题），缺失时回退 `info.parse`；均无原文时再下载音频转写 |
 
 ### 2.1 选词填空的两种页面
 

@@ -9,16 +9,18 @@
   "use strict";
 
   function statusClass(state) {
-    if (state && state.running) return "success";
+    if (state && state.state === "stopping") return "warning";
     if (state && state.state === "waiting") return "warning";
     if (state && state.state === "error") return "danger";
+    if (state && state.running) return "success";
     return "";
   }
 
   function statusText(state) {
-    if (state && state.running) return "运行中";
+    if (state && state.state === "stopping") return "停止中";
     if (state && state.state === "waiting") return "等待人工确认";
     if (state && state.state === "error") return "错误";
+    if (state && state.running) return "运行中";
     return "未运行";
   }
 
@@ -91,8 +93,13 @@
         ? "自动提交已开启：答完题后会点击提交及确认按钮。"
         : "自动提交已关闭：答完题后停在提交页，等待人工核对和提交。";
       const stats = this.state.stats || {};
+      const labels = {
+        completed_sets: "已完成",
+        answered: "已答题",
+        errors: "错误",
+      };
       this.$("stats").innerHTML = Object.entries(stats).map(([key, value]) =>
-        `<span>${this.ctx.escape(key)} <b>${this.ctx.escape(value)}</b></span>`
+        `<span>${this.ctx.escape(labels[key] || key)} <b>${this.ctx.escape(value)}</b></span>`
       ).join("") || '<span class="muted">暂无统计</span>';
       this.$("start").disabled = Boolean(this.state.running);
       this.$("stop").disabled = !this.state.running;

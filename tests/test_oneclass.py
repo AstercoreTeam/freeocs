@@ -99,13 +99,14 @@ def test_oneclass_manifest_and_settings(
         assert entry is not None
         assert entry.available is True
         manifest = entry.package.manifest
-        # manifest 里写的是 "OneClass "（带尾空格），加载时会 strip 掉。
         assert manifest.name == "OneClass"
         assert manifest.type == "module"
         assert manifest.requires == ["llm.chat", "web.bridge"]
         assert manifest.optional_requires == ["media.asr"]
+        assert "*://oneclass.cn/*" in manifest.page_agents[0]["matches"]
         assert "*://stu.oneclass.cn/*" in manifest.page_agents[0]["matches"]
         assert "oneclass.cn" in manifest.web["allowed_hosts"]
+        assert manifest.settings[0]["title"] == "OneClass"
         values = manager.settings.package_values("oneclass")
         assert values["auto_submit"] is False
         assert values["auto_advance"] is True
@@ -476,6 +477,107 @@ def test_oneclass_rejects_unknown_kind(
                     "task": {"kind": "essay", "title": "?", "questions": []},
                 },
             )
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_oneclass_panel_and_transcript_fixes() -> None:
+    """悬浮窗不限 /plan 路径并启用 Shadow DOM；听力原文优先 sentencejson。"""
+    agent = (Path(__file__).resolve().parent.parent / "packages/src/oneclass/web/page-agent.js").read_text(
+        encoding="utf-8"
+    )
+    assert "attachShadow" in agent
+    assert "isPrimaryOneClassFrame" in agent
+    assert "display:block !important" in agent
+    assert '["plan", "exercise", "analysis", "explain"].indexOf(kind)' not in agent
+    # 听力原文应先于 info.parse 读取 sentencejson（包含末尾小题）
+    assert agent.index("info.sentencejson") < agent.index("info.parse")
+    # 跨周选题跳过未解锁周，且不硬编码 <= 11
+    assert "if (Number(week.isLock) === 1) continue;" in agent
+    assert "index <= 11" not in agent
+
+
+def test_oneclass_no_double_count_and_keeps_progress_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        host.start("oneclass")
+        lease(host)
+        host.handle_agent_request(
+            "oneclass",
+            "event",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "88",
+                "type": "status",
+                "status": {
+                    "url": PAGE,
+                    "title": "一课英语学生端",
+                    "mode": "exercise",
+                    "running": True,
+                    "status": "正在请模型作答：阅读理解…",
+                    "metrics": {"filled": 5, "exercises": 1, "errors": 0},
+                },
+            },
+        )
+        # 后续轮询不应覆盖正在作答的进度提示
+        lease(host)
+        state = host.state("oneclass")
+        assert state["message"] == "正在请模型作答：阅读理解…"
+        assert state["stats"]["filled"] == 0
+        assert state["stats"]["exercises"] == 0
+
+        host.handle_agent_request(
+            "oneclass",
+            "event",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "88",
+                "type": "filled",
+                "exercise_id": "681",
+                "title": "阅读理解",
+                "kind": "choice",
+                "count": 5,
+                "answers": "A B C D A",
+            },
+        )
+        state = host.state("oneclass")
+        assert state["state"] == "waiting"
+        assert state["stats"]["filled"] == 5
+        assert state["stats"]["exercises"] == 1
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_oneclass_non_content_page_stays_connected_and_agent_start_binds_sender_tab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, manager, web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        # 从非默认标签页悬浮窗点击开始时，应绑定发送方标签页
+        host.handle_agent_request("oneclass", "start", {"__tab_id": "99"})
+        assert web.target == "99"
+        poll = host.handle_agent_request(
+            "oneclass",
+            "poll",
+            {
+                "client_id": "agent-home",
+                "url": "https://stu.oneclass.cn/index/home",
+                "title": "一课英语学生端",
+                "mode": "home",
+                "frame": "top",
+                "has_content": False,
+                "__tab_id": "99",
+            },
+        )
+        assert poll["lease"] is True
+        state = host.state("oneclass")
+        assert state["extra"]["connected"] is True
+        assert state["extra"]["page_mode"] == "home"
+        assert state["extra"]["target_tab_id"] == "99"
     finally:
         host.close()
         manager.close()

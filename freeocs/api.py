@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .api_diagnostics import DiagnosticsApiMixin, _open_in_file_manager
+from .api_mcp import McpApiMixin
 from .api_media import MediaApiMixin
 from .api_packages import PackagesApiMixin
 from .api_update import UpdateApiMixin
@@ -36,6 +37,7 @@ NAV = [
     {"id": "settings", "title": "设置"},
     {"id": "logs", "title": "日志"},
     {"id": "ai-calls", "title": "AI 调用"},
+    {"id": "mcp", "title": "MCP 接入"},
     {"id": "updates", "title": "更新与安装"},
     {"id": "themes", "title": "主题"},
 ]
@@ -82,6 +84,7 @@ def _llm_onboarding(app: Any) -> dict[str, Any]:
     ollama = _ollama_state()
     return {
         "provider_mode": str(app.settings.core_get("llm", "provider_mode", "cloud") or "cloud"),
+        "api_protocol": str(app.settings.core_get("llm", "api_protocol", "auto") or "auto"),
         "base_url": str(app.settings.core_get("llm", "base_url", "") or ""),
         "model": str(app.settings.core_get("llm", "model", "") or ""),
         "has_api_key": bool(app.settings.core_get("llm", "api_key", "")),
@@ -95,7 +98,7 @@ def _llm_onboarding(app: Any) -> dict[str, Any]:
     }
 
 
-class UiApi(MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin, UpdateApiMixin):
+class UiApi(McpApiMixin, MediaApiMixin, PackagesApiMixin, DiagnosticsApiMixin, UpdateApiMixin):
     def __init__(self, app: Any) -> None:
         self.app = app
 

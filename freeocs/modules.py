@@ -16,7 +16,7 @@ from typing import Any
 
 from .events import EventBus
 from .packages import Package, PackageManager
-from .sdk import Module, ModuleError
+from .sdk import Module, ModuleError, ProviderError
 
 logger = logging.getLogger("freeocs.modules")
 
@@ -233,12 +233,54 @@ class ModuleHost:
                 "模块不可用，缺少能力：" + (", ".join(entry.missing) or "未知")
             )
         module = self._resolve_session(entry, method, payload)
-        result = module.handle_agent_request(method, payload)
+        try:
+            result = module.handle_agent_request(method, payload)
+        except ProviderError as exc:
+            if exc.status == 404:
+                self._pause_on_model_404(entry, module, exc)
+            raise
         target = str(getattr(module, "_target_tab_id", "") or "").strip()
         if target:
             with self._lock:
                 self._bind_tab(entry, target, module)
         return result
+
+    def _pause_on_model_404(
+        self, entry: RegisteredModule, module: Module, exc: ProviderError
+    ) -> None:
+        """Stop the active answering session and surface the 404 API-key check."""
+        message = str(exc) or "模型调用返回 HTTP 404，已暂停答题"
+        try:
+            module.stop()
+        except Exception:  # noqa: BLE001 - best-effort pause
+            logger.exception("模型 404 后暂停模块失败 %s", entry.id)
+
+        def _apply_error_state(target: Module) -> None:
+            lock = getattr(target, "_lock", None)
+
+            def _set() -> None:
+                if hasattr(target, "_active"):
+                    target._active = False
+                if hasattr(target, "_running"):
+                    target._running = False
+                if hasattr(target, "_state"):
+                    target._state = "error"
+                if hasattr(target, "_message"):
+                    target._message = message[:500]
+                touch = getattr(target, "_touch", None)
+                if callable(touch):
+                    touch()
+
+            if lock is not None:
+                with lock:
+                    _set()
+            else:
+                _set()
+
+        _apply_error_state(module)
+        if module is not entry.module and not getattr(entry.module, "_active", False):
+            _apply_error_state(entry.module)
+        self.events.emit(entry.id, "log", "error", message)
 
     def _halt_other_instances(self, entry: RegisteredModule, keep: Module) -> None:
         for item in self._all_instances(entry):

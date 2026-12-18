@@ -9,16 +9,16 @@
   "use strict";
 
   function statusClass(state) {
-    if (state && state.running) return "success";
     if (state && state.state === "waiting") return "warning";
     if (state && state.state === "error") return "danger";
+    if (state && state.running) return "success";
     return "";
   }
 
   function statusText(state) {
-    if (state && state.running) return "运行中";
     if (state && state.state === "waiting") return "等待确认";
     if (state && state.state === "error") return "错误";
+    if (state && state.running) return "运行中";
     return "未运行";
   }
 

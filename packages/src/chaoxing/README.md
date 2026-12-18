@@ -22,6 +22,7 @@
 - 章节推进：本章任务点全部处理完后，优先从右侧目录 `.posCatalog_select` 里找下一个没有 `.icon_Completed` 的未完成章节并直接点击（自动跳过已完成章节，本轮处理过的章节记在 sessionStorage，随模块 `revision` 重置，防止来回跳）；目录不存在或点击后页面无变化时退回点击 `#prevNextFocusNext`（mooc2 的“下一节”，`PCount.next`）。已提交的答案查看页只跳过、不停止。点“下一节”遇到“当前章节还有任务点未完成，是否去完成？”弹窗（`.jobFinishTip`）时继续选择“下一节”。
 - 作业/测验：点击 `li[onclick="addChoice"]`；若合成点击被忽略，直接把答案写入隐藏字段 `#answer<qid>` 并标记选中。
 - 提交确认：学习通的确认框是 `.popDiv.Marking`（提示 / 确认提交？ / 提交 / 取消），只在弹窗内部点“提交”；提交成功后通过作业 iframe 的 `selectWorkQuestionYiPiYue` / “本次成绩” / “已完成” 判断结果，确认后再继续下一节。
+- 空答案保护：模型返回空响应时后端最多重试一次；页面 Agent 回填后会重新核对每道题是否真的选中选项或填入内容。只要还有未填写/无法识别/回填失败的题目，就停止并提示“答题未完成，已阻止提交”，**不会点击提交或确认按钮**；遇到 HTTP 401/403 等模型认证或配置错误时还会立即停止，不再逐题重复请求。
 - 视频：静音播放（可设置），按设定倍速；播放中反复检查弹题。
 - 线路切换：遇到“视频因格式不支持或者服务器或网络的问题无法加载 / 您可以尝试其他线路”时，自动点击“公网1 / 公网2 / 线路N”中未尝试的线路并重试；全部线路都失败才停止，并提示检查网络或换用带 H.264/AAC 的浏览器。
 - 编解码：llmFWL 默认内置 Thorium 138（Chromium 分支，带 H.264/AAC）；如果换回标准 Chromium 快照，学习通 MP4 视频会提示安装 Flash。修改 UA 不会补编解码器。
@@ -33,6 +34,7 @@
 - 答案查看页（`selectWorkQuestionYiPiYue` 或含 `.newAnswerBx`）不会重复作答。
 - 页面跳转页（`/mycourse/transfer`）会等待，不会误判为“不支持”。
 - 安全：默认不提交；答完停在提交页。开启 `auto_submit` 后才会点击提交和确认。
+- 自动提交安全闸：即使开启 `auto_submit`，提交前也会检查本页所有题目是否已有有效答案；模型报错、返回空内容、未回填成功或题型不支持时一律停在当前页，不提交半成品/空白答卷。提交前检查不通过时状态为“答题未完成，已阻止提交”，后端同时停止本轮运行。
 
 ## 已验证
 
@@ -75,11 +77,14 @@
 .venv/Scripts/python.exe -m pytest tests/test_chaoxing.py -q
 .venv/Scripts/python.exe scripts/smoke_chaoxing_nav.py         # 需要 data/chromium/thorium.exe
 .venv/Scripts/python.exe scripts/smoke_chaoxing_taskpoints.py  # 需要 data/chromium/thorium.exe
+.venv/Scripts/python.exe scripts/smoke_chaoxing_no_blank_submit.py  # 401/空答案/部分失败均不提交
 ```
 
 `smoke_chaoxing_nav.py` 用 mock 章节页验证：已提交作业页跳过作答后仍会点“下一节”，并连续推进到下一章。
 
 `smoke_chaoxing_taskpoints.py` 用 mock 的 mooc2 章节页验证（Playwright 无头 Thorium）：已完成的视频任务点被跳过且不触发播放、切到第 2 个未完成任务点作答并自动提交、通过目录跳过已完成章节并继续到下一个未完成章节，全部处理完报“所有章节都已完成”。
+
+`smoke_chaoxing_no_blank_submit.py` 用 mock 题目页验证自动提交安全闸：模型 401 时批量请求只发 1 次且不再逐题重试；模型返回空答案或只返回部分答案时，未填写的题目会阻止提交，`auto_submit=true` 下也不会点击提交/确认。
 
 ## 答题流程（截图 OCR + 分批）
 

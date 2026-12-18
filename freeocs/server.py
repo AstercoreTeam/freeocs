@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__
 from .events import EventBus
+from .mcp_server import is_allowed_origin
 from .modules import ModuleHost
 from .packages import PackageManager
 from .sdk import BridgeError, FreeOCSError
@@ -75,12 +76,14 @@ class LocalServer:
         modules: ModuleHost | None = None,
         events: EventBus | None = None,
         bridge: BrowserBridge | None = None,
+        mcp: Any = None,
     ) -> None:
         self.requested_port = 8765 if port is None else int(port)
         self.packages = packages
         self.modules = modules
         self.events = events or EventBus()
         self.bridge = bridge or BrowserBridge()
+        self.mcp = mcp
         self._server: LocalHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -413,8 +416,74 @@ class _Handler(BaseHTTPRequestHandler):
         if app.bridge is not None:
             app.bridge.note_version(reported)
 
+    def _mcp_origin_headers(self) -> dict[str, str]:
+        origin = self.headers.get("Origin", "").strip()
+        if origin and is_allowed_origin(origin):
+            return {
+                "Access-Control-Allow-Origin": origin,
+                "Vary": "Origin",
+                "Access-Control-Expose-Headers": "Mcp-Session-Id",
+            }
+        return {"Access-Control-Expose-Headers": "Mcp-Session-Id"}
+
+    def _mcp_send(
+        self,
+        status: int,
+        payload: Any | None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        headers = self._mcp_origin_headers()
+        if extra_headers:
+            headers.update(extra_headers)
+        body = (
+            b""
+            if payload is None
+            else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        )
+        try:
+            self.send_response(status)
+            if payload is not None:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except BrokenPipeError:
+            pass
+
+    def _mcp_body(self) -> Any:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            raise ValueError("请求体为空")
+        if length > 4 * 1024 * 1024:
+            raise ValueError("请求体过大")
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"请求体不是合法 JSON：{exc}") from exc
+
     # -- methods -----------------------------------------------------------
     def do_OPTIONS(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path == "/mcp":
+            origin = self.headers.get("Origin", "").strip()
+            if not is_allowed_origin(origin):
+                return self._mcp_send(403, {"error": "forbidden origin"})
+            self.send_response(HTTPStatus.NO_CONTENT)
+            for key, value in self._mcp_origin_headers().items():
+                self.send_header(key, value)
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Accept, Authorization, Mcp-Session-Id, X-MCP-Token, MCP-Protocol-Version",
+            )
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.end_headers()
+            return
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header(
@@ -428,10 +497,43 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path != "/mcp":
+            return self._error(404, "not found")
+        origin = self.headers.get("Origin", "").strip()
+        if not is_allowed_origin(origin):
+            return self._mcp_send(403, {"error": "forbidden origin"})
+        mcp = getattr(self.server.app, "mcp", None)
+        if mcp is None:
+            return self._mcp_send(503, {"error": "MCP 服务尚未就绪"})
+        ok, err = mcp.check_auth(dict(self.headers.items()))
+        if not ok:
+            return self._mcp_send(401, {"error": err})
+        sid = self.headers.get("Mcp-Session-Id", "").strip()
+        mcp.close_session(sid)
+        return self._mcp_send(200, {"ok": True})
+
     def do_GET(self) -> None:  # noqa: N802
         self._note_extension_version()
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/mcp":
+            origin = self.headers.get("Origin", "").strip()
+            if not is_allowed_origin(origin):
+                return self._mcp_send(403, {"error": "forbidden origin"})
+            return self._mcp_send(
+                405,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32000,
+                        "message": "该 MCP 端点仅支持 Streamable HTTP POST /mcp（不支持 GET SSE 流）",
+                    },
+                },
+                {"Allow": "POST, DELETE, OPTIONS"},
+            )
         if path == "/health":
             return self._json(self.server.app.health())
         if path == "/api/status":
@@ -519,6 +621,33 @@ class _Handler(BaseHTTPRequestHandler):
         self._note_extension_version()
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/mcp":
+            mcp = getattr(self.server.app, "mcp", None)
+            if mcp is None:
+                return self._mcp_send(
+                    503,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32000, "message": "MCP 服务尚未初始化"},
+                    },
+                )
+            try:
+                mcp_payload = self._mcp_body()
+            except ValueError as exc:
+                return self._mcp_send(
+                    400,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32700, "message": str(exc)},
+                    },
+                )
+            status, resp_body, resp_headers = mcp.handle_http_post(
+                mcp_payload,
+                headers=dict(self.headers.items()),
+            )
+            return self._mcp_send(status, resp_body, resp_headers)
         try:
             body = self._body()
         except ValueError as exc:

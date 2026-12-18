@@ -25,6 +25,7 @@ from .chromium import ChromiumDownloadManager
 from .config import SettingsStore
 from .events import EventBus
 from .logging_setup import setup_logging
+from .mcp_server import McpServer
 from .memory_stats import MemoryMonitor
 from .model_downloads import ModelDownloadManager
 from .modules import ModuleHost
@@ -120,6 +121,8 @@ class Application:
             int(port) if port is not None else int(self.settings.core_get("bridge", "port", 8765))
         )
         self.server = LocalServer(configured_port, events=self.events, bridge=self.web)
+        self.mcp = McpServer(self)
+        self.server.mcp = self.mcp
         self.server.start()
         self.http_base_url = self.server.base_url
 

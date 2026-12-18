@@ -15,14 +15,14 @@
 
   if (window.top !== window) return;
 
-  const AGENT_VERSION = '0.1.16';
+  const AGENT_VERSION = '0.1.18';
   const CFG = {
     playVideo: true,
     skipVideo: false,
     skipAnswer: false,
     muteVideo: true,
     keepMouseActive: true,
-    playbackRate: 1,
+    playbackRate: 4,
     videoOnly: false,
     autoViewDocument: true,
     keepPlaybackRate: true,
@@ -233,14 +233,26 @@
     loading: '页面跳转中',
     other: '其他页面',
   };
+  function hasEditableQuestionControls(doc) {
+    if (!doc) return false;
+    return Boolean(
+      doc.querySelector(
+        'li[onclick*="addChoice"], li[onclick*="addMultipleChoice"], .Zy_ulTop li[onclick], ' +
+        '.questionLi textarea, .TiMu textarea, .questionLi input[type="text"], .TiMu input[type="text"], ' +
+        '.questionLi [contenteditable="true"], .TiMu [contenteditable="true"]'
+      )
+    );
+  }
   function isReviewPage() {
-    if (/selectWorkQuestionYiPiYue|selectWorkQuestion/i.test(location.href)) return true;
-    for (const doc of allDocs()) {
-      if (!doc.querySelector('.newAnswerBx, .myAnswerBx')) continue;
-      const editable = doc.querySelector(
-        'li[onclick*="addChoice"], li[onclick*="addMultipleChoice"], .Zy_ulTop li[onclick]'
-      );
+    if (/selectWorkQuestionYiPiYue/i.test(location.href)) return true;
+    const docs = allDocs();
+    if (/selectWorkQuestion/i.test(location.href)) {
+      const editable = docs.some((doc) => hasEditableQuestionControls(doc)) || Boolean(findSubmitButton());
       if (!editable) return true;
+    }
+    for (const doc of docs) {
+      if (!doc.querySelector('.newAnswerBx, .myAnswerBx')) continue;
+      if (!hasEditableQuestionControls(doc)) return true;
     }
     return false;
   }
@@ -455,7 +467,7 @@
     if (/\/work\/|dowork|doHomeWork|selectWorkQuestion|work\/select/i.test(url)) return 'quiz';
     if (/\/exam\/|exam-ans|reVersionTest|test\/reVersion/i.test(url)) return 'quiz';
     if (/ananas\/modules\/video|\/video\/index\.html/i.test(url)) return 'video';
-    if (/knowledge\/cards|mycourse\/studentstudy|knowledge\/cards/i.test(url)) return 'chapter';
+    if (/knowledge\/cards|mycourse\/studentstudy/i.test(url)) return 'chapter';
     if (/mycourse\/stu/i.test(url)) return 'course';
     if (document.querySelector('.questionLi, .TiMu, .exam-question')) return 'quiz';
     if (document.querySelector('video')) return 'video';
@@ -573,7 +585,7 @@
     }
     return false;
   }
-  function detectType(root, options, inputs) {
+  function detectType(root, options, inputs, editors = []) {
     const text = textOf(root).slice(0, 400);
     if (/多项选择题|多选题|不定项/.test(text)) return 'multiple';
     if (/判断题/.test(text)) return 'judge';
@@ -584,6 +596,7 @@
       return 'judge';
     }
     if (inputs.length) return 'fill';
+    if (editors.length) return 'short';
     return 'single';
   }
   function stemOf(root, options) {
@@ -609,21 +622,86 @@
       return true;
     });
   }
+  function richTextEditors(root) {
+    if (!root) return [];
+    const editors = [];
+    for (const frame of root.querySelectorAll('iframe')) {
+      if (!rendered(frame)) continue;
+      if (frame.closest('#cx-auto-panel-host')) continue;
+      try {
+        const body = frame.contentDocument?.body;
+        if (!body) continue;
+        const editable = body.isContentEditable
+          || body.getAttribute('contenteditable') === 'true'
+          || frame.id?.startsWith('ueditor_')
+          || /ueditor|edui/i.test(String(frame.className || frame.parentElement?.className || ''));
+        if (editable) editors.push({ kind: 'iframe', frame, body });
+      } catch (error) {
+        /* cross-origin */
+      }
+    }
+    for (const el of root.querySelectorAll('[contenteditable="true"]')) {
+      if (!rendered(el)) continue;
+      if (el.closest('#cx-auto-panel-host')) continue;
+      editors.push({ kind: 'editable', el });
+    }
+    return editors;
+  }
+  function richEditorText(editor) {
+    if (!editor) return '';
+    const node = editor.kind === 'iframe' ? editor.body : editor.el;
+    return norm(node?.innerText || node?.textContent || '');
+  }
   function buildQuestion(rootInfo, index) {
     const root = rootInfo.el;
     const options = collectOptions(root);
     const inputs = fillInputs(root);
-    if (!options.length && !inputs.length) return null;
-    const type = detectType(root, options, inputs);
+    const editors = inputs.length ? [] : richTextEditors(root);
+    if (!options.length && !inputs.length && !editors.length) return null;
+    const type = detectType(root, options, inputs, editors);
     if (type === 'single' && options.length < 2) return null;
     const stem = stemOf(root, options);
     if (!stem || stem.length < 2) return null;
-    const blanks = Math.max(inputs.length, (stem.match(/_{2,}/g) || []).length, 1);
+    const blanks = Math.max(inputs.length, editors.length, (stem.match(/_{2,}/g) || []).length, 1);
     const id = hash(`${type}|${stem}|${options.map((o) => `${o.key}${o.text}`).join('|')}`);
-    const answered = type === 'fill' || type === 'short'
-      ? inputs.some((el) => String(el.value || '').trim())
-      : options.some(optionSelected);
-    return { id, index, type, stem, options, inputs, blanks, answered, root };
+    const question = { id, index, type, stem, options, inputs, editors, blanks, root };
+    question.answered = questionAnsweredNow(question);
+    return question;
+  }
+  function questionAnsweredNow(question) {
+    if (!question) return false;
+    if (question.type === 'fill' || question.type === 'short') {
+      const inputs = question.inputs && question.inputs.length
+        ? question.inputs
+        : fillInputs(question.root);
+      if (inputs.length > 0) {
+        return inputs.every((el) => String(el.value || '').trim());
+      }
+      const editors = question.editors && question.editors.length
+        ? question.editors
+        : richTextEditors(question.root);
+      return editors.length > 0 && editors.every((ed) => Boolean(richEditorText(ed)));
+    }
+    return question.options.some(optionSelected);
+  }
+  function quizAnswerAudit() {
+    const roots = questionRoots();
+    const unanswered = [];
+    const unknown = [];
+    roots.forEach((rootInfo, index) => {
+      const question = buildQuestion(rootInfo, index + 1);
+      if (!question) {
+        unknown.push(index + 1);
+        return;
+      }
+      if (!questionAnsweredNow(question)) unanswered.push(index + 1);
+    });
+    return {
+      total: roots.length,
+      remaining: unanswered.length + unknown.length,
+      unanswered,
+      unknown,
+    };
   }
   function currentQuestion(roots = questionRoots()) {
     for (const [index, info] of roots.entries()) {
@@ -907,9 +985,11 @@
     }
     // 学习通自己的任务点完成标记（位于 cards 页的 .ans-attach-ct 上，而不是播放器里）。
     // 只看这个视频所属的任务点卡片，避免同页其它已完成任务点造成误跳过。
+    let explicitlyUnfinished = false;
     try {
       const card = taskCardOf(video);
       if (card && taskCardFinished(card)) return true;
+      if (card && taskCardUnfinished(card)) explicitlyUnfinished = true;
     } catch (error) {
       /* ignore */
     }
@@ -922,6 +1002,8 @@
     } catch (error) {
       /* ignore */
     }
+    // 任务点明确标注“未完成”时，不以本地 localStorage 缓存误跳过（换账号或重置进度）。
+    if (explicitlyUnfinished) return false;
     const key = videoKey(video);
     return Boolean(key && playedVideoMap()[key]);
   }
@@ -1160,7 +1242,10 @@
     SPEED_GUARD.timer = win.setInterval(() => {
       if (!SPEED_GUARD.video) return;
       const wanted = speedTarget();
-      const actual = Number(SPEED_GUARD.video.playbackRate) || 1;
+      // 必须通过原型 getter 读取真实播放倍速，避免被上面重写的 getter 欺骗。
+      const actual = proto.get
+        ? (Number(proto.get.call(SPEED_GUARD.video)) || 1)
+        : (Number(SPEED_GUARD.video.playbackRate) || 1);
       if (Math.abs(SPEED_GUARD.current - wanted) > 0.001 || Math.abs(actual - wanted) > 0.001) {
         SPEED_GUARD.current = wanted;
         try { proto.set.call(SPEED_GUARD.video, wanted); } catch (error) { /* ignore */ }
@@ -1346,16 +1431,27 @@
     if (!el || !el.getBoundingClientRect) return null;
     const panel = document.getElementById(PANEL_ID);
     const previous = panel ? panel.style.display : '';
-    let hider = null;
+    const hiders = [];
     try {
-      try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (error) { /* ignore */ }
+      const initialRect = el.getBoundingClientRect();
+      const scrollBlock = initialRect.height > window.innerHeight * 0.85 ? 'start' : 'center';
+      try { el.scrollIntoView({ block: scrollBlock, inline: 'nearest' }); } catch (error) { /* ignore */ }
       await sleep(450);
       if (panel) panel.style.display = 'none';
-      // 弹窗/遮罩会盖住题目，截图前临时隐藏（保留布局，避免页面跳动）。
-      hider = document.createElement('style');
-      hider.id = 'freeocs-ocr-hide';
-      hider.textContent = '.maskDiv,.popDiv,.layui-layer,.layui-layer-shade{visibility:hidden !important}';
-      document.documentElement.appendChild(hider);
+      // 弹窗/遮罩可能位于顶层页面或作业 iframe 内部，截图前在两个文档同时临时隐藏。
+      const targetDocs = [document];
+      if (el.ownerDocument && el.ownerDocument !== document) targetDocs.push(el.ownerDocument);
+      for (const targetDoc of targetDocs) {
+        try {
+          const styleEl = targetDoc.createElement('style');
+          styleEl.id = 'freeocs-ocr-hide';
+          styleEl.textContent = '.maskDiv,.popDiv,.layui-layer,.layui-layer-shade{visibility:hidden !important}';
+          targetDoc.documentElement.appendChild(styleEl);
+          hiders.push(styleEl);
+        } catch (error) {
+          /* ignore */
+        }
+      }
       await sleep(180);
       const shot = await moduleRequest('screenshot', {});
       const dataUrl = shot && shot.data_url;
@@ -1382,7 +1478,9 @@
       ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       return canvas.toDataURL('image/png');
     } finally {
-      if (hider) hider.remove();
+      for (const node of hiders) {
+        try { node.remove(); } catch (error) { /* ignore */ }
+      }
       if (panel) panel.style.display = previous;
     }
   }
@@ -1468,6 +1566,10 @@
     log(`答案：${S.lastAnswer}`);
     return answers;
   }
+  function isFatalModelError(error) {
+    const text = String(error?.message || error || '');
+    return /HTTP\s*(?:401|403|404)\b|API\s*Key\s*(?:不可用|未填写)|已暂停答题|Authentication Fails|invalid[^.\n]*api key|api key[^.\n]*invalid|未配置(?:大模型|模型|API)|缺少能力 llm\.chat/i.test(text);
+  }
   function forceSelectOption(option, type) {
     try {
       const el = option.el;
@@ -1481,9 +1583,14 @@
       el.setAttribute('aria-pressed', 'true');
       if (hidden) {
         if (type === 'multiple') {
-          const selected = [...doc.querySelectorAll(
-            `.choice${qid}.check_answer, .choice${qid}.check_answer_dx, .num_option.check_answer, .num_option_dx.check_answer_dx`
-          )].map((node) => node.getAttribute('data') || '').join('');
+          const scope = el.closest('.questionLi, .TiMu, .question-item, .exam-question') || doc;
+          const selector = qid
+            ? `.choice${qid}.check_answer, .choice${qid}.check_answer_dx, .num_option.check_answer, .num_option_dx.check_answer_dx`
+            : '.num_option.check_answer, .num_option_dx.check_answer_dx';
+          const selected = [...scope.querySelectorAll(selector)]
+            .map((node) => node.getAttribute('data') || '')
+            .filter(Boolean)
+            .join('');
           hidden.value = selected || value;
         } else {
           hidden.value = value;
@@ -1507,6 +1614,10 @@
       })
     )].filter((key) => options.some((option) => option.key === key));
     if (!keys.length) throw new Error(`答案无法匹配选项：${answers.join(',')}`);
+    if ((type === 'single' || type === 'judge') && keys.length > 1) {
+      log(`单选/判断题返回了多个选项，已按 ${keys[0]} 处理`, true);
+      keys.splice(1);
+    }
     for (const option of options) {
       if (!keys.includes(option.key)) continue;
       if (optionSelected(option)) continue;
@@ -1529,53 +1640,57 @@
         log(`选项 ${option.key} 点击未生效，已直接写入答案字段`, true);
       }
     }
-    if (type === 'single' || type === 'judge') {
-      if (keys.length > 1) log(`单选/判断题返回了多个选项，已按 ${keys[0]} 处理`, true);
-    }
   }
   async function applyFill(question, answers) {
     let inputs = question.inputs || [];
     if (!inputs.length) inputs = fillInputs(question.root);
     const values = answers.slice();
     if (!inputs.length) {
-      const frame = question.root.querySelector('iframe');
-      if (frame) {
-        try {
-          const body = frame.contentDocument?.body;
-          if (body) {
-            const html = values.map((value) => `<p>${escapeHtml(value)}</p>`).join('');
-            let synced = false;
-            try {
-              const editors = frame.ownerDocument?.defaultView?.UE?.instants || {};
-              for (const editor of Object.values(editors)) {
-                if (editor && (editor.iframe === frame || editor.body === body)) {
-                  editor.setContent(html);
-                  synced = true;
-                  break;
-                }
-              }
-            } catch (error) {
-              /* 编辑器实例不可用 */
-            }
-            if (!synced) {
-              body.innerHTML = html;
-              body.dispatchEvent(new InputEvent('input', {
-                bubbles: true,
-                inputType: 'insertText',
-                data: values.join('\n'),
-              }));
-            }
-            return;
-          }
-        } catch (error) {
-          /* cross-origin editor */
-        }
+      const editors = question.editors && question.editors.length
+        ? question.editors
+        : richTextEditors(question.root);
+      if (!editors.length) throw new Error('未找到填空输入框');
+      if (editors.length === 1 && values.length > 1) {
+        values.splice(0, values.length, values.join('\n'));
       }
-      const editable = question.root.querySelector('[contenteditable="true"]');
-      if (!editable) throw new Error('未找到填空输入框');
-      editable.focus();
-      editable.innerText = values.join('\n');
-      editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: values.join('\n') }));
+      for (let index = 0; index < editors.length; index++) {
+        const editor = editors[index];
+        const value = String(values[index] ?? '');
+        if (editor.kind === 'iframe') {
+          const { frame, body } = editor;
+          const html = value.split('\n').map((line) => `<p>${escapeHtml(line)}</p>`).join('');
+          let synced = false;
+          try {
+            const ueInstants = frame.ownerDocument?.defaultView?.UE?.instants || {};
+            for (const ue of Object.values(ueInstants)) {
+              if (ue && (ue.iframe === frame || ue.body === body)) {
+                ue.setContent(html);
+                synced = true;
+                break;
+              }
+            }
+          } catch (error) {
+            /* 编辑器实例不可用 */
+          }
+          if (!synced) {
+            body.innerHTML = html;
+            body.dispatchEvent(new InputEvent('input', {
+              bubbles: true,
+              inputType: 'insertText',
+              data: value,
+            }));
+          }
+        } else {
+          editor.el.focus();
+          editor.el.innerText = value;
+          editor.el.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            inputType: 'insertText',
+            data: value,
+          }));
+        }
+        await sleep(80);
+      }
       return;
     }
     if (inputs.length === 1 && values.length > 1) values.splice(0, values.length, values.join('；'));
@@ -1662,8 +1777,10 @@
     log(`共识别 ${queue.length} 道题；按每批 ${batchSize} 题提交模型`);
     setStatus(`识别完成：${queue.length} 题`);
     let processed = 0;
+    let fatalError = '';
+    const failedQuestions = new Set();
     // 2) 分批交给模型（每批不超过 batchSize），再逐题回填。
-    for (let start = 0; start < queue.length; start += batchSize) {
+    for (let start = 0; start < queue.length && !fatalError; start += batchSize) {
       if (S.stopped) return 'stopped';
       const batch = queue.slice(start, start + batchSize);
       setStatus(`请求模型：第 ${start + 1}-${start + batch.length} 题`);
@@ -1673,7 +1790,13 @@
         answersByIndex = await askModelBatch(batch);
       } catch (error) {
         S.errors++;
-        log(`批量请求失败，改为逐题：${error.message || error}`, true);
+        const message = String(error?.message || error || '');
+        if (isFatalModelError(message)) {
+          fatalError = message;
+          log(`模型认证/配置失败，已停止答题：${message}`, true);
+          break;
+        }
+        log(`批量请求失败，改为逐题：${message}`, true);
       }
       for (const item of batch) {
         if (S.stopped) return 'stopped';
@@ -1683,29 +1806,61 @@
             answers = await askModel(item.ask);
           } catch (error) {
             S.errors++;
-            log(`第 ${item.index} 题失败：${error.message || error}`, true);
+            const message = String(error?.message || error || '');
+            failedQuestions.add(item.index);
+            log(`第 ${item.index} 题失败：${message}`, true);
+            if (isFatalModelError(message)) {
+              fatalError = message;
+              break;
+            }
             continue;
           }
         }
         try {
-          if (item.question.type === 'fill' || item.question.type === 'short') {
+          if (!Array.isArray(answers) || !answers.length) throw new Error('模型没有返回有效答案');
+          const effectiveType = item.ask.type || item.question.type;
+          const isFillLike = effectiveType === 'fill' || effectiveType === 'short';
+          if (isFillLike && !item.question.options.length) {
             await applyFill(item.question, answers);
+          } else if (item.question.options.length) {
+            await applyChoice(item.question.options, answers, effectiveType);
           } else {
-            await applyChoice(item.question.options, answers, item.question.type);
+            await applyFill(item.question, answers);
           }
+          if (!questionAnsweredNow(item.question)) throw new Error('回填后仍未检测到有效答案');
+          failedQuestions.delete(item.index);
           S.answered++;
           processed++;
           log(`第 ${item.index} 题已填写：${answers.join(' ')}`);
         } catch (error) {
           S.errors++;
+          failedQuestions.add(item.index);
           log(`第 ${item.index} 题回填失败：${error.message || error}`, true);
         }
         await sleep(250);
       }
     }
-    if (!processed) {
-      log('没有需要填写的新题目');
+    if (S.stopped) return 'stopped';
+    if (fatalError) {
+      log(`答题未完成：模型调用失败，已暂停答题并阻止自动提交（${fatalError}）`, true);
+      if (/HTTP\s*404\b|API\s*Key|已暂停答题/i.test(fatalError)) {
+        setStatus(fatalError.slice(0, 120));
+      } else {
+        setStatus('模型认证失败，未提交');
+      }
+      return 'incomplete';
     }
+    const audit = quizAnswerAudit();
+    if (audit.remaining > 0 || failedQuestions.size > 0) {
+      const parts = [];
+      if (audit.unanswered.length) parts.push(`${audit.unanswered.length} 题未填写`);
+      if (audit.unknown.length) parts.push(`${audit.unknown.length} 题无法识别`);
+      if (failedQuestions.size) parts.push(`${failedQuestions.size} 题生成/回填失败`);
+      log(`答题未完成：${parts.join('，') || `仍有 ${audit.remaining} 题无答案`}，已阻止自动提交`, true);
+      setStatus('答题未完成，已阻止提交');
+      return 'incomplete';
+    }
+    if (!processed) log('本页所有题目已有答案，无需重复填写');
     if (CFG.autoSubmit) {
       const submitted = await submitQuiz();
       if (submitted) {
@@ -1749,6 +1904,12 @@
     return null;
   }
   async function submitQuiz() {
+    const audit = quizAnswerAudit();
+    if (!audit.total || audit.remaining > 0) {
+      log(`提交前检查未通过：${audit.remaining} 题未填写或无法识别，已取消提交`, true);
+      setStatus('答题未完成，已阻止提交');
+      return false;
+    }
     const button = findSubmitButton();
     if (!button) {
       log('未找到全局提交按钮，停在当前页', true);
@@ -1995,7 +2156,30 @@
     }
   }
   function docTaskKey(doc) {
-    // 文档任务点的 iframe 地址里带 objectid，跨章节稳定；签名地址每次都会变。
+    // 优先取当前文档自身所属 iframe 的地址（带 objectid），避免同页多个文档任务点共用同一个 key。
+    try {
+      const ownFrame = doc?.defaultView?.frameElement;
+      const ownSrc = ownFrame ? String(ownFrame.getAttribute('src') || ownFrame.src || '') : '';
+      if (ownSrc) {
+        try {
+          const url = new URL(ownSrc, location.href);
+          return `${url.pathname}${url.search}`.slice(0, 900);
+        } catch (error) {
+          return ownSrc.slice(0, 900);
+        }
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    try {
+      const ownHref = String(doc?.location?.href || '');
+      if (ownHref && ownHref !== 'about:blank') {
+        const url = new URL(ownHref, location.href);
+        return `${url.pathname}${url.search}`.slice(0, 900);
+      }
+    } catch (error) {
+      /* ignore */
+    }
     for (const frame of allDocs()) {
       let el = null;
       try {
@@ -2010,7 +2194,7 @@
       if (!src) continue;
       try {
         const url = new URL(src, location.href);
-        return `${url.pathname}?${url.search}`.slice(0, 900);
+        return `${url.pathname}${url.search}`.slice(0, 900);
       } catch (error) {
         return src.slice(0, 900);
       }
@@ -2094,6 +2278,15 @@
       }
     }
     return null;
+  }
+  function taskCardUnfinished(card) {
+    if (!card || !card.classList) return false;
+    if (card.classList.contains('ans-job-finished')) return false;
+    const icon = card.querySelector('.ans-job-icon');
+    if (!icon) return false;
+    const label = String(icon.getAttribute('aria-label') || icon.getAttribute('title') || '')
+      .replace(/\s+/g, '');
+    return /未完成/.test(label);
   }
   function taskCardFinished(card) {
     if (!card || !card.classList) return false;
@@ -2599,6 +2792,10 @@
           log('检测到章节内题目');
           const outcome = await solveQuiz();
           if (outcome === 'stopped') return false;
+          if (outcome === 'incomplete') {
+            reportEvent('stopped', { message: '答题未完成，已阻止提交' });
+            return false;
+          }
           if (outcome === 'waiting') {
             reportEvent('finished', { message: '等待手动提交' });
             return true;
@@ -2793,6 +2990,8 @@
         const outcome = await solveQuiz();
         if (outcome === 'submitted') {
           reportEvent('finished', { message: '已自动提交' });
+        } else if (outcome === 'incomplete') {
+          reportEvent('stopped', { message: '答题未完成，已阻止提交' });
         } else if (outcome === 'waiting' || outcome === 'submit-failed') {
           reportEvent('finished', { message: '等待手动提交' });
         } else if (outcome === 'review') {
@@ -2838,7 +3037,13 @@
   async function startFromPanel() {
     if (S.running || S.busy) return;
     try {
-      await moduleRequest('start', { url: location.href, title: document.title });
+      const result = await moduleRequest('start', {
+        client_id: S.agentId,
+        url: location.href,
+        title: document.title,
+      });
+      const rev = Number(result?.revision);
+      if (Number.isFinite(rev)) S.revision = rev;
     } catch (error) {
       log(`启动模块失败：${error.message || error}`, true);
     }
@@ -2882,7 +3087,10 @@
     if (Number.isFinite(interval) && interval > 0) CFG.clickIntervalMs = Math.min(10000, Math.max(200, interval));
     if (Number.isFinite(jitter) && jitter >= 0) CFG.clickJitterMs = Math.min(5000, jitter);
   }
+  let polling = false;
   async function poll() {
+    if (polling) return;
+    polling = true;
     try {
       const response = await moduleRequest('poll', {
         client_id: S.agentId,
@@ -2928,6 +3136,8 @@
         S.lastErrorAt = now();
         log(`本机控制台连接失败：${error.message || error}`, true);
       }
+    } finally {
+      polling = false;
     }
     refreshPanel();
   }
@@ -3056,14 +3266,19 @@
     diagnose,
     testOcr,
     detectMode,
+    isReviewPage,
     chapterRows,
     questionRoots,
     collectOptions,
     buildQuestion,
+    questionAnsweredNow,
+    richTextEditors,
     optionSelected,
+    forceSelectOption,
     fillInputs,
     stemOf,
     detectType,
+    docTaskKey,
     findVideo,
     videoLineCandidates,
     switchVideoLine,

@@ -235,6 +235,9 @@ def _split_ocr_line(line: str) -> list[str]:
 
 
 _OCR_STOP_LINES = ("我的答案", "正确答案", "答案解析", "解析", "得分", "答案", "提交", "查看")
+_OCR_FOOTER_RE = re.compile(
+    r"^\s*(?:我的答案|正确答案|参考答案|答案解析|本题得分|教师评语|批语|AI\s*讲解|解析\s*[：:]|得分\s*[：:])"
+)
 
 
 def _split_tail_options(lines: list[str], expected: int) -> tuple[list[str], list[str]]:
@@ -292,9 +295,13 @@ def parse_ocr_question(
 
     stem_lines: list[str] = []
     options: list[dict[str, str]] = []
+    in_footer = False
     index = 0
     while index < len(body):
         line = body[index]
+        if in_footer:
+            index += 1
+            continue
         option_match = (
             OCR_OPTION_RE.match(line)
             or OCR_OPTION_LOOSE_RE.match(line)
@@ -308,7 +315,18 @@ def parse_ocr_question(
             index += 1
             continue
         if options:
-            # 选项之后通常是“我的答案/正确答案/解析/得分”，不参与题干。
+            # 选项之后遇到“我的答案/正确答案/解析/得分/AI讲解”进入页脚并忽略后续行；
+            # 否则视为上一个长选项被 OCR 折行后的续行，拼接回上一个选项文本。
+            if _OCR_FOOTER_RE.match(line) or line in {"AI讲解", "提交", "查看", "答案"}:
+                in_footer = True
+            else:
+                prev = options[-1]["text"]
+                joiner = (
+                    " "
+                    if prev and prev[-1].isascii() and prev[-1].isalnum() and line[0].isascii() and line[0].isalnum()
+                    else ""
+                )
+                options[-1]["text"] = f"{prev}{joiner}{line}".strip()[:1000]
             index += 1
             continue
         if (
@@ -542,15 +560,22 @@ class ChaoxingModule(Module):
     def start(self) -> None:
         self._activate(self._choose_target_tab())
 
-    def _activate(self, target_tab_id: str) -> None:
+    def _activate(self, target_tab_id: str, *, client_id: str = "") -> None:
+        now = time.time()
         with self._lock:
             self._active = True
             self._running = True
             self._revision += 1
             self._target_tab_id = target_tab_id
-            self._lease_client = ""
-            self._lease_tab_id = ""
-            self._lease_seen = 0.0
+            if client_id:
+                self._lease_client = client_id[:100]
+                self._lease_tab_id = target_tab_id
+                self._lease_seen = now
+                self._agent_last_seen = now
+            else:
+                self._lease_client = ""
+                self._lease_tab_id = ""
+                self._lease_seen = 0.0
             self._completed_sets = 0
             self._answered = 0
             self._errors = 0
@@ -693,9 +718,16 @@ class ChaoxingModule(Module):
         return _host_allowed(host)
 
     def _start_from_page(self, payload: dict[str, Any]) -> dict[str, Any]:
-        tab_id = str(payload.get("__tab_id", "") or "")
-        self._activate(tab_id)
-        return self.status()
+        tab_id = str(payload.get("__tab_id", "") or "").strip()
+        client_id = str(payload.get("client_id", "") or "").strip()
+        self._activate(tab_id, client_id=client_id)
+        web = self.ctx.optional("web.bridge") or self.ctx.web
+        if tab_id and web is not None and getattr(web, "connected", False):
+            try:
+                web.set_target(tab_id)
+            except Exception as exc:  # noqa: BLE001
+                self.ctx.log("warn", f"绑定学习通标签页失败：{exc}")
+        return {**self.status(), "revision": self._revision}
 
     def _stop_from_page(self, _payload: dict[str, Any]) -> dict[str, Any]:
         self.stop()
@@ -720,6 +752,7 @@ class ChaoxingModule(Module):
                 else:
                     return self._poll_response(lease=False)
             same_tab = bool(tab_id and tab_id == self._lease_tab_id)
+            target_tab = bool(self._target_tab_id and tab_id == self._target_tab_id)
             lease_expired = now - self._lease_seen > LEASE_TIMEOUT
             if self._active and (
                 self._lease_client == client_id
@@ -727,17 +760,26 @@ class ChaoxingModule(Module):
                 or not self._lease_client
                 or lease_expired
             ):
-                if payload.get("has_content") or same_tab or self._lease_client == client_id:
+                if (
+                    payload.get("has_content")
+                    or same_tab
+                    or self._lease_client == client_id
+                    or (not self._lease_client and target_tab)
+                ):
                     self._lease_client = client_id
                     self._lease_tab_id = tab_id
                     self._lease_seen = now
             lease = bool(self._active and self._lease_client == client_id)
-            if lease or not self._active:
+            if lease or not self._active or not self._lease_client:
                 self._agent_last_seen = now
                 self._page_url = page_url
                 self._page_title = str(payload.get("title", "") or "")[:500]
                 self._page_mode = str(payload.get("mode", "") or "")[:40]
-            if lease and self._state == "running":
+            if (
+                lease
+                and self._state == "running"
+                and (not self._message or self._message.startswith("等待"))
+            ):
                 self._message = f"已连接学习通页面（{self._page_mode or '页面'}）"
                 self._touch()
             return self._poll_response(lease=lease)
@@ -882,16 +924,16 @@ class ChaoxingModule(Module):
             timeout=timeout,
         )
         raw = str((result.message or {}).get("content") or "")
-        if not raw.strip():
-            raise ModuleError("模型服务没有返回文本答案")
         qtype = str(question.get("type", "single"))
         blanks = int(question.get("blanks", 0) or 0)
         try:
+            if not raw.strip():
+                raise ModuleError("模型返回了空响应")
             answers = _parse_answers(raw, qtype, blanks)
-        except ModuleError:
+        except ModuleError as first_error:
             retry_prompt = (
                 prompt
-                + '\n上一次输出格式无效。请重新作答，只输出 {"answers":["答案"]} 这一种 JSON 格式。'
+                + '\n上一次返回为空或格式无效。请重新作答，只输出 {"answers":["答案"]} 这一种 JSON 格式。'
             )
             result = llm.chat(
                 [
@@ -902,8 +944,13 @@ class ChaoxingModule(Module):
                 timeout=timeout,
             )
             raw = str((result.message or {}).get("content") or "")
+            if not raw.strip():
+                raise ModuleError("模型连续两次未返回文本答案（空响应）") from first_error
             answers = _parse_answers(raw, qtype, blanks)
         with self._lock:
+            now_done = time.time()
+            self._lease_seen = now_done
+            self._agent_last_seen = now_done
             self._page_url = page_url
             self._question_type = str(question.get("type", ""))[:40]
             self._question = str(question.get("stem", ""))[:12000]
@@ -990,14 +1037,17 @@ class ChaoxingModule(Module):
             timeout=timeout,
         )
         raw = str((result.message or {}).get("content") or "")
-        answers = _parse_batch_answers(raw, questions)
+        answers = _parse_batch_answers(raw, questions) if raw.strip() else {}
         missing = [q for q in questions if str(q.get("index")) not in answers]
         if missing:
+            # 首次已有部分答案时，只重问漏掉的题并合并结果，避免丢弃首次已生成的答案。
+            retry_targets = missing if answers else questions
+            retry_base = _batch_prompt(retry_targets) if answers else prompt
             retry_prompt = (
-                prompt
-                + '\n上一次输出缺少题目或格式无效。请重新作答，只输出 '
+                retry_base
+                + '\n上一次返回为空、缺少题目或格式无效。请重新作答，只输出 '
                 '{"answers":[{"index":1,"answers":["答案"]}]} 这一种 JSON 格式，'
-                f"必须覆盖全部 {len(questions)} 道题的编号。"
+                f"必须覆盖全部 {len(retry_targets)} 道题的编号。"
             )
             result = llm.chat(
                 [
@@ -1008,10 +1058,16 @@ class ChaoxingModule(Module):
                 timeout=timeout,
             )
             raw = str((result.message or {}).get("content") or "")
-            answers = _parse_batch_answers(raw, questions)
+            if raw.strip():
+                answers.update(_parse_batch_answers(raw, retry_targets))
+            elif not answers:
+                raise ModuleError("模型连续两次未返回文本答案（空响应）")
         if not answers:
-            raise ModuleError("模型没有返回可用答案")
+            raise ModuleError("模型没有返回可用答案（空响应或答案格式无效）")
         with self._lock:
+            now_done = time.time()
+            self._lease_seen = now_done
+            self._agent_last_seen = now_done
             self._page_url = page_url
             first = questions[0]
             self._question_type = str(first.get("type", ""))[:40]
@@ -1060,12 +1116,18 @@ class ChaoxingModule(Module):
         }
 
     # -- screenshot + OCR --------------------------------------------------
-    def _screenshot(self, _payload: dict[str, Any]) -> dict[str, Any]:
+    def _screenshot(self, payload: dict[str, Any]) -> dict[str, Any]:
         # 生产环境里 PackageManager 不会注入 ctx.web，浏览器中继要通过
         # “web.bridge” 能力获取。
         web = self.ctx.optional("web.bridge") or self.ctx.web
         if web is None or not hasattr(web, "screenshot"):
             raise ModuleError("浏览器中继不支持截图")
+        tab_id = str(payload.get("__tab_id", "") or self._target_tab_id or "").strip()
+        if tab_id and hasattr(web, "set_target"):
+            try:
+                web.set_target(tab_id)
+            except Exception:  # noqa: BLE001 - best-effort tab alignment before capture
+                pass
         try:
             result = web.screenshot()
         except Exception as exc:  # noqa: BLE001

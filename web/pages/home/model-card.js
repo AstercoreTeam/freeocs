@@ -30,6 +30,8 @@
     let busy = false;
 
     const modeInput = target.querySelector("#home-llm-mode");
+    const protocolInput = target.querySelector("#home-llm-protocol");
+    const protocolGroup = target.querySelector('[data-role="protocol-group"]');
     const keyInput = target.querySelector("#home-llm-key");
     const keyGroup = target.querySelector('[data-role="api-key-group"]');
     const urlInput = target.querySelector("#home-llm-url");
@@ -69,13 +71,18 @@
     function renderMode() {
       const ollama = modeInput.value === "ollama";
       keyGroup.hidden = ollama;
+      if (protocolGroup) protocolGroup.hidden = ollama;
       keyInput.placeholder = hasKey ? "已配置；留空可保留现有 Key" : "云端服务 API Key";
       modelHelp.textContent = ollama
         ? `请先启动 Ollama。推荐模型：${OLLAMA_MODEL}；点击“本地模型”可拉取。`
-        : "填写云端 OpenAI 兼容 API 地址、模型名称和 API Key。";
+        : "支持任意 OpenAI（/chat/completions）或 Anthropic（/v1/messages）兼容地址，按需选择协议或保持自动识别。";
     }
 
     modeInput.value = currentMode;
+    if (protocolInput) {
+      const proto = String(llm.api_protocol || "auto").toLowerCase();
+      protocolInput.value = ["auto", "openai", "anthropic"].includes(proto) ? proto : "auto";
+    }
     urlInput.value = profiles[currentMode].baseUrl;
     modelInput.value = profiles[currentMode].model;
     thinkingInput.checked = llm.deep_thinking === true;
@@ -102,6 +109,9 @@
       try {
         const saveValues = {
           provider_mode: modeInput.value,
+          api_protocol: modeInput.value === "ollama"
+            ? "openai"
+            : (protocolInput ? protocolInput.value : "auto"),
           base_url: urlInput.value.trim(),
           model: modelInput.value.trim(),
           deep_thinking: Boolean(thinkingInput.checked),

@@ -3,7 +3,7 @@
 # Copyright 2026 XueZicheng <xuezicheng842@outlook.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""OneClass () module.
+"""OneClass module.
 
 The site renders every 精讲 exercise as a server-side page with a global
 ``info`` object (``type`` selects the recorder) and submits through
@@ -203,7 +203,7 @@ def _build_messages(task: dict[str, Any]) -> list[dict[str, str]]:
     title = task.get("title") or "OneClass 精讲练习"
     material = task.get("material") or ""
     lines = [
-        f"你在帮学生完成 OneClass（）大学英语四级精讲练习：{title}。",
+        f"你在帮学生完成 OneClass 大学英语精讲练习：{title}。",
         "只输出合法 JSON，不要 Markdown 代码块，不要解释，不要输出 JSON 以外的任何文字。",
     ]
     if kind in {"choice", "listening"}:
@@ -370,7 +370,7 @@ def _validate_answers(task: dict[str, Any], data: dict[str, Any]) -> dict[str, A
 
 class OneClassModule(Module):
     id = "oneclass"
-    name = "OneClass "
+    name = "OneClass"
 
     def __init__(self, ctx: ModuleContext) -> None:
         super().__init__(ctx)
@@ -402,13 +402,22 @@ class OneClassModule(Module):
         self._transcripts: dict[str, dict[str, Any]] = {}
 
     # -- lifecycle ---------------------------------------------------------
-    def start(self) -> None:
-        target_tab_id = self._choose_target_tab()
+    def start(self, *, target_tab_id: str | None = None) -> None:
+        if target_tab_id:
+            chosen_tab_id = str(target_tab_id).strip()
+            web = self.ctx.web
+            if chosen_tab_id and web is not None and getattr(web, "connected", False):
+                try:
+                    web.set_target(chosen_tab_id)
+                except Exception as exc:  # noqa: BLE001
+                    self.ctx.log("warn", f"绑定 OneClass 标签页失败：{exc}")
+        else:
+            chosen_tab_id = self._choose_target_tab()
         with self._lock:
             self._active = True
             self._running = True
             self._revision += 1
-            self._target_tab_id = target_tab_id
+            self._target_tab_id = chosen_tab_id
             self._lease_client = ""
             self._lease_tab_id = ""
             self._lease_frame = ""
@@ -419,13 +428,13 @@ class OneClassModule(Module):
             self._errors = 0
             self._last_answer = ""
             self._message = (
-                "等待当前 OneClass 标签页连接" if target_tab_id else "等待 OneClass 页面连接"
+                "等待当前 OneClass 标签页连接" if chosen_tab_id else "等待 OneClass 页面连接"
             )
             self._state = "running"
             self._touch()
         self.ctx.log(
             "info",
-            f"已请求开始 OneClass 自动练习（目标标签页 {target_tab_id or '自动'}）",
+            f"已请求开始 OneClass 自动练习（目标标签页 {chosen_tab_id or '自动'}）",
         )
 
     def stop(self) -> None:
@@ -544,7 +553,7 @@ class OneClassModule(Module):
             "event": self._event,
             "answer": self._answer,
             "transcribe": self._transcribe,
-            "start": lambda _payload: (self.start(), self.status())[1],
+            "start": self._start_from_agent,
             "stop": lambda _payload: (self.stop(), self.status())[1],
             "next": lambda _payload: self.invoke("next", {}),
             "state": lambda _payload: self.status(),
@@ -553,6 +562,11 @@ class OneClassModule(Module):
         if handler is None:
             raise ModuleError(f"未知 OneClass 页面接口：{method}")
         return handler(payload or {})
+
+    def _start_from_agent(self, payload: dict[str, Any]) -> dict[str, Any]:
+        tab_id = str(payload.get("__tab_id", "") or "").strip()
+        self.start(target_tab_id=tab_id or None)
+        return self.status()
 
     def _choose_target_tab(self) -> str:
         web = self.ctx.web
@@ -597,6 +611,7 @@ class OneClassModule(Module):
             if self._active and self._target_tab_id and tab_id != self._target_tab_id:
                 return self._poll_response(lease=False)
             same_tab = bool(tab_id and tab_id == self._lease_tab_id)
+            target_tab = bool(self._target_tab_id and tab_id == self._target_tab_id)
             lease_expired = now - self._lease_seen > LEASE_TIMEOUT
             # A reloaded page in the same tab replaced the old agent; let the
             # fresh client take over after a short grace period.
@@ -613,18 +628,27 @@ class OneClassModule(Module):
                 or lease_expired
                 or takeover
             ):
-                if has_content or same_tab or self._lease_client == client_id:
+                if (
+                    has_content
+                    or same_tab
+                    or self._lease_client == client_id
+                    or (not self._lease_client and target_tab)
+                ):
                     self._lease_client = client_id
                     self._lease_tab_id = tab_id
                     self._lease_frame = frame
                     self._lease_seen = now
             lease = bool(self._active and self._lease_client == client_id)
-            if lease or not self._active:
+            if lease or not self._active or not self._lease_client:
                 self._agent_last_seen = now
                 self._page_url = page_url
                 self._page_title = str(payload.get("title", "") or "")[:500]
                 self._page_mode = str(payload.get("mode", "") or "")[:40]
-            if lease and self._state == "running":
+            if (
+                lease
+                and self._state == "running"
+                and (not self._message or self._message.startswith("等待"))
+            ):
                 self._message = f"已连接 OneClass 页面（{self._page_mode or '页面'}）"
                 self._touch()
             response = self._poll_response(lease=lease)
@@ -693,15 +717,12 @@ class OneClassModule(Module):
                     self._page_mode = str(status["mode"])[:40]
                 if status.get("exercise_title"):
                     self._exercise_title = str(status["exercise_title"])[:300]
-                metrics = status.get("metrics") or {}
-                if isinstance(metrics, dict):
-                    self._filled = max(self._filled, _count(metrics.get("filled")))
-                    self._exercises = max(self._exercises, _count(metrics.get("exercises")))
-                    self._errors = max(self._errors, _count(metrics.get("errors")))
                 message = str(status.get("status", "") or "").strip()
                 if message:
                     self._message = message[:500]
-                if self._running:
+                if any(word in self._message for word in ("核对", "已填好")):
+                    self._state = "waiting"
+                elif self._running:
                     self._state = "running"
                 elif any(word in self._message for word in ("核对", "完成", "等待")):
                     self._state = "waiting"

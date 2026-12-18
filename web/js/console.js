@@ -63,18 +63,18 @@
   }
 
   function statusText(moduleState) {
-    if (moduleState && moduleState.running) return "运行中";
     if (moduleState && moduleState.state === "stopping") return "停止中";
     if (moduleState && moduleState.state === "waiting") return "等待人工确认";
     if (moduleState && moduleState.state === "error") return "错误";
+    if (moduleState && moduleState.running) return "运行中";
     return "未运行";
   }
 
   function statusClass(moduleState) {
-    if (moduleState && moduleState.running) return "success";
     if (moduleState && moduleState.state === "stopping") return "warning";
     if (moduleState && moduleState.state === "waiting") return "warning";
     if (moduleState && moduleState.state === "error") return "danger";
+    if (moduleState && moduleState.running) return "success";
     return "";
   }
 
@@ -88,6 +88,9 @@
   const STAT_LABELS = {
     completed_sets: "已完成",
     answered: "已作答",
+    exercises: "完成练习",
+    filled: "填写",
+    submitted: "提交",
     errors: "错误",
     skipped: "已跳过",
     courses: "课程",

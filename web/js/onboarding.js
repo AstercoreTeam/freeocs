@@ -434,10 +434,21 @@
       const model = llm.provider_mode === "cloud" && llm.model
         ? llm.model
         : (deepseek.model || "deepseek-flash");
+      const protocol = ["auto", "openai", "anthropic"].includes(llm.api_protocol)
+        ? llm.api_protocol
+        : "auto";
       panel.innerHTML = `
         <div class="onboarding-llm-note">
-          <div>使用 DeepSeek 的 OpenAI 兼容接口，需要 API Key。</div>
+          <div>支持任意 OpenAI 或 Anthropic 协议地址（默认填 DeepSeek，也可替换为 Claude/中转站地址）。</div>
           <button class="btn btn-sm" type="button" data-open-external="${escapeHtml(deepseek.api_key_url || "https://platform.deepseek.com/api_keys")}">获取 DeepSeek API Key</button>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="onboarding-llm-protocol">接口协议</label>
+          <select class="input" id="onboarding-llm-protocol">
+            <option value="auto" ${protocol === "auto" ? "selected" : ""}>自动识别（OpenAI / Anthropic）</option>
+            <option value="openai" ${protocol === "openai" ? "selected" : ""}>OpenAI 兼容协议</option>
+            <option value="anthropic" ${protocol === "anthropic" ? "selected" : ""}>Anthropic 协议（Claude）</option>
+          </select>
         </div>
         <div class="form-group">
           <label class="form-label" for="onboarding-llm-base">API 地址</label>
@@ -517,12 +528,15 @@
         const model = (document.getElementById("onboarding-llm-model")?.value || "").trim();
         const values = { provider_mode: mode };
         if (mode === "ollama") {
+          values.api_protocol = "openai";
           values.base_url = baseUrl || "http://localhost:11434/v1";
           values.model = model || "qwen2.5vl:7b";
           values.api_key = null;
         } else {
           const key = (document.getElementById("onboarding-llm-key")?.value || "").trim();
-          if (!key && !hasKey) throw new Error("请填写 DeepSeek API Key，或点「稍后设置」");
+          const protocol = document.getElementById("onboarding-llm-protocol")?.value || "auto";
+          if (!key && !hasKey) throw new Error("请填写 API Key，或点「稍后设置」");
+          values.api_protocol = protocol;
           values.base_url = baseUrl || llm.deepseek?.base_url || "https://api.deepseek.com";
           values.model = model || llm.deepseek?.model || "deepseek-flash";
           if (key) values.api_key = key;

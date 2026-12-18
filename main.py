@@ -61,6 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="检查运行环境（临时目录、WebView2 / GTK 依赖）并退出",
     )
+    parser.add_argument(
+        "--mcp-stdio",
+        action="store_true",
+        help="以 MCP stdio 桥接模式运行（转发到本机 llmFWL HTTP /mcp 接口，兼容安装版）",
+    )
+    parser.add_argument("--mcp-url", default=None, help="配合 --mcp-stdio 指定 MCP HTTP 地址")
+    parser.add_argument("--mcp-token", default=None, help="配合 --mcp-stdio 指定 Bearer Token")
     return parser
 
 
@@ -211,8 +218,17 @@ def _dev_autobuild() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    _prepare_console()
     args = build_parser().parse_args(argv)
+    if args.mcp_stdio:
+        from freeocs.mcp_stdio import main as mcp_stdio_main
+
+        bridge_argv: list[str] = []
+        if args.mcp_url:
+            bridge_argv.extend(["--url", args.mcp_url])
+        if args.mcp_token:
+            bridge_argv.extend(["--token", args.mcp_token])
+        return mcp_stdio_main(bridge_argv)
+    _prepare_console()
     if args.check_env:
         return _preflight_check(verbose=True)
     if args.list_models:

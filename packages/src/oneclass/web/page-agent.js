@@ -24,8 +24,21 @@
     // Ignore diagnostic failures.
   }
 
-  const isTop = window.top === window.self;
-  if (!isTop) return;
+  function isPrimaryOneClassFrame() {
+    if (window.top === window.self) return true;
+    try {
+      const topHost = String(window.top.location.hostname || "").toLowerCase();
+      if (topHost === "oneclass.cn" || topHost.endsWith(".oneclass.cn")) {
+        // Nested child iframe (e.g. layui dialog) inside an already-managed OneClass page.
+        return false;
+      }
+    } catch (_) {
+      // Cross-origin parent (e.g. university portal/SSO embedding OneClass in an iframe).
+    }
+    return true;
+  }
+
+  if (!isPrimaryOneClassFrame()) return;
 
   const PANEL_ID = "freeocs-oneclass-panel";
   const FILL_KEY = "freeocs:oneclass:fill";
@@ -44,6 +57,8 @@
   let lastHandledPage = "";
   let lastRevision = -1;
   let panelHost = null;
+  let lastPollSettings = null;
+  let syncedUrlWeek = false;
   let metrics = { filled: 0, exercises: 0, errors: 0 };
   const logs = [];
   const activeRequests = new Set();
@@ -130,23 +145,36 @@
   }
 
   function detectPage() {
-    const path = location.pathname;
-    if (path.indexOf("/plan/exercise") === 0) {
+    const path = String(location.pathname || "").toLowerCase();
+    if (/(?:^|\/)plan\/exercise(?:\/|$)/.test(path)) {
       return { kind: "exercise", id: searchParam("id"), week: searchParam("week") };
     }
-    if (path.indexOf("/plan/analysis") === 0) {
+    if (/(?:^|\/)plan\/analysis(?:\/|$)/.test(path)) {
       return { kind: "analysis", id: searchParam("id"), week: searchParam("week") };
     }
-    if (path.indexOf("/plan/explain") === 0) {
+    if (/(?:^|\/)plan\/explain(?:\/|$)/.test(path)) {
       return { kind: "explain", id: searchParam("id") };
     }
-    if (path.indexOf("/plan/index") === 0 || path === "/plan" || path === "/plan/") {
+    if (/(?:^|\/)plan(?:\/index)?(?:\/|$)/.test(path)) {
       return { kind: "plan", week: searchParam("week") };
     }
-    if (path.indexOf("/index/home") === 0) return { kind: "home" };
-    if (path.indexOf("/question") === 0) return { kind: "question" };
-    if (path.indexOf("/exam") === 0) return { kind: "exam" };
-    if (path.indexOf("/mine") === 0) return { kind: "mine" };
+    if (/(?:^|\/)index\/home(?:\/|$)/.test(path)) return { kind: "home" };
+    if (/(?:^|\/)question(?:\/|$)/.test(path)) return { kind: "question" };
+    if (/(?:^|\/)exam(?:\/|$)/.test(path)) return { kind: "exam" };
+    if (/(?:^|\/)mine(?:\/|$)/.test(path)) return { kind: "mine" };
+    // Fallback DOM detection for proxied/prefixed or renamed paths.
+    if (document.querySelector("#weekbtns") && document.querySelector("#questionTbody")) {
+      return { kind: "plan", week: searchParam("week") };
+    }
+    if (
+      document.querySelector("#replyQuestionDiv") &&
+      (pageInfo() ||
+        document.querySelector("#answertext") ||
+        document.querySelector("#blankDropzone") ||
+        document.querySelector("#replyQuestionDiv .question_options"))
+    ) {
+      return { kind: "exercise", id: searchParam("id"), week: searchParam("week") };
+    }
     return { kind: "other" };
   }
 
@@ -194,7 +222,12 @@
     }
     if (document.querySelector("#replyQuestionDiv .question_options.match")) return "matching";
     if (document.querySelector("#answertext")) {
-      return document.querySelector(".question_list") ? "choice" : "writing";
+      if (document.querySelector(".question_list")) return "choice";
+      const headTitle = textOf(document.querySelector(".train_head .title"));
+      if (/翻译/.test(headTitle) || document.querySelector("#replyQuestionDiv .question_options")) {
+        return "translation";
+      }
+      return "writing";
     }
     if (document.querySelector("#replyQuestionDiv .question_options.detailItem")) return "listening";
     if (document.querySelector("#replyQuestionDiv .question_list li.detailItem")) return "choice";
@@ -204,17 +237,31 @@
   // -- task extraction -----------------------------------------------------
 
   function transcriptOf(info) {
+    // `info.sentencejson` contains both the listening passage and the spoken
+    // questions at the end, whereas `info.parse` omits the trailing questions.
+    if (info && info.sentencejson) {
+      try {
+        const parsed =
+          typeof info.sentencejson === "string"
+            ? JSON.parse(info.sentencejson)
+            : info.sentencejson;
+        const content = String((parsed && parsed.content) || "").trim();
+        if (content) return content;
+        if (parsed && Array.isArray(parsed.list)) {
+          const joined = parsed.list
+            .map((item) => String((item && item.title) || "").trim())
+            .filter(Boolean)
+            .join("\n");
+          if (joined) return joined;
+        }
+      } catch (_) {
+        // Fall back to info.parse.
+      }
+    }
     let text = String((info && info.parse) || "").trim();
     if (text) {
       const marker = text.indexOf("#:#");
       if (marker >= 0) text = text.slice(marker + 3).trim();
-    }
-    if (!text && info && info.sentencejson) {
-      try {
-        text = String(JSON.parse(info.sentencejson).content || "").trim();
-      } catch (_) {
-        // Keep the empty transcript.
-      }
     }
     return text;
   }
@@ -459,6 +506,11 @@
       if (!slot) throw new Error(`第 ${index + 1} 句没有答案栏`);
       slot.textContent = letter;
     });
+    try {
+      if (typeof initRedDot === "function") initRedDot();
+    } catch (_) {
+      // The page may not expose the helper.
+    }
     return items.length;
   }
 
@@ -485,6 +537,16 @@
       if (!Array.isArray(answers) || answers.length !== selects.length) {
         throw new Error(`答案数量与空位不符（${(answers || []).length}/${selects.length}）`);
       }
+      // Clear existing selections first so refreshBlankSelect() re-enables all
+      // options and prevents collisions when refilling an already-answered page.
+      selects.forEach((select) => {
+        select.value = "";
+      });
+      try {
+        if (typeof refreshBlankSelect === "function") refreshBlankSelect();
+      } catch (_) {
+        // The page may not expose the helper.
+      }
       selects.forEach((select, index) => {
         select.value = String(answers[index] || "");
         if (!select.value) throw new Error(`第 ${index + 1} 个空填不进答案`);
@@ -492,6 +554,7 @@
       });
       try {
         if (typeof refreshBlankSelect === "function") refreshBlankSelect();
+        if (typeof initRedDot === "function") initRedDot();
       } catch (_) {
         // The page may not expose the helper.
       }
@@ -794,16 +857,18 @@
     }
   }
 
-  function weekPendingCount(week, skipped) {
+  function weekPendingCount(week, skipped, skipFinished = true) {
     const items = Array.isArray(week && week.list) ? week.list : [];
     const skip = Array.isArray(skipped) ? skipped : [];
     return items.filter(
-      (item) => skip.indexOf(String(item.id)) < 0 && Number(item.isfinish) !== 1
+      (item) =>
+        skip.indexOf(String(item.id)) < 0 &&
+        (skipFinished === false || Number(item.isfinish) !== 1)
     ).length;
   }
 
   /* 当前周做完后，按周次顺序找下一个「未锁定且还有未完成练习」的周。 */
-  function nextWeekWithWork(plan, afterWeek, skipped) {
+  function nextWeekWithWork(plan, afterWeek, skipped, skipFinished = true) {
     if (!Array.isArray(plan) || !plan.length) return null;
     const weeks = plan
       .map((item) => Number(item.week))
@@ -813,7 +878,7 @@
       const week = plan.find((item) => Number(item.week) === weekNumber);
       if (!week) continue;
       if (Number(week.isLock) === 1) continue;
-      const pending = weekPendingCount(week, skipped);
+      const pending = weekPendingCount(week, skipped, skipFinished);
       if (pending > 0) return { week: weekNumber, pending };
     }
     return null;
@@ -848,23 +913,29 @@
 
   function chooseNext(plan, response) {
     if (!Array.isArray(plan) || !plan.length) return null;
-    const policy = response.week_policy || "current";
+    const opts = response || {};
+    const policy = opts.week_policy || "current";
     const current = currentWeek();
     const skipped = readSkip();
+    const allWeeks = plan
+      .map((week) => Number(week.week))
+      .filter((value) => Number.isFinite(value))
+      .sort((left, right) => left - right);
     let weeks = [];
     if (policy === "current") {
       weeks = [current];
     } else if (policy === "next_incomplete") {
-      for (let index = current; index <= 11; index += 1) weeks.push(index);
+      weeks = allWeeks.filter((value) => value >= current);
     } else {
-      weeks = plan.map((week) => Number(week.week));
+      weeks = allWeeks;
     }
     for (const weekNumber of weeks) {
       const week = plan.find((item) => Number(item.week) === Number(weekNumber));
       if (!week || !Array.isArray(week.list)) continue;
+      if (Number(week.isLock) === 1) continue;
       for (const item of week.list) {
         if (skipped.indexOf(String(item.id)) >= 0) continue;
-        if (response.skip_finished !== false && Number(item.isfinish) === 1) continue;
+        if (opts.skip_finished !== false && Number(item.isfinish) === 1) continue;
         return {
           id: String(item.id),
           week: String(item.week === undefined ? weekNumber : item.week),
@@ -889,16 +960,77 @@
 
   // -- panel ---------------------------------------------------------------
 
-  function shouldShowPanel() {
-    const kind = detectPage().kind;
-    return ["plan", "exercise", "analysis", "explain"].indexOf(kind) >= 0;
+  function idleHintFor(kind) {
+    if (kind === "plan") return "已连接 llmFWL，点「开始」自动进入精讲练习";
+    if (kind === "exercise") return "已连接 llmFWL，点「开始」自动作答本页";
+    if (kind === "analysis") return "已连接 llmFWL，点「开始」或「下一个」继续";
+    if (kind === "explain") return "当前在精听页，请回到「精讲」计划页开始自动练习";
+    if (kind === "home") return "当前在首页，请点击左侧「精讲」进入计划页";
+    if (kind === "question" || kind === "exam") {
+      return "当前为真题/考试页（不自动作答），请进入「精讲」计划页";
+    }
+    return "已连接 llmFWL，请进入「精讲」计划页开始自动练习";
   }
 
+  function shouldShowPanel() {
+    return Boolean(document.documentElement);
+  }
+
+  function panelRoot() {
+    const host = document.getElementById(PANEL_ID);
+    if (!host) return null;
+    return host.shadowRoot || host;
+  }
+
+  const PANEL_CSS = `
+    .foc-panel{width:280px;box-sizing:border-box;border:1px solid #cfd8e6;border-radius:12px;background:#fff;color:#172033;box-shadow:0 14px 40px rgba(20,35,70,.24);font:12px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;overflow:hidden;text-align:left;}
+    .foc-panel *{box-sizing:border-box;}
+    .foc-head{display:flex;align-items:center;gap:6px;padding:8px 10px;background:linear-gradient(180deg,#eef5ff,#e3efff);border-bottom:1px solid #d8e6fa;user-select:none;cursor:move;touch-action:none;}
+    .foc-head strong{font-size:12px;font-weight:600;color:#172033;white-space:nowrap;}
+    .foc-dot{width:7px;height:7px;border-radius:50%;background:#98a2b3;flex:0 0 auto;}
+    .foc-dot.on{background:#16a34a;}
+    .foc-dot.wait{background:#d97706;}
+    .foc-dot.bad{background:#dc2626;}
+    .foc-collapse{margin-left:auto;border:0;background:transparent;color:#68748a;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;}
+    .foc-body{padding:9px 10px 10px;max-height:calc(100vh - 96px);overflow-y:auto;}
+    .foc-panel.collapsed .foc-body{display:none;}
+    .foc-status{font-size:12px;color:#172033;min-height:18px;word-break:break-word;}
+    .foc-metrics{margin-top:4px;color:#68748a;font-size:11px;}
+    .foc-actions{display:flex;gap:6px;margin-top:8px;}
+    button{font:inherit;border-radius:6px;cursor:pointer;padding:5px 9px;}
+    .foc-start{border:1px solid #2f6fed;background:#2f6fed;color:#fff;}
+    .foc-stop,.foc-next{border:1px solid #cfd8e6;background:#fff;color:#172033;}
+    button:disabled{opacity:.45;cursor:not-allowed;}
+    .foc-note{margin-top:7px;color:#8a94a6;font-size:10px;line-height:1.4;}
+    .foc-logs{margin-top:7px;max-height:96px;overflow:auto;display:grid;gap:3px;font-size:10px;}
+    .foc-log-row{display:grid;grid-template-columns:50px minmax(0,1fr);gap:6px;color:#46536a;}
+    .foc-log-time{color:#98a2b3;font-variant-numeric:tabular-nums;}
+    .foc-log-message{overflow-wrap:anywhere;}
+    .foc-log-row.error .foc-log-message{color:#dc2626;}
+    .foc-log-row.warn .foc-log-message{color:#b45309;}
+    @media (prefers-color-scheme: dark){
+      .foc-panel{background:#1a2130;color:#e7edf7;border-color:#3a4760;}
+      .foc-head{background:#202838;border-color:#2b3548;}
+      .foc-head strong,.foc-status{color:#e7edf7;}
+      .foc-stop,.foc-next{background:#1a2130;color:#e7edf7;border-color:#3a4760;}
+    }`;
+
   function ensurePanel() {
-    if (document.getElementById(PANEL_ID)) return document.getElementById(PANEL_ID);
+    if (!shouldShowPanel()) return null;
+    const existing = document.getElementById(PANEL_ID);
+    if (existing) return existing;
     const host = document.createElement("div");
     host.id = PANEL_ID;
-    host.innerHTML = `
+    host.style.cssText =
+      "all:initial !important;position:fixed !important;right:16px !important;bottom:16px !important;" +
+      "z-index:2147483647 !important;display:block !important;visibility:visible !important;" +
+      "opacity:1 !important;pointer-events:auto !important;";
+    const shadow = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+    const style = document.createElement("style");
+    style.textContent = PANEL_CSS;
+    const panel = document.createElement("div");
+    panel.className = "foc-panel";
+    panel.innerHTML = `
       <div class="foc-head">
         <span class="foc-dot"></span>
         <strong>OneClass 助手</strong>
@@ -915,47 +1047,15 @@
         <div class="foc-note">只填写答案，不会点“完成”；请核对后自己提交。</div>
         <div class="foc-logs"></div>
       </div>`;
-    const style = document.createElement("style");
-    style.id = `${PANEL_ID}-style`;
-    style.textContent = `
-      #${PANEL_ID}{all:initial;position:fixed;z-index:2147483647;right:16px;bottom:16px;width:280px;box-sizing:border-box;border:1px solid #cfd8e6;border-radius:12px;background:#fff;color:#172033;box-shadow:0 14px 40px rgba(20,35,70,.24);font:12px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;overflow:hidden;}
-      #${PANEL_ID} *{box-sizing:border-box;}
-      #${PANEL_ID} .foc-head{display:flex;align-items:center;gap:6px;padding:8px 10px;background:linear-gradient(180deg,#eef5ff,#e3efff);border-bottom:1px solid #d8e6fa;user-select:none;cursor:move;touch-action:none;}
-      #${PANEL_ID} .foc-head strong{font-size:12px;white-space:nowrap;}
-      #${PANEL_ID} .foc-dot{width:7px;height:7px;border-radius:50%;background:#98a2b3;flex:0 0 auto;}
-      #${PANEL_ID} .foc-dot.on{background:#16a34a;}
-      #${PANEL_ID} .foc-dot.wait{background:#d97706;}
-      #${PANEL_ID} .foc-dot.bad{background:#dc2626;}
-      #${PANEL_ID} .foc-collapse{margin-left:auto;border:0;background:transparent;color:#68748a;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;}
-      #${PANEL_ID} .foc-body{padding:9px 10px 10px;max-height:calc(100vh - 96px);overflow-y:auto;}
-      #${PANEL_ID}.collapsed .foc-body{display:none;}
-      #${PANEL_ID} .foc-status{font-size:12px;color:#172033;min-height:18px;word-break:break-word;}
-      #${PANEL_ID} .foc-metrics{margin-top:4px;color:#68748a;font-size:11px;}
-      #${PANEL_ID} .foc-actions{display:flex;gap:6px;margin-top:8px;}
-      #${PANEL_ID} button{font:inherit;border-radius:6px;cursor:pointer;padding:5px 9px;}
-      #${PANEL_ID} .foc-start{border:1px solid #2f6fed;background:#2f6fed;color:#fff;}
-      #${PANEL_ID} .foc-stop,#${PANEL_ID} .foc-next{border:1px solid #cfd8e6;background:#fff;color:#172033;}
-      #${PANEL_ID} button:disabled{opacity:.45;cursor:not-allowed;}
-      #${PANEL_ID} .foc-note{margin-top:7px;color:#8a94a6;font-size:10px;line-height:1.4;}
-      #${PANEL_ID} .foc-logs{margin-top:7px;max-height:96px;overflow:auto;display:grid;gap:3px;font-size:10px;}
-      #${PANEL_ID} .foc-log-row{display:grid;grid-template-columns:50px minmax(0,1fr);gap:6px;color:#46536a;}
-      #${PANEL_ID} .foc-log-time{color:#98a2b3;font-variant-numeric:tabular-nums;}
-      #${PANEL_ID} .foc-log-message{overflow-wrap:anywhere;}
-      #${PANEL_ID} .foc-log-row.error .foc-log-message{color:#dc2626;}
-      @media (prefers-color-scheme: dark){
-        #${PANEL_ID}{background:#1a2130;color:#e7edf7;border-color:#3a4760;}
-        #${PANEL_ID} .foc-head{background:#202838;border-color:#2b3548;}
-        #${PANEL_ID} .foc-head strong,#${PANEL_ID} .foc-status{color:#e7edf7;}
-        #${PANEL_ID} .foc-stop,#${PANEL_ID} .foc-next{background:#1a2130;color:#e7edf7;border-color:#3a4760;}
-      }`;
-    document.documentElement.appendChild(style);
+    shadow.appendChild(style);
+    shadow.appendChild(panel);
     document.documentElement.appendChild(host);
     panelHost = host;
 
-    host.querySelector(".foc-collapse").addEventListener("click", () => {
-      host.classList.toggle("collapsed");
+    panel.querySelector(".foc-collapse").addEventListener("click", () => {
+      panel.classList.toggle("collapsed");
     });
-    host.querySelector(".foc-start").addEventListener("click", async (event) => {
+    panel.querySelector(".foc-start").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
       stoppedByUser = false;
@@ -968,7 +1068,7 @@
         button.disabled = false;
       }
     });
-    host.querySelector(".foc-stop").addEventListener("click", async () => {
+    panel.querySelector(".foc-stop").addEventListener("click", async () => {
       try {
         await request("stop", {}, 1);
       } catch (_) {
@@ -976,7 +1076,7 @@
       }
       await stopRun("已停止");
     });
-    host.querySelector(".foc-next").addEventListener("click", async () => {
+    panel.querySelector(".foc-next").addEventListener("click", async () => {
       try {
         await handleNext(null);
       } catch (error) {
@@ -984,7 +1084,7 @@
       }
     });
 
-    const head = host.querySelector(".foc-head");
+    const head = panel.querySelector(".foc-head");
     let drag = null;
     head.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || event.target.closest("button")) return;
@@ -999,10 +1099,12 @@
     });
     head.addEventListener("pointermove", (event) => {
       if (!drag || event.pointerId !== drag.id) return;
-      host.style.left = `${Math.max(4, Math.min(event.clientX - drag.x, window.innerWidth - (host.offsetWidth || 280) - 4))}px`;
-      host.style.top = `${Math.max(4, Math.min(event.clientY - drag.y, window.innerHeight - 40))}px`;
-      host.style.right = "auto";
-      host.style.bottom = "auto";
+      const left = Math.max(4, Math.min(event.clientX - drag.x, window.innerWidth - (host.offsetWidth || 280) - 4));
+      const top = Math.max(4, Math.min(event.clientY - drag.y, window.innerHeight - 40));
+      host.style.setProperty("left", `${left}px`, "important");
+      host.style.setProperty("top", `${top}px`, "important");
+      host.style.setProperty("right", "auto", "important");
+      host.style.setProperty("bottom", "auto", "important");
     });
     const endDrag = () => {
       drag = null;
@@ -1015,15 +1117,16 @@
   }
 
   function renderPanel() {
-    const host = document.getElementById(PANEL_ID);
-    if (!host) return;
-    const dot = host.querySelector(".foc-dot");
+    const root = panelRoot();
+    if (!root) return;
+    const dot = root.querySelector(".foc-dot");
+    const bad = /出错|失败/.test(status);
     const waiting = /核对|完成|等待|上限|已提交/.test(status) && !running;
-    dot.className = `foc-dot ${running ? "on" : waiting ? "wait" : ""}`;
-    host.querySelector(".foc-status").textContent = status;
-    host.querySelector(".foc-metrics").textContent =
+    dot.className = `foc-dot ${bad ? "bad" : running ? "on" : waiting ? "wait" : ""}`;
+    root.querySelector(".foc-status").textContent = status;
+    root.querySelector(".foc-metrics").textContent =
       `已填 ${metrics.filled} 处 · 完成 ${metrics.exercises} 次 · 错误 ${metrics.errors}`;
-    const list = host.querySelector(".foc-logs");
+    const list = root.querySelector(".foc-logs");
     list.replaceChildren();
     for (const entry of logs.slice(-6)) {
       const row = document.createElement("div");
@@ -1037,8 +1140,8 @@
       row.append(time, message);
       list.appendChild(row);
     }
-    host.querySelector(".foc-start").disabled = running;
-    host.querySelector(".foc-stop").disabled = !running;
+    root.querySelector(".foc-start").disabled = running;
+    root.querySelector(".foc-stop").disabled = !running;
   }
 
   function log(message, level = "info") {
@@ -1147,10 +1250,24 @@
       await reportError("没有读到本周计划，请刷新计划页");
       return;
     }
+    // If we returned via `/plan/index?week=N`, sync the active tab to week N once.
+    if (level === 0 && !syncedUrlWeek) {
+      syncedUrlWeek = true;
+      const requestedWeekRaw = searchParam("week");
+      if (requestedWeekRaw !== "") {
+        const requestedWeek = Number(requestedWeekRaw);
+        if (Number.isFinite(requestedWeek) && requestedWeek !== currentWeek()) {
+          if (goToWeek(requestedWeek)) {
+            await wait(300);
+          }
+        }
+      }
+    }
+    const skipFinished = response.skip_finished !== false;
     const target = chooseNext(plan, response);
     if (!target && response.auto_next_week !== false && level < 12) {
       const current = currentWeek();
-      const next = nextWeekWithWork(plan, current, readSkip());
+      const next = nextWeekWithWork(plan, current, readSkip(), skipFinished);
       if (next) {
         const from = current + 1;
         const to = next.week + 1;
@@ -1178,7 +1295,7 @@
     }
     if (!target) {
       const skipped = readSkip().length;
-      const later = nextWeekWithWork(plan, currentWeek(), readSkip());
+      const later = nextWeekWithWork(plan, currentWeek(), readSkip(), skipFinished);
       await finish(
         skipped
           ? "当前周未完成的练习都已跳过（刷新页面可重新选择）"
@@ -1287,13 +1404,15 @@
         return;
       }
       const plan = readPlan();
-      const target = chooseNext(plan, { week_policy: "current", skip_finished: true });
+      const opts = lastPollSettings || { week_policy: "current", skip_finished: true };
+      const skipFinished = opts.skip_finished !== false;
+      const target = chooseNext(plan, opts);
       if (target) {
         navigateTo(target);
         return;
       }
       // 手动“下一个”也遵守自动跳周：当前周空了就切到下一个有题的周。
-      const next = nextWeekWithWork(plan, currentWeek(), readSkip());
+      const next = nextWeekWithWork(plan, currentWeek(), readSkip(), skipFinished);
       if (next && goToWeek(next.week)) {
         setStatus(`已切到第 ${next.week + 1} 周（还有 ${next.pending} 个未完成），再点“下一个”进入`);
         return;
@@ -1326,6 +1445,9 @@
       if (/已停止|aborted/i.test(message)) {
         setStatus("已停止");
       } else {
+        if (/HTTP\s*(?:401|403|404)\b|API\s*Key\s*(?:不可用|未填写)|已暂停答题/i.test(message)) {
+          stoppedByUser = true;
+        }
         await reportError(message);
       }
     } finally {
@@ -1359,6 +1481,11 @@
         2
       );
       pollFailures = 0;
+      if (response) lastPollSettings = response;
+      if (!running && (status === "正在连接 llmFWL…" || status === "等待 llmFWL 连接…")) {
+        status = idleHintFor(page.kind);
+        renderPanel();
+      }
       if (response && response.revision !== lastRevision) {
         lastRevision = response.revision;
         lastHandledPage = "";
@@ -1400,6 +1527,10 @@
   /* 本地调试用（CDP 探针），不参与自动化流程。 */
   globalThis.__ONECLASS__ = {
     detectPage,
+    detectKind,
+    transcriptOf,
+    shouldShowPanel,
+    ensurePanel,
     currentWeek,
     goToWeek,
     nextWeekWithWork,
@@ -1408,6 +1539,7 @@
     chooseNext,
     readSkip,
     fillCloze,
+    fillMatching,
     virtualDrag,
     blankText,
     buildTask,

@@ -154,6 +154,14 @@
                 <option value="ollama">本地 Ollama</option>
               </select>
             </div>
+            <div class="form-group" data-role="protocol-group">
+              <label class="form-label" for="home-llm-protocol">接口协议</label>
+              <select class="input" id="home-llm-protocol">
+                <option value="auto">自动识别（OpenAI / Anthropic）</option>
+                <option value="openai">OpenAI 兼容协议</option>
+                <option value="anthropic">Anthropic 协议（Claude）</option>
+              </select>
+            </div>
             <div class="form-group" data-role="api-key-group">
               <label class="form-label" for="home-llm-key">API Key</label>
               <input class="input" id="home-llm-key" type="password" autocomplete="new-password" />

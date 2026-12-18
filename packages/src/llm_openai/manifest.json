@@ -2,10 +2,10 @@
   "schema_version": 1,
   "api_version": 1,
   "id": "llm_openai",
-  "name": "OpenAI 兼容大模型",
-  "version": "0.2.0",
+  "name": "OpenAI / Anthropic 兼容大模型",
+  "version": "0.2.2",
   "type": "plugin",
-  "description": "调用任意 OpenAI 兼容的 /chat/completions 文本模型，使用全局大模型设置。",
+  "description": "支持任意 OpenAI（/chat/completions）与 Anthropic（/v1/messages）兼容地址，使用全局大模型设置。",
   "author": "llmFWL",
   "license": "AGPL-3.0-only",
   "entry": "main:setup",
@@ -14,8 +14,8 @@
   "provides": {
     "llm.chat": {
       "version": 1,
-      "title": "OpenAI 兼容文本模型",
-      "description": "DeepSeek / OpenAI / Ollama / vLLM / LM Studio 等"
+      "title": "OpenAI / Anthropic 兼容文本模型",
+      "description": "OpenAI / Anthropic / DeepSeek / 中转站 / Ollama / vLLM / LM Studio 等"
     }
   },
   "dependencies": [

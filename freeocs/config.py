@@ -136,7 +136,7 @@ CORE_SECTIONS: list[dict[str, Any]] = [
     {
         "id": "llm",
         "title": "大模型",
-        "description": "全局文本模型，兼容 OpenAI /chat/completions。",
+        "description": "全局文本模型，支持任意 OpenAI（/chat/completions）与 Anthropic（/v1/messages）兼容地址。",
         "group": "core",
         "order": 20,
         "fields": [
@@ -152,12 +152,24 @@ CORE_SECTIONS: list[dict[str, Any]] = [
                 help="本地 Ollama 默认使用 http://localhost:11434/v1。",
             ),
             field(
+                "api_protocol",
+                "接口协议",
+                "select",
+                "auto",
+                options=[
+                    {"value": "auto", "label": "自动识别（OpenAI / Anthropic）"},
+                    {"value": "openai", "label": "OpenAI 兼容协议"},
+                    {"value": "anthropic", "label": "Anthropic 协议（Claude）"},
+                ],
+                help="支持任意 OpenAI 或 Anthropic 兼容根地址/完整接口地址；自动识别会按地址路径与 Key 前缀判断。",
+            ),
+            field(
                 "base_url",
                 "API 地址",
                 "text",
                 "https://api.deepseek.com",
-                placeholder="https://api.deepseek.com",
-                help="OpenAI 兼容根地址，例如 https://api.openai.com/v1。",
+                placeholder="https://api.openai.com/v1 或 https://api.anthropic.com",
+                help="支持任意 OpenAI 或 Anthropic 兼容地址（可填根地址或完整 /chat/completions、/v1/messages 地址）。",
                 required=True,
             ),
             field(
@@ -266,6 +278,20 @@ CORE_SECTIONS: list[dict[str, Any]] = [
             field("auto_start", "启动时开启中继", "boolean", True),
             field("request_timeout", "请求超时（秒）", "number", 15, min=3, max=120, step=1),
             field("agent_enabled", "启用页面 Agent", "boolean", True),
+        ],
+    },
+    {
+        "id": "mcp",
+        "title": "MCP 接口",
+        "description": "本机 MCP（Model Context Protocol）服务，供 Antigravity、Claude Code、Codex、DeepSeek Harness 等 AI 工具直连操控软件。",
+        "group": "core",
+        "order": 35,
+        "fields": [
+            field("enabled", "启用本地 MCP 接口", "boolean", True, help="仅监听 127.0.0.1，可在左侧「MCP 接入」页一键复制一句话接入指令。"),
+            field("require_auth", "启用本机 Token 鉴权", "boolean", False, help="默认关闭（免鉴权）；开启后外部客户端需携带 Bearer Token。"),
+            field("auth_token", "MCP 访问令牌", "password", "", advanced=True, help="开启 Token 鉴权后使用，可在 MCP 接入页查看或重置。"),
+            field("allow_module_control", "允许操控模块与插件", "boolean", True, help="允许 AI 启停课程模块、调用模块动作、启停插件及打开课程网站。"),
+            field("allow_browser_control", "允许操控浏览器桥接", "boolean", True, help="允许 AI 查看/切换/跳转已连接浏览器的标签页。"),
         ],
     },
 ]
@@ -570,6 +596,7 @@ class SettingsStore:
     # -- summary -----------------------------------------------------------
     def summary(self) -> dict[str, Any]:
         llm_mode = self.core_get("llm", "provider_mode", "cloud")
+        llm_protocol = self.core_get("llm", "api_protocol", "auto")
         llm_base_url = self.core_get("llm", "base_url", "")
         llm_model = self.core_get("llm", "model", "")
         llm_api_key = self.core_get("llm", "api_key", "")
@@ -579,6 +606,7 @@ class SettingsStore:
                     llm_base_url and llm_model and (llm_mode == "ollama" or llm_api_key)
                 ),
                 "provider_mode": llm_mode,
+                "api_protocol": llm_protocol,
                 "base_url": llm_base_url,
                 "model": llm_model,
             },

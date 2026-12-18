@@ -38,15 +38,20 @@ class FakeWeb:
         self.target = tab_id
         return {"ok": True}
 
+    def screenshot(self) -> dict[str, object]:
+        return {"data_url": ONE_PIXEL_PNG}
+
 
 class FakeLLM:
-    def __init__(self, content: str = '{"answers":["B"]}') -> None:
-        self.content = content
+    def __init__(self, content: str | list[str] = '{"answers":["B"]}') -> None:
+        self.contents = list(content) if isinstance(content, list) else [content]
+        self.content = self.contents[0]
         self.calls: list[list[dict[str, object]]] = []
 
     def chat(self, messages, **kwargs):
         self.calls.append(list(messages))
-        return ChatResult(message={"role": "assistant", "content": self.content})
+        index = min(len(self.calls) - 1, len(self.contents) - 1)
+        return ChatResult(message={"role": "assistant", "content": self.contents[index]})
 
     def close(self) -> None:
         return None
@@ -68,7 +73,7 @@ class FakeOCR:
 def build_host(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    content: str = '{"answers":["B"]}',
+    content: str | list[str] = '{"answers":["B"]}',
     ocr_text: str | None = None,
 ):
     monkeypatch.setenv("FREEOCS_PACKAGES", "source")
@@ -89,6 +94,23 @@ def build_host(
     host = ModuleHost(manager, events, manager.asset_url)
     host.load()
     return host, manager, web, llm
+
+
+def _take_answer_lease(host) -> None:
+    host.start("chaoxing")
+    poll = host.handle_agent_request(
+        "chaoxing",
+        "poll",
+        {
+            "client_id": "agent-1",
+            "url": "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=1",
+            "title": "军事课",
+            "mode": "course",
+            "has_content": True,
+            "__tab_id": "42",
+        },
+    )
+    assert poll["lease"] is True
 
 
 def test_chaoxing_manifest_uses_browser_bridge(tmp_path: Path, monkeypatch) -> None:
@@ -554,6 +576,132 @@ def test_chaoxing_answer_batch_endpoint(tmp_path: Path, monkeypatch) -> None:
         host.close()
         manager.close()
 
+
+def test_chaoxing_empty_single_reply_retries_then_succeeds(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, llm = build_host(
+        tmp_path, monkeypatch, content=["   ", '{"answers":["B"]}']
+    )
+    try:
+        _take_answer_lease(host)
+        result = host.handle_agent_request(
+            "chaoxing",
+            "answer",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "42",
+                "url": "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1",
+                "question": {
+                    "id": "q1",
+                    "type": "single",
+                    "stem": "1 + 1 = ?",
+                    "options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}],
+                    "blanks": 0,
+                },
+            },
+        )
+        assert result["answers"] == ["B"]
+        assert len(llm.calls) == 2
+        assert "上一次返回为空" in llm.calls[1][-1]["content"]
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_empty_single_reply_twice_raises(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, llm = build_host(tmp_path, monkeypatch, content=["", "   "])
+    try:
+        _take_answer_lease(host)
+        with pytest.raises(ModuleError, match="空响应"):
+            host.handle_agent_request(
+                "chaoxing",
+                "answer",
+                {
+                    "agent_id": "agent-1",
+                    "__tab_id": "42",
+                    "url": "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1",
+                    "question": {
+                        "id": "q1",
+                        "type": "single",
+                        "stem": "1 + 1 = ?",
+                        "options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}],
+                        "blanks": 0,
+                    },
+                },
+            )
+        assert len(llm.calls) == 2
+        assert "上一次返回为空" in llm.calls[1][-1]["content"]
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_empty_batch_reply_retries_then_succeeds(tmp_path: Path, monkeypatch) -> None:
+    batch_reply = '{"answers":[{"index":1,"answers":["B"]},{"index":2,"answers":["A"]}]}'
+    host, manager, _web, llm = build_host(tmp_path, monkeypatch, content=["", batch_reply])
+    try:
+        _take_answer_lease(host)
+        result = host.handle_agent_request(
+            "chaoxing",
+            "answer-batch",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "42",
+                "url": "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1",
+                "questions": [
+                    {
+                        "index": 1,
+                        "type": "single",
+                        "stem": "1 + 1 = ?",
+                        "options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}],
+                        "blanks": 0,
+                    },
+                    {
+                        "index": 2,
+                        "type": "single",
+                        "stem": "2 + 2 = ?",
+                        "options": [{"key": "A", "text": "4"}, {"key": "B", "text": "5"}],
+                        "blanks": 0,
+                    },
+                ],
+            },
+        )
+        assert result["answers"] == {"1": ["B"], "2": ["A"]}
+        assert len(llm.calls) == 2
+        assert "上一次返回为空" in llm.calls[1][-1]["content"]
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_empty_batch_reply_twice_raises(tmp_path: Path, monkeypatch) -> None:
+    host, manager, _web, llm = build_host(tmp_path, monkeypatch, content=["   ", ""])
+    try:
+        _take_answer_lease(host)
+        with pytest.raises(ModuleError, match="空响应"):
+            host.handle_agent_request(
+                "chaoxing",
+                "answer-batch",
+                {
+                    "agent_id": "agent-1",
+                    "__tab_id": "42",
+                    "url": "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1",
+                    "questions": [
+                        {
+                            "index": 1,
+                            "type": "single",
+                            "stem": "1 + 1 = ?",
+                            "options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}],
+                            "blanks": 0,
+                        }
+                    ],
+                },
+            )
+        assert len(llm.calls) == 2
+    finally:
+        host.close()
+        manager.close()
+
+
 def test_chaoxing_question_log_writes_structured_records(tmp_path: Path, monkeypatch) -> None:
     from packages.src.chaoxing.backend.question_log import QuestionLog
 
@@ -752,3 +900,219 @@ def test_chaoxing_skips_finished_task_points_and_advances() -> None:
     assert "nextChapter" in agent
     # 不要再用单一的“已完成”文本误把播放器外层的其它任务点算进来
     assert "video.ownerDocument?.body?.innerText" in agent
+
+
+def test_chaoxing_page_agent_blocks_submit_for_empty_answers() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    for needle in (
+        "const AGENT_VERSION = '0.1.18';",
+        "function questionAnsweredNow(question)",
+        "function quizAnswerAudit()",
+        "function isFatalModelError(error)",
+        "if (audit.remaining > 0 || failedQuestions.size > 0)",
+        "已阻止自动提交",
+        "提交前检查未通过",
+        "if (outcome === 'incomplete')",
+        "setStatus('模型认证失败，未提交')",
+        "答题未完成，已阻止提交",
+    ):
+        assert needle in agent
+
+
+def test_chaoxing_start_from_page_grants_lease_and_preserves_progress(
+    tmp_path: Path, monkeypatch
+) -> None:
+    host, manager, web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        res = host.handle_agent_request(
+            "chaoxing",
+            "start",
+            {"client_id": "agent-panel", "__tab_id": "77"},
+        )
+        assert web.target == "77"
+        assert isinstance(res.get("revision"), int) and res["revision"] >= 1
+
+        # 即使当前页刚加载完 has_content=False，悬浮窗点开始后也不会立刻丢租约
+        poll = host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-panel",
+                "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=2",
+                "title": "章节学习",
+                "mode": "chapter",
+                "has_content": False,
+                "__tab_id": "77",
+            },
+        )
+        assert poll["lease"] is True
+        assert poll["desired_running"] is True
+
+        host.handle_agent_request(
+            "chaoxing",
+            "event",
+            {
+                "agent_id": "agent-panel",
+                "__tab_id": "77",
+                "type": "status",
+                "status": {
+                    "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=2",
+                    "mode": "chapter",
+                    "running": True,
+                    "status": "播放中 1:20 / 5:00（4×）",
+                },
+            },
+        )
+        # 后续轮询不应覆盖进度文案
+        host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-panel",
+                "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=2",
+                "title": "章节学习",
+                "mode": "chapter",
+                "has_content": True,
+                "__tab_id": "77",
+            },
+        )
+        state = host.state("chaoxing")
+        assert state["message"] == "播放中 1:20 / 5:00（4×）"
+        assert state["extra"]["connected"] is True
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_batch_partial_retry_merges_and_keeps_first_answers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    first_reply = '{"answers":[{"index":1,"answers":["B"]}]}'
+    second_reply = '{"answers":[{"index":2,"answers":["A"]}]}'
+    host, manager, _web, llm = build_host(
+        tmp_path, monkeypatch, content=[first_reply, second_reply]
+    )
+    try:
+        _take_answer_lease(host)
+        result = host.handle_agent_request(
+            "chaoxing",
+            "answer-batch",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "42",
+                "url": "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1",
+                "questions": [
+                    {
+                        "index": 1,
+                        "type": "single",
+                        "stem": "1 + 1 = ?",
+                        "options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}],
+                        "blanks": 0,
+                    },
+                    {
+                        "index": 2,
+                        "type": "single",
+                        "stem": "2 + 2 = ?",
+                        "options": [{"key": "A", "text": "4"}, {"key": "B", "text": "5"}],
+                        "blanks": 0,
+                    },
+                ],
+            },
+        )
+        assert result["answers"] == {"1": ["B"], "2": ["A"]}
+        assert len(llm.calls) == 2
+        # 重试只问漏掉的第 2 题
+        retry_prompt = llm.calls[1][-1]["content"]
+        assert "2 + 2 = ?" in retry_prompt
+        assert "1 + 1 = ?" not in retry_prompt
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_batch_partial_retry_empty_preserves_first_answers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    first_reply = '{"answers":[{"index":1,"answers":["B"]}]}'
+    host, manager, _web, llm = build_host(tmp_path, monkeypatch, content=[first_reply, "   "])
+    try:
+        _take_answer_lease(host)
+        result = host.handle_agent_request(
+            "chaoxing",
+            "answer-batch",
+            {
+                "agent_id": "agent-1",
+                "__tab_id": "42",
+                "url": "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1",
+                "questions": [
+                    {
+                        "index": 1,
+                        "type": "single",
+                        "stem": "1 + 1 = ?",
+                        "options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}],
+                        "blanks": 0,
+                    },
+                    {
+                        "index": 2,
+                        "type": "single",
+                        "stem": "2 + 2 = ?",
+                        "options": [{"key": "A", "text": "4"}, {"key": "B", "text": "5"}],
+                        "blanks": 0,
+                    },
+                ],
+            },
+        )
+        assert result["answers"] == {"1": ["B"]}
+        assert len(llm.calls) == 2
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_parse_ocr_preserves_multiline_options_and_stops_at_footer() -> None:
+    from packages.src.chaoxing.backend.module import parse_ocr_question
+
+    text = (
+        "1【单选题】以下关于中国特色社会主义的说法正确的是（）\n"
+        "A、坚持党的领导、人民当家作主、\n"
+        "依法治国有机统一\n"
+        "B、仅靠市场自发调节\n"
+        "我的答案：A\n"
+        "正确答案：A\n"
+        "AI讲解"
+    )
+    parsed = parse_ocr_question(text, type_hint="single", letters=["A", "B"])
+    assert parsed["options"] == [
+        {"key": "A", "text": "坚持党的领导、人民当家作主、依法治国有机统一"},
+        {"key": "B", "text": "仅靠市场自发调节"},
+    ]
+
+
+def test_chaoxing_screenshot_aligns_sender_tab(tmp_path: Path, monkeypatch) -> None:
+    host, manager, web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        res = host.handle_agent_request("chaoxing", "screenshot", {"__tab_id": "88"})
+        assert res["data_url"].startswith("data:image/")
+        assert web.target == "88"
+    finally:
+        host.close()
+        manager.close()
+
+
+def test_chaoxing_page_agent_bugfixes_present() -> None:
+    agent = (
+        Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
+    ).read_text(encoding="utf-8")
+    for needle in (
+        "function richTextEditors(root)",
+        "function taskCardUnfinished(card)",
+        "proto.get.call(SPEED_GUARD.video)",
+        "keys.splice(1)",
+        "client_id: S.agentId",
+        "let polling = false;",
+        "const ownFrame = doc?.defaultView?.frameElement;",
+        "const effectiveType = item.ask.type || item.question.type;",
+    ):
+        assert needle in agent
