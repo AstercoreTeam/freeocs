@@ -125,7 +125,7 @@ def _make_fake_app(tmp_path: Path) -> Any:
             extension_dir=tmp_path / "data" / "extension",
         ),
         chromium=SimpleNamespace(target=tmp_path / "chromium"),
-        app_info=lambda: {"name": "llmFWL", "version": "1.0.2", "http_base_url": "http://127.0.0.1:8765"},
+        app_info=lambda: {"name": "llmFWL", "version": "1.0.3", "http_base_url": "http://127.0.0.1:8765"},
         bridge_status=lambda: {"connected": True, "server": "http://127.0.0.1:8765"},
     )
     app.mcp = McpServer(app)

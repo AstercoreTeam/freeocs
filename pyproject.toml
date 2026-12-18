@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llmFWL"
-version = "1.0.2"
+version = "1.0.3"
 description = "llmFWL - local-first, plugin-based study assistant desktop app"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
