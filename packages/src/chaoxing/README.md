@@ -24,7 +24,8 @@
 - 提交确认：学习通的确认框是 `.popDiv.Marking`（提示 / 确认提交？ / 提交 / 取消），只在弹窗内部点“提交”；提交成功后通过作业 iframe 的 `selectWorkQuestionYiPiYue` / “本次成绩” / “已完成” 判断结果，确认后再继续下一节。
 - 空答案保护：模型返回空响应时后端最多重试一次；页面 Agent 回填后会重新核对每道题是否真的选中选项或填入内容。只要还有未填写/无法识别/回填失败的题目，就停止并提示“答题未完成，已阻止提交”，**不会点击提交或确认按钮**；遇到 HTTP 401/403 等模型认证或配置错误时还会立即停止，不再逐题重复请求。
 - 视频：静音播放（可设置），按设定倍速；播放中反复检查弹题。
-- 线路切换：遇到“视频因格式不支持或者服务器或网络的问题无法加载 / 您可以尝试其他线路”时，自动点击“公网1 / 公网2 / 线路N”中未尝试的线路并重试；全部线路都失败才停止，并提示检查网络或换用带 H.264/AAC 的浏览器。
+- 线路切换：遇到“视频因格式不支持或者服务器或网络的问题无法加载 / 您可以尝试其他线路”时，自动依次尝试“公网1 / 公网2 / 线路N”中未尝试的线路，全部试过一轮后重置再试一轮；只有所有可用线路都无法恢复时才进入刷新重试。
+- 刷新重播：全部线路失败后自动刷新页面并重新播放同一个视频。首次失败立即刷新；刷新后的重试只重新播放并检查结果，不再重复全线路切换；仍失败时每次等待 10 秒再刷新下一次，最多刷新重播 10 次。重试状态保存在 `sessionStorage` 并绑定模块 revision、任务点和视频序号，刷新后会自动切回上次失败的任务点继续重播；中途恢复并播放完成、检测到任务点已完成或手动停止时会清除重试状态。第 10 次仍失败时发出 `stopped` 事件并暂停整个自动化进程，不会继续切换任务点或下一节，面板显示“已暂停进程”。
 - 编解码：llmFWL 默认内置 Thorium 138（Chromium 分支，带 H.264/AAC）；如果换回标准 Chromium 快照，学习通 MP4 视频会提示安装 Flash。修改 UA 不会补编解码器。
 - 视频弹题：读取 `.ans-videoquiz` 题干和 `.ans-videoquiz-opt` 选项，交给模型作答，再点 `a.ans-videoquiz-submit`；无法作答时尝试“跳过”，否则暂停等待人工。
 - 测验/作业/考试：按 `.TiMu` 识别单选、多选、判断、填空、简答；逐题作答。
@@ -78,6 +79,7 @@
 .venv/Scripts/python.exe scripts/smoke_chaoxing_nav.py         # 需要 data/chromium/thorium.exe
 .venv/Scripts/python.exe scripts/smoke_chaoxing_taskpoints.py  # 需要 data/chromium/thorium.exe
 .venv/Scripts/python.exe scripts/smoke_chaoxing_no_blank_submit.py  # 401/空答案/部分失败均不提交
+.venv/Scripts/python.exe scripts/smoke_chaoxing_video_refresh.py   # 线路全失败后刷新重播，10 次仍失败暂停
 ```
 
 `smoke_chaoxing_nav.py` 用 mock 章节页验证：已提交作业页跳过作答后仍会点“下一节”，并连续推进到下一章。
@@ -85,6 +87,8 @@
 `smoke_chaoxing_taskpoints.py` 用 mock 的 mooc2 章节页验证（Playwright 无头 Thorium）：已完成的视频任务点被跳过且不触发播放、切到第 2 个未完成任务点作答并自动提交、通过目录跳过已完成章节并继续到下一个未完成章节，全部处理完报“所有章节都已完成”。
 
 `smoke_chaoxing_no_blank_submit.py` 用 mock 题目页验证自动提交安全闸：模型 401 时批量请求只发 1 次且不再逐题重试；模型返回空答案或只返回部分答案时，未填写的题目会阻止提交，`auto_submit=true` 下也不会点击提交/确认。
+
+`smoke_chaoxing_video_refresh.py` 用 mock 的 mooc2 双任务点章节页验证视频刷新重试：所有线路都失败时刷新页面并切回上次失败的任务点重播；连续失败时每次等待 10 秒（共 10 次刷新重播），第 10 次仍失败后发出 `stopped` 并清空重试状态；另验证中途第 3 次刷新恢复可播放时会清除重试状态并继续完成。
 
 ## 答题流程（截图 OCR + 分批）
 

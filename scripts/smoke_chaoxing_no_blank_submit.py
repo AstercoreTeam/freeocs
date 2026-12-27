@@ -176,7 +176,10 @@ def run_scenario(playwright, scenario: str) -> tuple[bool, dict[str, object]]:
             and "答题未完成，已阻止提交" in final_message
             and state["submitClicks"] == 0
             and state["confirmClicks"] == 0
-            and any("答题未完成" in line and "已阻止" in line for line in logs)
+            and any(
+                "答题未完成" in line and ("已阻止" in line or "阻止自动提交" in line)
+                for line in logs
+            )
         )
         if scenario == "auth":
             ok = (

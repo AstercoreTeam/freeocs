@@ -907,7 +907,7 @@ def test_chaoxing_page_agent_blocks_submit_for_empty_answers() -> None:
         Path(__file__).resolve().parent.parent / "packages/src/chaoxing/web/page-agent.js"
     ).read_text(encoding="utf-8")
     for needle in (
-        "const AGENT_VERSION = '0.1.18';",
+        "const AGENT_VERSION = '0.1.19';",
         "function questionAnsweredNow(question)",
         "function quizAnswerAudit()",
         "function isFatalModelError(error)",
@@ -919,6 +919,104 @@ def test_chaoxing_page_agent_blocks_submit_for_empty_answers() -> None:
         "答题未完成，已阻止提交",
     ):
         assert needle in agent
+
+
+def test_chaoxing_refreshes_and_replays_video_ten_times_before_pausing() -> None:
+    import json
+
+    root = Path(__file__).resolve().parent.parent
+    manifest = json.loads((root / "packages/src/chaoxing/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == "0.1.19"
+    agent = (root / "packages/src/chaoxing/web/page-agent.js").read_text(encoding="utf-8")
+    for needle in (
+        "const AGENT_VERSION = '0.1.19';",
+        "const VIDEO_REFRESH_MAX_RETRIES = 10;",
+        "const VIDEO_REFRESH_INTERVAL_MS = 10000;",
+        "const VIDEO_REFRESH_STATE_KEY = 'foc-cx-video-refresh-retry';",
+        "async function handleVideoPlaybackFailure(video, reason)",
+        "await sleep(VIDEO_REFRESH_INTERVAL_MS);",
+        "location.reload();",
+        "function pauseAfterVideoRetries(video, reason, attempts)",
+        "已暂停进程",
+        "async function restoreVideoRefreshTab(retryUi)",
+        "clearVideoRefreshRetry();",
+        "所有可用线路均已尝试，仍无法播放",
+        "检测到视频刷新重试状态：开始第 ${attempt}/${VIDEO_REFRESH_MAX_RETRIES} 次刷新后的重新播放",
+    ):
+        assert needle in agent
+    # 所有线路必须在一次 switchVideoLine 内依次试完，全部失败才刷新，不能只试一条就刷新。
+    switch_body = agent.split("async function switchVideoLine()", 1)[1].split(
+        "const PLAYED_VIDEO_KEY", 1
+    )[0]
+    assert "while (!S.stopped && switches < 24)" in switch_body
+    assert "if (!next) {" in switch_body
+    assert "return null;" in switch_body
+    assert "switchVideoLine();" in agent.split("async function playVideoToEnd(video)", 1)[1]
+
+
+def test_chaoxing_video_refresh_exhausted_stops_automation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    host, manager, _web, _llm = build_host(tmp_path, monkeypatch)
+    try:
+        host.start("chaoxing")
+        poll = host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-video",
+                "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=900",
+                "title": "章节学习",
+                "mode": "chapter",
+                "has_content": True,
+                "__tab_id": "42",
+            },
+        )
+        assert poll["desired_running"] is True
+        host.handle_agent_request(
+            "chaoxing",
+            "event",
+            {
+                "agent_id": "agent-video",
+                "__tab_id": "42",
+                "type": "stopped",
+                "message": "视频切换线路并刷新重试 10 次仍无法播放，已暂停进程",
+            },
+        )
+        state = host.state("chaoxing")
+        assert state["running"] is False
+        assert state["extra"]["active"] is False
+        assert "刷新重试 10 次" in state["message"]
+        assert "已暂停进程" in state["message"]
+        stopped_poll = host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-video",
+                "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=900",
+                "mode": "chapter",
+                "has_content": True,
+                "__tab_id": "42",
+            },
+        )
+        assert stopped_poll["desired_running"] is False
+        # 暂停后允许用户再次点“开始”，启动一轮全新的重试计数。
+        host.start("chaoxing")
+        restarted = host.handle_agent_request(
+            "chaoxing",
+            "poll",
+            {
+                "client_id": "agent-video-2",
+                "url": "https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=900",
+                "mode": "chapter",
+                "has_content": True,
+                "__tab_id": "42",
+            },
+        )
+        assert restarted["desired_running"] is True
+    finally:
+        host.close()
+        manager.close()
 
 
 def test_chaoxing_start_from_page_grants_lease_and_preserves_progress(

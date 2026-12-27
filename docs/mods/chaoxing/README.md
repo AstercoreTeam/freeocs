@@ -62,6 +62,7 @@ packages/src/chaoxing/
 - 点“下一节”时学习通会弹「当前章节还有任务点未完成，是否去完成？」（去学习 / 下一节），Agent 自动选“下一节”继续，不会卡在这个提示上。
 - **同页多视频**：一个章节页里常有多个视频任务点（多个 `iframe.ans-insertvideo-online`）。Agent 会遍历本页所有 `<video>`，先把对应 iframe 滚进视口；拿不到时长时点一下封面播放按钮触发懒加载（不用 `video.load()` 反复重置），再逐个播放；不会播完第一个就点“下一节”。
 - **不重复播放已完成视频**：播放前检查 `video.ended` / 接近结尾 / 播放器上的“已看完·已完成”，并在 `localStorage.foc-cx-played-videos` 记录本机完整播放过的视频地址；命中任一条件直接跳过，换任务点或重启应用后也不会重播。
+- **线路全失败后的刷新重试**：切换线路在一个 `switchVideoLine()` 调用内依次试完所有可用线路（一轮后再重置试一轮）；全部失败才刷新页面。刷新后自动回到同一任务点并重播同一个视频：首次失败立即刷新；刷新后的重试只重播并检查结果（不再重复全线路切换），仍无法播放时先等待 10 秒（`VIDEO_REFRESH_INTERVAL_MS = 10000`）再刷新下一次，最多刷新重播 10 次（`VIDEO_REFRESH_MAX_RETRIES = 10`）。重试状态放在 `sessionStorage["foc-cx-video-refresh-retry"]`，记录模块 revision、章节、任务点、视频序号和 video 地址；刷新后由后端 `desired_running` + 同一 revision 自动续跑并切回目标任务点。中途恢复播放并完成会清除状态；第 10 次仍失败会发出 `stopped`（消息含“刷新重试 10 次仍无法播放，已暂停进程”），后端随即停止本轮自动化，不会继续切任务点或下一节。
 
 ### 文档/PPT 任务点
 
@@ -126,6 +127,7 @@ document.addEventListener('mouseout', (event) => {
 - 自动提交前有安全闸：页面 Agent 会重新审核本页所有可见题目（选项是否选中、填空是否逐空有值、是否仍有无法识别的题）。模型返回空答案、请求失败、回填校验失败或存在未答题时，一律停止本轮并提示“答题未完成，已阻止提交”，不点击提交/确认按钮，也不会跳到下一节。
 - 模型返回空响应时，后端单题/批量接口各最多重试 1 次；若仍为空则返回明确错误，不产生任何答案。客户端遇到 HTTP 401/403（例如 API Key 无效）立即停止，不再逐题重试刷请求。
 - 视频弹题无法作答时优先“跳过”，没有跳过按钮就暂停并提示人工处理。
+- 视频所有线路都失败时，只允许刷新页面重播且最多 10 次；刷新重试状态在视频播放完成、任务点已完成、手动停止、换轮 revision 或 60 分钟过期后清除。第 10 次仍无法播放就停止整个自动化进程，不会跳过该视频继续下一节。
 - 不绕过验证码、登录或风控。
 
 ## 已知限制
@@ -140,6 +142,7 @@ document.addEventListener('mouseout', (event) => {
 ```bash
 .venv/Scripts/python.exe -m pytest tests/test_chaoxing.py -q
 .venv/Scripts/python.exe scripts/smoke_chaoxing_no_blank_submit.py
+.venv/Scripts/python.exe scripts/smoke_chaoxing_video_refresh.py
 ```
 
-页面 Agent 另用无头 Chromium + 仿真页面验证了：课程章节扫描、单选/填空回填、同源 iframe 题目、视频播放和弹题提交；`smoke_chaoxing_no_blank_submit.py` 覆盖模型 401、空答案、部分答案三种场景，确认不会在未填写时提交。
+页面 Agent 另用无头 Chromium + 仿真页面验证了：课程章节扫描、单选/填空回填、同源 iframe 题目、视频播放和弹题提交；`smoke_chaoxing_no_blank_submit.py` 覆盖模型 401、空答案、部分答案三种场景，确认不会在未填写时提交；`smoke_chaoxing_video_refresh.py` 覆盖线路全部失败后刷新重播 10 次才暂停、以及中途刷新恢复播放后清除重试状态的场景。

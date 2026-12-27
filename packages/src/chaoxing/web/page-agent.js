@@ -15,7 +15,7 @@
 
   if (window.top !== window) return;
 
-  const AGENT_VERSION = '0.1.18';
+  const AGENT_VERSION = '0.1.19';
   const CFG = {
     playVideo: true,
     skipVideo: false,
@@ -728,6 +728,13 @@
   }
   const VIDEO_ERROR_RE = /视频(?:因格式不支持|格式不支持|无法加载|加载失败|播放失败)|格式不支持或者服务器|尝试其他线路/;
   const VIDEO_LINE_RE = /^(?:公网|线路|源)\s*[0-9一二三四五六七八九十]+/;
+  // 所有线路都失败后：刷新页面重新播放，最多刷新重播 10 次；
+  // 刷新后仍失败时每次等待 10 秒再刷新下一次，第 10 次仍失败则停止自动化进程。
+  const VIDEO_REFRESH_MAX_RETRIES = 10;
+  const VIDEO_REFRESH_INTERVAL_MS = 10000;
+  const VIDEO_REFRESH_STATE_KEY = 'foc-cx-video-refresh-retry';
+  // 刷新会销毁页面 JS 内存，重试状态必须放进 sessionStorage；过期时间需覆盖一轮重试。
+  const VIDEO_REFRESH_STATE_TTL_MS = 60 * 60 * 1000;
   // 播放器的“视频因格式不支持/网络问题无法加载”浮层：只要它可见就说明真的失败了。
   // 只看文本会被残留的隐藏节点骗到，所以先看浮层是否可见。
   function videoErrorPanelVisible() {
@@ -833,9 +840,101 @@
       return '';
     }
   }
-  // “这条线路试过没有”按视频文件路径记账：同一条视频的各个线路共用一份记录，
-  // 换章节/换视频则重新开始 —— 旧版按 location.pathname 记账会把上一节的失败
-  // 带到本节（学习通所有章节共用同一个 pathname），导致一进来就判定“都试过了”。
+  function videoRefreshPageKey() {
+    try {
+      const url = new URL(location.href);
+      const chapter = url.searchParams.get('chapterId')
+        || url.searchParams.get('knowledgeid')
+        || '';
+      return `${url.pathname}|${chapter}`;
+    } catch (error) {
+      return location.pathname;
+    }
+  }
+  function readVideoRefreshRetry() {
+    try {
+      const raw = sessionStorage.getItem(VIDEO_REFRESH_STATE_KEY);
+      if (!raw) return null;
+      const state = JSON.parse(raw);
+      const updated = Number(state?.updatedAt || state?.refreshedAt || 0);
+      if (!state || typeof state !== 'object' || !updated
+        || now() - updated > VIDEO_REFRESH_STATE_TTL_MS) {
+        sessionStorage.removeItem(VIDEO_REFRESH_STATE_KEY);
+        return null;
+      }
+      return state;
+    } catch (error) {
+      return null;
+    }
+  }
+  function writeVideoRefreshRetry(state) {
+    try {
+      sessionStorage.setItem(VIDEO_REFRESH_STATE_KEY, JSON.stringify(state));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+  function clearVideoRefreshRetry() {
+    try {
+      sessionStorage.removeItem(VIDEO_REFRESH_STATE_KEY);
+    } catch (error) {
+      /* ignore */
+    }
+  }
+  function videoRefreshTarget(video) {
+    const tabs = taskTabState();
+    const hasTabs = Boolean(tabs && tabs.items.length);
+    const activeIndex = hasTabs ? tabs.activeIndex : -1;
+    let ordinal = activeTaskVideos().indexOf(video);
+    if (ordinal < 0) ordinal = pageVideos().indexOf(video);
+    return {
+      chapter: videoRefreshPageKey(),
+      tabKey: hasTabs ? taskTabKey(tabs, activeIndex) : '',
+      tabIndex: activeIndex,
+      ordinal: ordinal >= 0 ? ordinal : 0,
+      videoPath: videoPathOf(video) || videoKey(video).slice(0, 200),
+      revision: Number(S.revision),
+    };
+  }
+  function videoMatchesRefreshState(state, video) {
+    if (!state || !video) return false;
+    if (Number(state.revision) !== Number(S.revision)) return false;
+    if (state.chapter !== videoRefreshPageKey()) return false;
+    const tabs = taskTabState();
+    if (state.tabKey) {
+      if (!tabs || !tabs.items.length || taskTabKey(tabs, tabs.activeIndex) !== state.tabKey) {
+        return false;
+      }
+    } else if (Number(state.tabIndex) >= 0) {
+      if (!tabs || !tabs.items.length || tabs.activeIndex !== Number(state.tabIndex)) {
+        return false;
+      }
+    } else if (tabs && tabs.items.length) {
+      return false;
+    }
+    const videos = activeTaskVideos();
+    const index = Number(state.ordinal);
+    if (Number.isInteger(index) && index >= 0 && videos[index] === video) return true;
+    return Boolean(state.videoPath && videoPathOf(video) === state.videoPath);
+  }
+  function activeVideoRefreshState(video) {
+    const state = readVideoRefreshRetry();
+    return videoMatchesRefreshState(state, video) ? state : null;
+  }
+  function clearVideoRefreshRetryFor(video, note = '') {
+    const state = readVideoRefreshRetry();
+    if (!state) return;
+    if (Number(state.revision) !== Number(S.revision)
+      || state.chapter !== videoRefreshPageKey()) return;
+    const attempt = Number(state.attempt) || 0;
+    clearVideoRefreshRetry();
+    if (attempt > 0) {
+      log(`视频已恢复播放（${note || '已完成'}），已清除刷新重试状态（此前第 ${attempt}/${VIDEO_REFRESH_MAX_RETRIES} 次刷新重播）`);
+    }
+  }
+  // “这条线路试过没有”按 页面+任务点+视频序号 记账：同一条视频切换不同线路时
+  // pathname 也可能变化，不能用当前播放地址当 key；换章节/换视频则重新开始。
   const LINE_TRIED = new Map();
   const LINE_ROUNDS = new Map();
   function lineTried(key, label) {
@@ -869,64 +968,80 @@
     return true;
   }
   async function switchVideoLine() {
-    const lines = videoLineCandidates();
-    if (!lines.length) {
-      log('检测到视频加载失败，但没有找到“公网/线路”按钮', true);
-      return null;
-    }
-    const key = videoPathOf(findVideo()) || location.pathname;
-    // 控制条上的线路按钮标签就是“当前正在用的线路”，比菜单里的 vjs-selected
-    // 可靠（刷新后 class 会滞后，导致第一次“切换”其实切回了本线路）。
-    let labelText = '';
-    for (const root of allRoots()) {
-      const label = root.querySelector('.vjs-resolution-button-label');
-      // 出错时控制条是隐藏的（rect 为 0），但标签文字仍然准确，所以不能要求可见。
-      if (label) {
-        labelText = textOf(label);
-        if (labelText) break;
+    // 一次调用内把所有可用线路都试完：只有任意线路恢复才返回 video，
+    // 全部线路（以及一次重置后的第二轮）都失败才返回 null。
+    let switches = 0;
+    while (!S.stopped && switches < 24) {
+      const lines = videoLineCandidates();
+      if (!lines.length) {
+        log('检测到视频加载失败，但没有找到“公网/线路”按钮', true);
+        return null;
       }
-    }
-    const current = lines.find((item) => labelText && item.label === labelText)
-      || lines.find((item) => item.active)
-      || null;
-    const usable = lines.filter((item) => !item.disabled);
-    let fresh = usable.filter((item) => !lineTried(key, item.label));
-    if (!fresh.length && usable.length > 1) {
-      // 一轮都试完仍不可用：清空记录重来一次（部分课程第一次切换会失败，
-      // 重新选一次就正常）。
-      const rounds = LINE_ROUNDS.get(key) || 0;
-      if (rounds < 1) {
-        LINE_ROUNDS.set(key, rounds + 1);
-        LINE_TRIED.delete(key);
-        fresh = usable.slice();
-        log('线路都试过一遍仍无法播放，重置后重新尝试', true);
+      const target = videoRefreshTarget(findVideo());
+      const key = `line|${target.chapter}|${target.tabKey || target.tabIndex}|${target.ordinal}`;
+      // 控制条上的线路按钮标签就是“当前正在用的线路”，比菜单里的 vjs-selected
+      // 可靠（刷新后 class 会滞后，导致第一次“切换”其实切回了本线路）。
+      let labelText = '';
+      for (const root of allRoots()) {
+        const label = root.querySelector('.vjs-resolution-button-label');
+        // 出错时控制条是隐藏的（rect 为 0），但标签文字仍然准确，所以不能要求可见。
+        if (label) {
+          labelText = textOf(label);
+          if (labelText) break;
+        }
       }
-    }
-    const next = fresh.find((item) => !current || item.label !== current.label) || fresh[0];
-    if (!next) return null;
-    markLineTried(key, next.label);
-    setStatus(`视频加载失败，切换到线路：${next.label}`);
-    log(`视频加载失败，切换到线路：${next.label}`, true);
-    activateLine(next);
-    reportEvent('click', { label: next.label, target: '视频线路' });
-    let errorStreak = 0;
-    for (let index = 0; index < 15; index += 1) {
-      await sleep(1000);
-      if (S.stopped) return null;
-      const candidate = findVideo();
-      if (candidate && !candidate.error && candidate.readyState >= 2 && !videoErrorPanelVisible()) {
+      const current = lines.find((item) => labelText && item.label === labelText)
+        || lines.find((item) => item.active)
+        || null;
+      const usable = lines.filter((item) => !item.disabled);
+      let fresh = usable.filter((item) => !lineTried(key, item.label));
+      if (!fresh.length && usable.length > 1) {
+        // 一轮都试完仍不可用：清空记录重来一次（部分课程第一次切换会失败，
+        // 重新选一次就正常）。
+        const rounds = LINE_ROUNDS.get(key) || 0;
+        if (rounds < 1) {
+          LINE_ROUNDS.set(key, rounds + 1);
+          LINE_TRIED.delete(key);
+          fresh = usable.slice();
+          log('线路都试过一遍仍无法播放，重置后重新尝试', true);
+        }
+      }
+      const next = fresh.find((item) => !current || item.label !== current.label) || fresh[0];
+      if (!next) {
+        log('所有可用线路均已尝试，仍无法播放', true);
+        return null;
+      }
+      markLineTried(key, next.label);
+      switches += 1;
+      setStatus(`视频加载失败，切换到线路：${next.label}`);
+      log(`视频加载失败，切换到线路：${next.label}`, true);
+      activateLine(next);
+      reportEvent('click', { label: next.label, target: '视频线路' });
+      let errorStreak = 0;
+      let recovered = null;
+      for (let index = 0; index < 15; index += 1) {
+        await sleep(1000);
+        if (S.stopped) return null;
+        const candidate = findVideo();
+        if (candidate && !candidate.error && candidate.readyState >= 2 && !videoErrorPanelVisible()) {
+          recovered = candidate;
+          break;
+        }
+        // 换了线路还是立刻报错（比如这条线也被墙/文件就是坏的），别死等 15 秒。
+        if (candidate && candidate.error) {
+          errorStreak += 1;
+          if (errorStreak >= 5) break;
+        } else {
+          errorStreak = 0;
+        }
+      }
+      if (recovered) {
         log(`线路“${next.label}”已恢复播放`, true);
-        return candidate;
+        return recovered;
       }
-      // 换了线路还是立刻报错（比如这条线也被墙/文件就是坏的），别死等 15 秒。
-      if (candidate && candidate.error) {
-        errorStreak += 1;
-        if (errorStreak >= 5) break;
-      } else {
-        errorStreak = 0;
-      }
+      log(`线路“${next.label}”仍然无法播放`, true);
     }
-    log(`线路“${next.label}”仍然无法播放`, true);
+    if (!S.stopped) log('视频线路切换次数达到上限，仍有线路无法恢复播放', true);
     return null;
   }
   const PLAYED_VIDEO_KEY = 'foc-cx-played-videos';
@@ -960,6 +1075,7 @@
     }
   }
   function markVideoPlayed(video) {
+    clearVideoRefreshRetryFor(video, '视频已播放完成');
     const key = videoKey(video);
     const store = videoStorage();
     if (!key || !store) return;
@@ -1268,6 +1384,11 @@
     SPEED_GUARD.proto = null;
     SPEED_GUARD.current = 1;
   }
+  function reportUnsupportedVideoCodec() {
+    log('视频编码不受支持：当前浏览器缺少 H.264/AAC 解码，且未找到“公网/线路”按钮；请改用带专有编解码器的 Thorium/Chrome', true);
+    reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
+    return false;
+  }
   async function _playVideoOnce(video) {
     const doc = video.ownerDocument;
     installMouseGuard(video);
@@ -1278,7 +1399,11 @@
       video.volume = CFG.muteVideo ? 0 : 1;
     } catch (error) { /* ignore */ }
 
-    if (video.error && videoLineCandidates().length) return 'switch';
+    if (video.error) {
+      if (videoLineCandidates().length) return 'switch';
+      if (video.error.code === 4) return reportUnsupportedVideoCodec();
+      return 'failed';
+    }
 
     let blocked = false;
     try {
@@ -1286,11 +1411,8 @@
     } catch (error) {
       if (video.error) {
         if (videoLineCandidates().length) return 'switch';
-        if (video.error.code === 4) {
-          log('视频编码不受支持：当前浏览器缺少 H.264/AAC 解码，且未找到“公网/线路”按钮；请改用带专有编解码器的 Thorium/Chrome', true);
-          reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
-          return false;
-        }
+        if (video.error.code === 4) return reportUnsupportedVideoCodec();
+        return 'failed';
       }
       blocked = true;
     }
@@ -1321,7 +1443,7 @@
         if (!handled) return false;
         continue;
       }
-      if (video.error) return videoLineCandidates().length ? 'switch' : false;
+      if (video.error) return videoLineCandidates().length ? 'switch' : 'failed';
       if (hasVideoLoadError() && video.readyState < 2 && videoLineCandidates().length) return 'switch';
       if (video.ended) break;
       const duration = Number(video.duration);
@@ -1337,7 +1459,7 @@
           }
           if (now() - stalledSince > 40000) {
             log('视频长时间没有缓冲，且没有可切换的线路；请检查网络', true);
-            return false;
+            return 'failed';
           }
         }
       } else {
@@ -1361,32 +1483,132 @@
     log('视频播放完成');
     return true;
   }
+  function pauseAfterVideoRetries(video, reason, attempts) {
+    clearVideoRefreshRetry();
+    S.errors += 1;
+    S.stopped = true;
+    removeMouseGuard();
+    removeSpeedGuard();
+    try { video?.pause?.(); } catch (error) { /* ignore */ }
+    const message = attempts > 0
+      ? `视频切换线路并刷新重试 ${attempts} 次仍无法播放，已暂停进程`
+      : '视频无法播放，已暂停进程';
+    setStatus('视频无法播放，已暂停进程');
+    log(`${message}（${reason}）`, true);
+    reportEvent('stopped', { message });
+  }
+  async function handleVideoPlaybackFailure(video, reason) {
+    if (S.stopped) return false;
+    const targetVideo = video || findVideo();
+    if (!targetVideo) {
+      pauseAfterVideoRetries(null, `${reason}；未找到视频元素`, 0);
+      return false;
+    }
+    const stored = readVideoRefreshRetry();
+    const pending = stored
+      && Number(stored.revision) === Number(S.revision)
+      && stored.chapter === videoRefreshPageKey()
+      ? stored
+      : null;
+    const attempt = pending ? Number(pending.attempt) || 0 : 0;
+    if (attempt >= VIDEO_REFRESH_MAX_RETRIES) {
+      pauseAfterVideoRetries(targetVideo, reason, attempt);
+      return false;
+    }
+    if (attempt > 0) {
+      const seconds = VIDEO_REFRESH_INTERVAL_MS / 1000;
+      setStatus(`视频仍无法播放，等待 ${seconds} 秒后刷新重试（已完成 ${attempt}/${VIDEO_REFRESH_MAX_RETRIES} 次）`);
+      log(`第 ${attempt}/${VIDEO_REFRESH_MAX_RETRIES} 次刷新重播仍无法播放：${reason}；等待 ${seconds} 秒后刷新重试`, true);
+      await sleep(VIDEO_REFRESH_INTERVAL_MS);
+      if (S.stopped) return false;
+    }
+    const next = attempt + 1;
+    if (next > VIDEO_REFRESH_MAX_RETRIES) {
+      pauseAfterVideoRetries(targetVideo, reason, attempt);
+      return false;
+    }
+    const saved = writeVideoRefreshRetry({
+      ...videoRefreshTarget(targetVideo),
+      attempt: next,
+      refreshedAt: now(),
+      updatedAt: now(),
+    });
+    if (!saved) {
+      pauseAfterVideoRetries(targetVideo, `${reason}；无法保存刷新重试状态`, attempt);
+      return false;
+    }
+    setStatus(`视频无法播放，正在刷新页面并重播（第 ${next}/${VIDEO_REFRESH_MAX_RETRIES} 次重试）`);
+    log(`切换线路后仍无法播放：${reason}；刷新页面并重新播放视频（第 ${next}/${VIDEO_REFRESH_MAX_RETRIES} 次重试）`, true);
+    // 等日志/状态上报后再刷新；刷新后由同一 revision 的 desired_running 自动续跑。
+    await sleep(350);
+    if (S.stopped) return false;
+    S.stopped = true;
+    try {
+      location.reload();
+    } catch (error) {
+      pauseAfterVideoRetries(targetVideo, `刷新页面失败：${error.message || error}`, next);
+    }
+    return false;
+  }
   async function playVideoToEnd(video) {
-    for (let attempt = 0; attempt < 6 && !S.stopped; attempt += 1) {
+    const resumeState = activeVideoRefreshState(video);
+    if (resumeState) {
+      const attempt = Number(resumeState.attempt) || 0;
+      log(`检测到视频刷新重试状态：开始第 ${attempt}/${VIDEO_REFRESH_MAX_RETRIES} 次刷新后的重新播放`, true);
+      setStatus(`视频刷新重试 ${attempt}/${VIDEO_REFRESH_MAX_RETRIES}：重新播放`);
+    }
+    for (let attempt = 0; attempt < 64 && !S.stopped; attempt += 1) {
+      const currentVideo = video || findVideo();
+      if (currentVideo?.error?.code === 4 && !videoLineCandidates().length) {
+        return reportUnsupportedVideoCodec();
+      }
       // 只有“确实播不了”才去换线路；换成能用的线路后，残留的错误浮层
       // 不会再把它误判成失败（否则会自己把跑通的视频掐掉）。
       const stuck = hasVideoLoadError() && (!video || video.error || video.readyState < 2);
-      if (stuck && videoLineCandidates().length) {
+      if (stuck) {
+        if (resumeState) {
+          // 已经走过一轮“全线路失败”，刷新后的重试只负责重播；
+          // 仍失败就按 10 秒节奏继续下一次刷新，不再重复耗时的全线路切换。
+          await handleVideoPlaybackFailure(video || findVideo(), '刷新重播后仍无法播放');
+          return false;
+        }
         const switched = await switchVideoLine();
-        if (!switched) continue;
-        video = switched;
-        continue;
+        if (S.stopped) return false;
+        if (switched) {
+          video = switched;
+          continue;
+        }
+        await handleVideoPlaybackFailure(video || findVideo(), '切换线路后仍无法播放');
+        return false;
       }
       const outcome = await _playVideoOnce(video);
-      if (outcome !== 'switch') return outcome;
-      const switched = await switchVideoLine();
-      if (!switched) continue;
-      video = switched;
-    }
-    if (S.stopped) return false;
-    const lastError = findVideo()?.error;
-    if (lastError && lastError.code === 4) {
-      log('所有线路都返回“格式不支持”：当前浏览器可能缺少 H.264/AAC 解码，请换用带专有编解码器的 Thorium/Chrome', true);
-      reportEvent('stopped', { message: '浏览器缺少 H.264/AAC 解码' });
+      if (S.stopped) return false;
+      if (outcome === 'switch') {
+        if (resumeState) {
+          await handleVideoPlaybackFailure(video || findVideo(), '刷新重播后播放失败');
+          return false;
+        }
+        const switched = await switchVideoLine();
+        if (S.stopped) return false;
+        if (switched) {
+          video = switched;
+          continue;
+        }
+        await handleVideoPlaybackFailure(video || findVideo(), '所有线路均无法播放');
+        return false;
+      }
+      if (outcome === 'failed') {
+        await handleVideoPlaybackFailure(video || findVideo(), '视频加载或缓冲失败');
+        return false;
+      }
+      if (outcome === true) {
+        clearVideoRefreshRetryFor(video, '视频已播放完成');
+        return true;
+      }
       return false;
     }
-    log('视频加载失败，已尝试过的线路都无法播放；请检查网络或换用带 H.264/AAC 的浏览器', true);
-    reportEvent('stopped', { message: '视频线路均无法播放' });
+    if (S.stopped) return false;
+    await handleVideoPlaybackFailure(video || findVideo(), '线路切换次数超过上限');
     return false;
   }
   function formatTime(seconds) {
@@ -2689,11 +2911,50 @@
     }
     return null;
   }
+  // 刷新页面后 mooc2 的任务点通常回到第一个标签。若刷新重试状态记的是
+  // 后面的任务点，先切回上次失败的任务点，再去重播同一个视频。
+  async function restoreVideoRefreshTab(retryUi) {
+    if (retryUi.done) return false;
+    const state = readVideoRefreshRetry();
+    if (!state || Number(state.revision) !== Number(S.revision)
+      || state.chapter !== videoRefreshPageKey()) return false;
+    const tabs = taskTabState();
+    if (!tabs || !tabs.items.length || Number(state.tabIndex) < 0) {
+      retryUi.done = true;
+      return false;
+    }
+    let target = Number(state.tabIndex);
+    if (state.tabKey) {
+      const byKey = tabs.items.findIndex((_, index) => taskTabKey(tabs, index) === state.tabKey);
+      if (byKey >= 0) target = byKey;
+    }
+    if (target < 0 || target >= tabs.items.length) {
+      retryUi.done = true;
+      return false;
+    }
+    if (tabs.activeIndex === target) {
+      retryUi.done = true;
+      return false;
+    }
+    retryUi.done = true;
+    log(`视频刷新重试：切回上次失败的任务点（第 ${target + 1}/${tabs.items.length} 个）`);
+    setStatus(`视频重试：切换到任务点 ${target + 1}/${tabs.items.length}`);
+    await humanClick(tabs.items[target], `任务点 ${target + 1}`);
+    const switched = await waitFor(() => {
+      const current = taskTabState();
+      return current && current.activeIndex === target && activeChapterCards(current).length > 0
+        ? current
+        : null;
+    }, 8000, 300);
+    if (!switched) log('视频刷新重试：任务点没有切换成功，继续按页面当前任务点处理', true);
+    return true;
+  }
   async function runChapter() {
     log('进入章节学习页');
     const played = new WeakSet();
     const handledQuizzes = new Set();
     const handledTabs = new Set();
+    const retryUi = { done: false };
     const visitedChapters = loadVisitedChapters();
     let lastNext = null;
     let sameNext = 0;
@@ -2728,6 +2989,11 @@
           if (contentReady()) break;
         }
         if (S.stopped) return false;
+      }
+      if (await restoreVideoRefreshTab(retryUi)) {
+        lastNext = null;
+        sameNext = 0;
+        continue;
       }
       const tabs = taskTabState();
       let activeTabKey = '';
@@ -2851,6 +3117,7 @@
           if (S.stopped) return false;
           // 先看任务点自己的完成标记；已完成就不要点播放/触发加载。
           if (videoAlreadyDone(video)) {
+            clearVideoRefreshRetryFor(video, '视频任务点已完成');
             log('视频任务点已完成，跳过重复播放');
             played.add(video);
             continue;
@@ -2870,6 +3137,7 @@
             await waitVideoReady(video);
           }
           if (videoAlreadyDone(video)) {
+            clearVideoRefreshRetryFor(video, '视频已完成');
             log('视频已完成，跳过重复播放');
             played.add(video);
             continue;
@@ -2972,7 +3240,10 @@
         } else {
           const video = findVideo();
           if (!video) log('当前视频页未找到 video 元素', true);
-          else if (videoAlreadyDone(video)) log('视频已完成，跳过重复播放');
+          else if (videoAlreadyDone(video)) {
+            clearVideoRefreshRetryFor(video, '视频已完成');
+            log('视频已完成，跳过重复播放');
+          }
           else if (await playVideoToEnd(video)) markVideoPlayed(video);
         }
       } else if (S.mode === 'quiz') {
@@ -3021,6 +3292,7 @@
     }
   }
   function stop(report = true) {
+    clearVideoRefreshRetry();
     S.stopped = true;
     S.running = false;
     S.busy = false;
